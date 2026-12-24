@@ -20,11 +20,10 @@ mod play;
 mod nvdec;
 mod record;
 mod srtp;
+mod video;
 
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
-
-use anyhow::Result;
 
 pub use auth::REJECTED;
 /// Also the login of the standard mode, when the Mac offers it.
@@ -32,11 +31,9 @@ pub(crate) use auth::{login, SECURITY_TYPE};
 #[cfg(test)]
 pub(crate) use auth::server as login_server;
 pub use link::{connect, scroll, set_clipboard, Connection};
+pub use video::{decoder, Channel, Decoder, MakeDecoder, Picture};
 
 use crate::net::{NetEvent, Shared};
-
-/// Creates the decoder, on the thread that will use it.
-pub type MakeDecoder = fn() -> Result<Box<dyn Decoder>>;
 
 /// Can live video run on this computer? If not: why.
 pub fn usable() -> Result<MakeDecoder, String> {
@@ -53,58 +50,6 @@ pub fn spawn(c: Connection, shared: Arc<Shared>, tx: Sender<NetEvent>) {
         let why = link::run(c, &shared, &tx).err().map(|e| format!("{e:#}"));
         let _ = tx.send(NetEvent::Closed(why));
     });
-}
-
-/// A decoded picture: three planes (Y, Cb, Cr) of full size.
-#[derive(Default)]
-pub struct Picture {
-    pub w: usize,
-    pub h: usize,
-    stride: usize,
-    plane: usize,
-    data: Vec<u8>,
-}
-
-impl Picture {
-    /// `rows`: the height of each plane in `data`, at least `h`.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    fn set(&mut self, w: usize, h: usize, stride: usize, rows: usize, data: &[u8]) {
-        (self.w, self.h, self.stride, self.plane) = (w, h, stride, stride * rows);
-        self.data.clear();
-        self.data.extend_from_slice(data);
-    }
-
-    /// One row as 0x00RRGGBB (full-range BT.709).
-    pub fn row(&self, y: usize, out: &mut [u32]) {
-        let n = self.w.min(out.len());
-        let at = |p: usize| &self.data[p * self.plane + y * self.stride..][..n];
-        let (ys, us, vs) = (at(0), at(1), at(2));
-        for (((o, &y), &u), &v) in out[..n].iter_mut().zip(ys).zip(us).zip(vs) {
-            let (y, u, v) = (((y as i32) << 16) + (1 << 15), u as i32 - 128, v as i32 - 128);
-            let r = ((y + 103206 * v) >> 16).clamp(0, 255);
-            let g = ((y - 12276 * u - 30679 * v) >> 16).clamp(0, 255);
-            let b = ((y + 121609 * u) >> 16).clamp(0, 255);
-            *o = ((r << 16) | (g << 8) | b) as u32;
-        }
-    }
-}
-
-pub trait Decoder {
-    fn name(&self) -> String;
-    /// Decodes one picture (Annex B, complete).
-    fn decode(&mut self, data: &[u8], out: &mut Picture) -> Result<()>;
-    /// Forget the previous pictures: the next one stands on its own.
-    fn reset(&mut self) -> Result<()>;
-}
-
-/// The computer's video decoder. Use it on the thread that created it.
-#[cfg(windows)]
-pub fn decoder() -> Result<Box<dyn Decoder>> {
-    Ok(Box::new(nvdec::Nvdec::new()?))
-}
-#[cfg(not(windows))]
-pub fn decoder() -> Result<Box<dyn Decoder>> {
-    anyhow::bail!("live video isn't available on this system yet")
 }
 
 #[cfg(test)]
