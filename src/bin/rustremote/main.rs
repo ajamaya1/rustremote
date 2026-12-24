@@ -3,23 +3,18 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
-mod audit;
 #[cfg(windows)]
 mod cloudpc;
 #[cfg_attr(not(windows), path = "pty_unix.rs")]
 mod conpty;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
-mod passkey;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
-mod secrets;
-mod store;
 mod tabs;
 mod tailscale;
 mod transfer;
 mod update;
-mod vault;
 mod vault_ui;
 mod term_tab;
 mod vnc_tab;
@@ -27,13 +22,14 @@ mod vnc_tab;
 mod winrdp;
 #[cfg(windows)]
 mod wincursor;
-mod winsec;
 
 use anyhow::{bail, Context, Result};
 use eframe::egui;
 use rustremote::rfb::{self, FixedCredentials};
 use rustremote::tuning::Quality;
 use rustremote::{session, viewer};
+// Shared with the iPad app; here so that `crate::vault` and the like still work.
+use rustremote::{audit, passkey, secrets, store, vault, winsec};
 
 fn main() {
     winsec::harden_process();

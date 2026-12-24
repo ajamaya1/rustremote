@@ -126,38 +126,6 @@ pub fn is_private(ip: std::net::IpAddr) -> bool {
     }
 }
 
-#[cfg(test)]
-mod peer_tests {
-    #[test]
-    fn tailscale_addresses_need_tailscale() {
-        let check = |peer: &str, local: &str, allow: bool| super::check_addresses(peer.parse().unwrap(), local.parse().unwrap(), allow);
-        for (peer, local) in [("100.64.0.5", "192.168.1.9"), ("100.127.255.254", "10.0.0.2"), ("::ffff:100.64.0.5", "192.168.1.9"), ("fd7a:115c:a1e0::5", "fd00::9"), ("fd7a:115c:a1e0:ab12::5", "fd7a:115c:a1e1::9")] {
-            let e = check(peer, local, false).unwrap_err().to_string();
-            assert!(e.starts_with("security check: Tailscale is off"), "{peer} from {local}: {e}");
-            assert!(check(peer, local, true).is_ok());
-        }
-        for (peer, local) in [("100.64.0.5", "100.64.0.2"), ("::ffff:100.64.0.5", "100.100.1.1"), ("fd7a:115c:a1e0:ab12::5", "fd7a:115c:a1e0::9"), ("192.168.1.5", "192.168.1.9"), ("127.0.0.1", "127.0.0.1")] {
-            assert!(check(peer, local, false).is_ok(), "{peer} from {local}");
-        }
-        assert!(check("8.8.8.8", "192.168.1.9", false).is_err());
-    }
-
-    #[test]
-    fn only_private_addresses_count_as_private() {
-        let p = |s: &str| super::is_private(s.parse().unwrap());
-        for ok in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.5", "169.254.1.1", "100.100.1.1", "::1", "fd7a:115c:a1e0::1", "fe80::1", "::ffff:192.168.1.5"] {
-            assert!(p(ok), "{ok}");
-        }
-        for bad in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111", "::ffff:8.8.8.8"] {
-            assert!(!p(bad), "{bad}");
-        }
-        let same = |a: &str, b: &str| super::same_ipv6_network(a.parse().unwrap(), b.parse().unwrap());
-        assert!(same("2600:1:2:3::5", "2600:1:2:3:aaaa::1"));
-        assert!(!same("2600:1:2:3::5", "2600:1:2:4::5"));
-        assert!(!same("8.8.8.8", "8.8.8.9"));
-    }
-}
-
 /// Make a dead link (tower handoff, Wi-Fi <-> cellular switch) show up as an
 /// error within ~20 s instead of minutes, so auto-reconnect kicks in fast.
 fn tune_socket(stream: &TcpStream) {
@@ -233,4 +201,36 @@ pub fn link_rtt(s: &TcpStream) -> Option<Duration> {
 #[cfg(not(any(windows, target_vendor = "apple")))]
 pub fn link_rtt(_: &TcpStream) -> Option<Duration> {
     None
+}
+
+#[cfg(test)]
+mod peer_tests {
+    #[test]
+    fn tailscale_addresses_need_tailscale() {
+        let check = |peer: &str, local: &str, allow: bool| super::check_addresses(peer.parse().unwrap(), local.parse().unwrap(), allow);
+        for (peer, local) in [("100.64.0.5", "192.168.1.9"), ("100.127.255.254", "10.0.0.2"), ("::ffff:100.64.0.5", "192.168.1.9"), ("fd7a:115c:a1e0::5", "fd00::9"), ("fd7a:115c:a1e0:ab12::5", "fd7a:115c:a1e1::9")] {
+            let e = check(peer, local, false).unwrap_err().to_string();
+            assert!(e.starts_with("security check: Tailscale is off"), "{peer} from {local}: {e}");
+            assert!(check(peer, local, true).is_ok());
+        }
+        for (peer, local) in [("100.64.0.5", "100.64.0.2"), ("::ffff:100.64.0.5", "100.100.1.1"), ("fd7a:115c:a1e0:ab12::5", "fd7a:115c:a1e0::9"), ("192.168.1.5", "192.168.1.9"), ("127.0.0.1", "127.0.0.1")] {
+            assert!(check(peer, local, false).is_ok(), "{peer} from {local}");
+        }
+        assert!(check("8.8.8.8", "192.168.1.9", false).is_err());
+    }
+
+    #[test]
+    fn only_private_addresses_count_as_private() {
+        let p = |s: &str| super::is_private(s.parse().unwrap());
+        for ok in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.5", "169.254.1.1", "100.100.1.1", "::1", "fd7a:115c:a1e0::1", "fe80::1", "::ffff:192.168.1.5"] {
+            assert!(p(ok), "{ok}");
+        }
+        for bad in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1111", "::ffff:8.8.8.8"] {
+            assert!(!p(bad), "{bad}");
+        }
+        let same = |a: &str, b: &str| super::same_ipv6_network(a.parse().unwrap(), b.parse().unwrap());
+        assert!(same("2600:1:2:3::5", "2600:1:2:3:aaaa::1"));
+        assert!(!same("2600:1:2:3::5", "2600:1:2:4::5"));
+        assert!(!same("8.8.8.8", "8.8.8.9"));
+    }
 }
