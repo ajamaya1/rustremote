@@ -93,9 +93,21 @@ fn device(p: Peer, me: u64) -> Option<Device> {
     if !short.is_empty() {
         known_as.extend([format!("{short}.local"), full, short.clone()]);
     }
-    let name: String = if p.host_name.is_empty() { short } else { p.host_name };
-    let name = name.chars().filter(|c| !c.is_control()).take(60).collect();
+    let mut name = shown(&p.host_name);
+    if name.is_empty() {
+        name = shown(&short);
+    }
+    if name.is_empty() {
+        name = ip.clone();
+    }
     Some(Device { name, known_as, ip, protocol, online: p.online, mine: me != 0 && p.user == me })
+}
+
+/// A computer can call itself anything: no line breaks, invisible characters or
+/// ones that reverse the text around them, and not too long.
+fn shown(name: &str) -> String {
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    name.chars().filter(|c| !hidden(*c)).take(60).collect::<String>().trim().to_string()
 }
 
 impl Device {
@@ -199,6 +211,41 @@ mod tests {
         let pi = &d[0];
         assert!(!pi.mine && pi.saved(&[at("pi", Protocol::Ssh)]).is_none());
         assert_eq!((mac.session().host.as_str(), mac.session().port), ("100.64.0.5", 5900));
+    }
+
+    #[test]
+    fn hostile_names_are_shown_safely() {
+        let one = |name: &str| {
+            let j = serde_json::json!({"BackendState":"Running","Self":{"UserID":1},"Peer":{"a":{
+                "HostName": name, "DNSName": "box.t.ts.net.", "OS": "linux", "TailscaleIPs": ["100.64.0.9"], "UserID": 1}}});
+            let Some(State::On(mut d)) = parse(j.to_string().as_bytes()) else { panic!() };
+            d.remove(0)
+        };
+        assert_eq!(one("a\r\nb\u{202e}c\u{200b}").name, "abc");
+        assert_eq!(one("\u{202e}\n ").name, "box", "nothing left to show");
+        assert_eq!(one(&"x".repeat(10_000)).name.len(), 60);
+        // The name never decides which saved login is used.
+        let d = one("bank.example.com");
+        assert!(!d.known_as.iter().any(|k| k.contains("bank")));
+        assert_eq!(d.session().host, "100.64.0.9");
+    }
+
+    #[test]
+    fn garbage_from_the_program_never_panics() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        for _ in 0..5000 {
+            let mut b = JSON.as_bytes().to_vec();
+            for _ in 0..rng.gen_range(1..6) {
+                let at = rng.gen_range(0..b.len());
+                match rng.gen_range(0..3) {
+                    0 => b[at] = rng.gen(),
+                    1 => b.truncate(at.max(1)),
+                    _ => b.insert(at, b"{}[]\",:0\\"[rng.gen_range(0..9)]),
+                }
+            }
+            let _ = parse(&b);
+        }
     }
 
     #[test]

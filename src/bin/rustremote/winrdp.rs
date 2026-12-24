@@ -18,13 +18,43 @@ pub fn mstsc_path() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// A session's id as a file or folder name. Ids come from the vault, which can
+/// be filled by importing a file: one that isn't a plain word (it could name a
+/// folder elsewhere, which would then be written to or deleted) is hashed.
+pub fn file_id(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let plain = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if plain {
+        return id.into();
+    }
+    Sha256::digest(id.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
 /// Writes a .rdp file (no password in it) for this session and returns its path.
 pub fn write_rdp_file(s: &Session, c: &ResolvedCreds) -> Result<PathBuf> {
+    let text = rdp_text(s, c)?;
+    let dir = std::env::temp_dir().join("RustRemote");
+    std::fs::create_dir_all(&dir)?;
+    crate::winsec::make_private(&dir);
+    let path = dir.join(format!("{}.rdp", file_id(&s.id)));
+    crate::winsec::write_private(&path, text.as_bytes())?;
+    Ok(path)
+}
+
+/// The .rdp file's contents. Each setting is a line, so a value with a line
+/// break in it would add settings of its own (drive sharing, another program).
+fn rdp_text(s: &Session, c: &ResolvedCreds) -> Result<String> {
     let r = &s.rdp;
     let mut l: Vec<String> = Vec::new();
     let mut set = |k: &str, v: String| l.push(format!("{k}:{v}"));
 
-    let addr = if s.port == 3389 { s.host.clone() } else { format!("{}:{}", s.host, s.port) };
+    let addr = if s.port == 3389 {
+        s.host.clone()
+    } else if s.host.contains(':') && !s.host.starts_with('[') {
+        format!("[{}]:{}", s.host, s.port) // IPv6
+    } else {
+        format!("{}:{}", s.host, s.port)
+    };
     set("full address:s", addr);
     if !c.username.is_empty() {
         let user = if c.domain.is_empty() { c.username.clone() } else { format!("{}\\{}", c.domain, c.username) };
@@ -85,12 +115,10 @@ pub fn write_rdp_file(s: &Session, c: &ResolvedCreds) -> Result<PathBuf> {
         set("promptcredentialonce:i", "1".into());
     }
 
-    let dir = std::env::temp_dir().join("RustRemote");
-    std::fs::create_dir_all(&dir)?;
-    crate::winsec::make_private(&dir);
-    let path = dir.join(format!("{}.rdp", s.id));
-    crate::winsec::write_private(&path, (l.join("\r\n") + "\r\n").as_bytes())?;
-    Ok(path)
+    if l.iter().any(|line| line.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))) {
+        bail!("the host, login or gateway contains a line break or control character");
+    }
+    Ok(l.join("\r\n") + "\r\n")
 }
 
 pub fn credential_target(host: &str) -> String {
@@ -167,3 +195,69 @@ pub fn store_credential(_: &str, _: &str, _: &str) -> Result<bool> {
 }
 #[cfg(not(windows))]
 pub fn delete_credential(_: &str) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{Rng, SeedableRng};
+
+    fn creds(user: &str, domain: &str) -> ResolvedCreds {
+        ResolvedCreds { username: user.into(), domain: domain.into(), password: "test-only-secret".into() }
+    }
+
+    fn session(host: &str, gateway: &str) -> Session {
+        let mut s = Session { host: host.into(), port: 3389, ..Session::default() };
+        s.rdp.gateway = gateway.into();
+        s
+    }
+
+    #[test]
+    fn no_value_can_add_a_setting() {
+        let evil = "x\r\ndrivestoredirect:s:*";
+        for (s, c) in [
+            (session(evil, ""), creds("u", "")),
+            (session("h", evil), creds("u", "")),
+            (session("h", ""), creds(evil, "")),
+            (session("h", ""), creds("u", evil)),
+            (session("h\n", ""), creds("u", "")),
+        ] {
+            assert!(rdp_text(&s, &c).is_err());
+        }
+        let text = rdp_text(&session("h", ""), &creds("u", "D")).unwrap();
+        assert!(text.contains("username:s:D\\u\r\n") && !text.contains("test-only-secret"));
+    }
+
+    #[test]
+    fn random_values_never_add_a_line() {
+        const SOME: [char; 12] = ['a', ':', 's', ' ', '\r', '\n', '\0', '\u{85}', '\u{2028}', '/', '-', '\\'];
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let lines = rdp_text(&session("h", "g"), &creds("u", "d")).unwrap().lines().count();
+        for _ in 0..3000 {
+            let mut word = || (0..rng.gen_range(1..8)).map(|_| SOME[rng.gen_range(0..SOME.len())]).collect::<String>();
+            let (h, g, u, d) = (word(), format!("g{}g", word()), format!("u{}", word()), word());
+            if let Ok(t) = rdp_text(&session(&h, &g), &creds(&u, &d)) {
+                assert_eq!(t.matches('\r').count(), lines, "{t:?}");
+                assert_eq!(t.matches('\n').count(), lines, "{t:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ipv6_with_a_port_and_strict_certificates() {
+        let mut s = session("fd7a::5", "");
+        s.port = 3390;
+        s.rdp.strict_cert = true;
+        s.rdp.ignore_cert = true;
+        let t = rdp_text(&s, &creds("", "")).unwrap();
+        assert!(t.contains("full address:s:[fd7a::5]:3390\r\n") && t.contains("authentication level:i:1\r\n"));
+    }
+
+    #[test]
+    fn ids_stay_inside_their_folder() {
+        assert_eq!(file_id("0123456789abcdef"), "0123456789abcdef");
+        for bad in ["", ".", "..", "..\\..\\x", "../x", "C:\\Windows", "/etc", "a:b", "a.b"] {
+            let id = file_id(bad);
+            assert!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()), "{bad} -> {id}");
+        }
+    }
+}

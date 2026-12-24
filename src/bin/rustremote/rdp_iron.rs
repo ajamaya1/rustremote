@@ -8,7 +8,7 @@ use crate::audit;
 use crate::launch::{split_user, ResolvedCreds};
 use crate::store::{RdpNetwork, RdpOptions, Session};
 use crate::tabs::{TabHost, TabSession, TabStatus};
-use crate::vnc_tab::{fit_rect, map_pointer, rect_image};
+use crate::vnc_tab::{fit_rect, map_pointer, rect_image, shrunk_image, texture_step};
 use anyhow::{anyhow, Result};
 use eframe::egui::{
     self, Align2, Color32, ColorImage, Context, CursorIcon, Event, EventFilter, FontId, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
@@ -40,6 +40,8 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(45);
 /// An unanswered certificate question counts as "no" after this.
 const ASK_LIMIT: Duration = Duration::from_secs(120);
 const MAX_RECONNECTS: u32 = 20;
+/// Largest pointer picture drawn; Remote Desktop's own limit is 384 x 384.
+const MAX_POINTER: usize = 512;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -119,7 +121,8 @@ struct Screen {
 impl Screen {
     #[allow(clippy::too_many_arguments)]
     fn update(&mut self, w: usize, h: usize, x: usize, y: usize, rw: usize, rh: usize, px: &[u32]) {
-        if px.len() < rw * rh || x + rw > w || y + rh > h || rw == 0 || rh == 0 {
+        // The size is the server's: don't let it use up the memory.
+        if rustremote::decode::check_size(w, h).is_err() || rw == 0 || rh == 0 || x + rw > w || y + rh > h || px.len() < rw * rh {
             return;
         }
         if (w, h) != (self.w, self.h) {
@@ -240,6 +243,13 @@ impl Shared {
     }
 }
 
+/// Mstsc and the Windows tab never accept a bad certificate from an RD
+/// Gateway, whatever the session says about the PC's own: neither do we.
+/// `gateway` is the address as given to the connection.
+fn is_gateway(gateway: Option<&str>, endpoint: &str) -> bool {
+    gateway.is_some_and(|g| g.eq_ignore_ascii_case(endpoint))
+}
+
 // ----------------------------------------------------------- connection --
 
 /// Everything needed to connect, also again after a dropped link. The password
@@ -251,6 +261,9 @@ struct Params {
     domain: String,
     password: Zeroizing<String>,
     opts: RdpOptions,
+    /// Also accept TLS without Network Level Authentication, which hands the
+    /// password to the PC before the PC has proved anything.
+    allow_no_nla: bool,
     known: PathBuf,
 }
 
@@ -285,7 +298,9 @@ fn build_config(p: &Params, sh: &Arc<Shared>, clipboard: bool) -> Result<Config>
         .with_connection_type(conn)
         .with_performance_flags(PerformanceFlags::from_bits_truncate(flags))
         .with_compression(true)
-        .with_tls(true)
+        // Plain TLS is not offered: the server picks, and would get the
+        // password as it is. With NLA it must first prove it knows it.
+        .with_tls(p.allow_no_nla)
         .with_credssp(true)
         .with_autologon(true)
         .with_administrative_session(o.admin)
@@ -300,18 +315,25 @@ fn build_config(p: &Params, sh: &Arc<Shared>, clipboard: bool) -> Result<Config>
     if !p.domain.is_empty() {
         b = b.with_domain(p.domain.clone());
     }
+    let gw = o.gateway.trim();
+    let gateway = (!gw.is_empty()).then(|| if gw.contains(':') { gw.to_string() } else { format!("{gw}:443") });
     b = match o.auth_level() {
+        // The callback is only asked when a certificate fails the normal check.
+        0 if gateway.is_some() => {
+            let gateway = gateway.clone();
+            b.with_certificate_validation(ironrdp_tls::CertificateValidation::Strict)
+                .with_certificate_validation_callback(Arc::new(move |_, endpoint, _why| !is_gateway(gateway.as_deref(), endpoint)))
+        }
         0 => b.with_certificate_validation(ironrdp_tls::CertificateValidation::DangerouslyAcceptInvalidCertificate),
         1 => b.with_certificate_validation(ironrdp_tls::CertificateValidation::Strict),
         _ => {
-            let (sh, known) = (sh.clone(), p.known.clone());
-            b.with_certificate_validation(ironrdp_tls::CertificateValidation::Strict)
-                .with_certificate_validation_callback(Arc::new(move |der, endpoint, _why| sh.check_certificate(&known, der, endpoint)))
+            let (sh, known, gateway) = (sh.clone(), p.known.clone(), gateway.clone());
+            b.with_certificate_validation(ironrdp_tls::CertificateValidation::Strict).with_certificate_validation_callback(Arc::new(
+                move |der, endpoint, _why| !is_gateway(gateway.as_deref(), endpoint) && sh.check_certificate(&known, der, endpoint),
+            ))
         }
     };
-    let gw = o.gateway.trim();
-    if !gw.is_empty() {
-        let endpoint = if gw.contains(':') { gw.to_string() } else { format!("{gw}:443") };
+    if let Some(endpoint) = gateway {
         let user = if p.domain.is_empty() { p.user.clone() } else { format!("{}\\{}", p.domain, p.user) };
         b = b
             .with_transport(TransportKind::Gateway { endpoint, prefer_direct: false })
@@ -348,10 +370,28 @@ fn causes(e: &dyn std::error::Error) -> String {
 
 const LOGIN_TIP: &str = "Right-click the tab > \"Reconnect as…\" to retype the login. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.";
 
-fn explain_failure(e: &ConnectorError, refused: bool, strict: bool) -> End {
+/// The server would not, or could not, do Network Level Authentication.
+fn wants_no_nla(e: &ConnectorError) -> bool {
+    use ironrdp::pdu::nego::FailureCode;
+    match e.kind() {
+        ConnectorErrorKind::Negotiation(f) => {
+            matches!(f.code(), FailureCode::SSL_REQUIRED_BY_SERVER | FailureCode::SSL_NOT_ALLOWED_BY_SERVER)
+        }
+        // It chose something that wasn't offered.
+        ConnectorErrorKind::Reason(r) => r.contains("but server selected"),
+        _ => false,
+    }
+}
+
+const NO_NLA: &str = "This PC didn't offer Network Level Authentication (NLA), so the password was not sent. Turn on NLA in the PC's Remote Desktop settings.";
+
+fn explain_failure(e: &ConnectorError, refused: bool, strict: bool, allow_no_nla: bool) -> End {
     let text = causes(e);
     if refused {
         return End::Failed { why: "The PC's certificate was not accepted.".into(), again: false };
+    }
+    if !allow_no_nla && wants_no_nla(e) {
+        return End::Failed { why: format!("{NO_NLA} ({text})"), again: false };
     }
     let low = text.to_lowercase();
     if low.contains("certificate") || low.contains("unknownissuer") {
@@ -453,7 +493,7 @@ async fn one_connection(client: RdpClient, rx: &mut OutputEventReceiver, sh: &Sh
             }
             RdpOutputEvent::DesktopUpdate(u) => {
                 let (px, w, h, r) = u.into_parts();
-                let (rw, rh) = ((r.right - r.left) as usize + 1, (r.bottom - r.top) as usize + 1);
+                let (rw, rh) = (r.right.saturating_sub(r.left) as usize + 1, r.bottom.saturating_sub(r.top) as usize + 1);
                 lock(&sh.screen).update(w.get() as usize, h.get() as usize, r.left as usize, r.top as usize, rw, rh, &px);
                 sh.ctx.request_repaint();
             }
@@ -468,7 +508,7 @@ async fn one_connection(client: RdpClient, rx: &mut OutputEventReceiver, sh: &Sh
             RdpOutputEvent::LogonError(e) => sh.log(format!("login message from the PC: {e:?}")),
             RdpOutputEvent::ConnectionFailure(e) => {
                 let refused = std::mem::take(&mut lock(&sh.st).refused);
-                end = Some(explain_failure(&e, refused, p.opts.strict_cert));
+                end = Some(explain_failure(&e, refused, p.opts.strict_cert, p.allow_no_nla));
             }
             RdpOutputEvent::Terminated(r) => {
                 end = Some(match r {
@@ -893,6 +933,7 @@ impl RdpTab {
                 domain,
                 password: Zeroizing::new(c.password.clone()),
                 opts: o,
+                allow_no_nla: false, // the session's setting, once it has one
                 known: crate::store::data_dir().join("rdp-known-pcs.txt"),
             }),
             sh: None,
@@ -984,7 +1025,21 @@ impl RdpTab {
         }
         let damage = sc.damage.take();
         let opts = TextureOptions::LINEAR;
+        // A screen larger than the graphics card's textures is drawn smaller.
+        let step = texture_step(w, h, ctx.input(|i| i.max_texture_side));
         match &mut self.tex {
+            _ if step > 1 => {
+                if damage.is_some() || self.tex.is_none() {
+                    let img = shrunk_image(&sc.px, w, h, step);
+                    match &mut self.tex {
+                        Some((tex, size)) => {
+                            tex.set(img, opts);
+                            *size = [w, h];
+                        }
+                        None => self.tex = Some((ctx.load_texture("rdp-screen", img, opts), [w, h])),
+                    }
+                }
+            }
             Some((tex, size)) if *size == [w, h] => {
                 if let Some((x1, y1, x2, y2)) = damage {
                     tex.set_partial([x1, y1], rect_image(&sc.px, w, x1, y1, x2 - x1, y2 - y1), opts);
@@ -1014,7 +1069,7 @@ impl RdpTab {
             Pointer::Hidden => self.hide_cursor = true,
             Pointer::Image(p) => {
                 let size = [p.width as usize, p.height as usize];
-                if size[0] == 0 || size[1] == 0 || p.bitmap_data.len() != size[0] * size[1] * 4 {
+                if size[0] == 0 || size[1] == 0 || size[0].max(size[1]) > MAX_POINTER || p.bitmap_data.len() != size[0] * size[1] * 4 {
                     self.hide_cursor = size[0] == 0 || size[1] == 0;
                     return;
                 }
