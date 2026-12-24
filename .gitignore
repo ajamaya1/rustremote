@@ -20,3 +20,6 @@
 /dist/
 .env
 .claude/
+# Written by each build
+/sbom.cdx.json
+/SHA256SUMS.txt

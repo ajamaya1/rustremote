@@ -57,6 +57,9 @@ export CARGO_TARGET_DIR="${TARGET_DIR:-C:/build/rustremote}"
 "$CARGO" clippy --locked --all-targets --color never -- -D warnings || stop "the Windows version failed"
 pwsh -NoProfile -File release.ps1 -TargetDir "$CARGO_TARGET_DIR" || stop "the Windows version failed"
 cp "RustRemote-$V-x64.msi" "$out/"
+# The lists of packages inside each version, with their licences.
+cp sbom.cdx.json "$out/sbom-windows.cdx.json"
+mac 'cat rustremote-release/src/dist/sbom-mac.cdx.json' > "$out/sbom-mac.cdx.json" || stop "the Mac's package list didn't arrive"
 
 # The whole of Cargo.lock, licenses and sources, if the tool is there. (Known
 # holes in what ships were already checked by both builds above.)
@@ -67,7 +70,7 @@ else
 fi
 [ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain)" ] || stop "the code changed during the build"
 
-(cd "$out" && sha256sum RustRemote-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+(cd "$out" && sha256sum RustRemote-* sbom-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
 if [ $post = 0 ]; then
     mkdir -p dist && cp "$out"/* dist/
     echo "Both versions of $V are built and tested, in dist/. Nothing was posted."
@@ -77,6 +80,6 @@ sh deploy/sign-sums.sh "$out" || stop "signing failed"
 git push origin "$commit:refs/heads/main"
 # A draft until every file is up, so nobody is offered half a release.
 "$GH" release create "v$V" -R "$REPO" --draft --target "$commit" --title "RustRemote $V" \
-    --notes "Windows and Mac. In RustRemote, click Check for updates." "$out"/RustRemote-* "$out"/SHA256SUMS*
+    --notes "Windows and Mac. In RustRemote, click Check for updates." "$out"/*
 "$GH" release edit "v$V" -R "$REPO" --draft=false --latest
 echo "RustRemote $V is posted for Windows and Mac."

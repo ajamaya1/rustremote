@@ -27,4 +27,4 @@ SOFTWARE.
 
 ```
 
-The other packages that RustRemote is built from, with their licences, are listed in `sbom.cdx.json`.
+The other packages that RustRemote is built from, with their licences, are listed in the `sbom` files next to each [release](https://github.com/ajamaya1/rustremote/releases/latest).
