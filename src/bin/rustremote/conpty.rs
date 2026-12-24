@@ -329,7 +329,9 @@ mod tests {
 
     #[test]
     fn resize_and_input() {
-        let pty = Pty::spawn(&argv("cmd.exe /q"), 80, 24, None, &[]).expect("spawn");
+        // A short, fixed folder: a long prompt would wrap the text looked for.
+        let root = crate::winsec::system32();
+        let pty = Pty::spawn(&argv("cmd.exe /q"), 80, 24, root.ancestors().last(), &[]).expect("spawn");
         let parser = Arc::new(Mutex::new(vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 100)));
         let mut rd = pty.reader();
         let p2 = parser.clone();
@@ -373,6 +375,33 @@ mod tests {
         pty.close();
         t.join().unwrap();
         assert!(pty.try_exit_code().is_some());
+    }
+
+    /// Closing a tab must also end what ssh started (jump host, proxy command).
+    #[test]
+    fn kill_and_close_end_grandchildren() {
+        let dir = std::env::temp_dir().join(format!("rr-orphan-{}", crate::store::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("child.cmd"), "@echo off\r\necho up>up.txt\r\nping -n 4 127.0.0.1 >nul\r\necho x>late.txt\r\n").unwrap();
+        std::fs::write(dir.join("parent.cmd"), "@echo off\r\ncmd /c .\\child.cmd\r\n").unwrap();
+        let pty = Pty::spawn(&argv("cmd.exe /d /c .\\parent.cmd"), 80, 24, Some(&dir), &[]).expect("spawn");
+        let mut rd = pty.reader();
+        let t = std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while matches!(rd.read(&mut buf), Ok(n) if n > 0) {}
+        });
+        let start = Instant::now();
+        while !dir.join("up.txt").exists() {
+            assert!(start.elapsed() < Duration::from_secs(10), "grandchild did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        pty.kill();
+        pty.close();
+        t.join().unwrap();
+        std::thread::sleep(Duration::from_secs(5));
+        let survived = dir.join("late.txt").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!survived, "the grandchild kept running");
     }
 
     #[test]

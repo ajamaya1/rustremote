@@ -65,6 +65,7 @@ fn main() {
             return;
         }
     };
+    launch::forget_leftover_passwords();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -128,33 +129,37 @@ fn tell_already_running() {
 /// SSH_ASKPASS helper. Passwords/passphrases come from the credential store
 /// entry named in the environment; host-key questions are asked in a dialog.
 fn askpass(key: &str, prompt: &str) -> i32 {
-    let lower = prompt.to_lowercase();
-    if lower.contains("(yes/no") {
-        let yes = confirm_dialog("RustRemote - new SSH host key", prompt);
-        println!("{}", if yes { "yes" } else { "no" });
-        return 0;
-    }
-    // "me@bastion's password:" must not get the password of another machine.
-    if let Ok(host) = std::env::var(launch::ASKPASS_HOST_ENV) {
-        if !lower.contains("passphrase") && !launch::prompt_names_host(prompt, &host) {
-            return 1;
-        }
-    }
-    if lower.contains("password") || lower.contains("passphrase") {
-        if let Some(p) = secrets::get(key) {
-            println!("{p}");
+    // Only the temporary entry made for this connection, never a saved one.
+    let Some(id) = launch::askpass_id(key) else { return 1 };
+    let host = std::env::var(launch::ASKPASS_HOST_ENV).ok();
+    let key_file = std::env::var(launch::ASKPASS_KEY_ENV).ok();
+    match launch::askpass_kind(prompt, host.as_deref(), key_file.as_deref()) {
+        launch::Askpass::HostKey => {
+            let yes = confirm_dialog("RustRemote - new SSH host key", prompt);
+            if !yes {
+                launch::askpass_stop(id);
+            }
+            println!("{}", if yes { "yes" } else { "no" });
             return 0;
         }
+        launch::Askpass::Password if !launch::askpass_in_time(id) => {}
+        launch::Askpass::Password | launch::Askpass::Passphrase => {
+            if let Some(p) = secrets::get(key) {
+                println!("{p}");
+                return 0;
+            }
+        }
+        launch::Askpass::Refuse => {}
     }
     1
 }
 
 #[cfg(windows)]
 fn confirm_dialog(title: &str, text: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
     let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let (t, c) = (w(text), w(title));
-    unsafe { MessageBoxW(0 as _, t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
+    unsafe { MessageBoxW(0 as _, t.as_ptr(), c.as_ptr(), MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND) == IDYES }
 }
 #[cfg(not(windows))]
 fn confirm_dialog(_: &str, _: &str) -> bool {
