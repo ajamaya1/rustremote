@@ -1,6 +1,6 @@
 [package]
 name = "rustremote"
-version = "0.6.5"
+version = "0.6.6"
 edition = "2021"
 description = "Remote connection manager: RDP, VNC (macOS Screen Sharing) and SSH"
 
@@ -41,6 +41,7 @@ vt100 = "0.18.1"
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
+ed25519-dalek = { version = "3", default-features = false }
 
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }

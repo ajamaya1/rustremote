@@ -5301,7 +5301,7 @@ dependencies = [
 
 [[package]]
 name = "rustremote"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -5311,6 +5311,7 @@ dependencies = [
  "async-trait",
  "blake2",
  "des 0.8.1",
+ "ed25519-dalek",
  "eframe",
  "flate2",
  "hmac 0.12.1",

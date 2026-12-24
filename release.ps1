@@ -3,10 +3,13 @@
 # With -SignThumbprint, the programs and the installer are signed with that code
 # signing certificate from your certificate store (needs the Windows SDK).
 # The vulnerability check sends only public package names and versions to osv.dev.
-param([string]$TargetDir = "C:\build\rustremote", [string]$SignThumbprint = "")
+# -SkipHardwareTests (for GitHub's build machines): tests that need a graphics card
+# or the Windows Remote Desktop control skip themselves.
+param([string]$TargetDir = "C:\build\rustremote", [string]$SignThumbprint = "", [switch]$SkipHardwareTests)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $env:CARGO_TARGET_DIR = $TargetDir
+if ($SkipHardwareTests) { $env:SKIP_HARDWARE_TESTS = "1" }
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue)?.Source ?? "$env:USERPROFILE\.cargo\bin\cargo.exe"
 
 function Invoke-Cargo { & $cargo @args; if ($LASTEXITCODE) { throw "cargo $args failed" } }

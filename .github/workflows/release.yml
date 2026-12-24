@@ -1,0 +1,101 @@
+# Builds and posts a release whenever main has a version number (in
+# Cargo.toml) that has no release yet. So: change the code, bump the version,
+# push, and every RustRemote's "Check for updates" finds it.
+#
+# SHA256SUMS.txt is signed with the RELEASE_SIGNING_KEY secret (Ed25519). The
+# app refuses any download whose hash isn't in a list signed by that key.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "new=false" >> "$GITHUB_OUTPUT"; echo "v$v is already released: nothing to do"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"; echo "building v$v"
+          fi
+
+  windows:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build, test and package
+        shell: pwsh
+        run: ./release.ps1 -TargetDir "$env:RUNNER_TEMP\target" -SkipHardwareTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: RustRemote-*-x64.msi
+          if-no-files-found: error
+
+  mac:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build, test and package
+        run: SKIP_HARDWARE_TESTS=1 ./release-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/RustRemote-*-mac-arm64.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [version, windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Hash and sign
+        env:
+          KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          cd out
+          sha256sum RustRemote-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/key.pem" -in SHA256SUMS.txt -out SHA256SUMS.txt.sig
+          openssl pkey -in "$RUNNER_TEMP/key.pem" -pubout -out pub.pem
+          openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
+          rm -f "$RUNNER_TEMP/key.pem" pub.pem
+      - name: Post the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          gh release create "v$V" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "RustRemote $V" \
+            --notes "Built by GitHub from $GITHUB_SHA. In RustRemote, click Check for updates." out/*

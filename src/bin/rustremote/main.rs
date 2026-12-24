@@ -18,6 +18,7 @@ mod store;
 mod tabs;
 mod tailscale;
 mod transfer;
+mod update;
 mod vault;
 mod vault_ui;
 mod term_tab;

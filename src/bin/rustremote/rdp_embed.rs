@@ -638,6 +638,9 @@ mod user_tests {
     /// with the secure settings read back from it. Nothing is shown.
     #[test]
     fn real_control_loads_and_is_locked_down() {
+        if std::env::var_os("SKIP_HARDWARE_TESTS").is_some() {
+            return eprintln!("skipped: SKIP_HARDWARE_TESTS");
+        }
         crate::winsec::harden_process();
         let s = Session {
             host: "127.0.0.1".into(),

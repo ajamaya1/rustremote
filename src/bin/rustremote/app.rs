@@ -120,6 +120,7 @@ pub struct App {
     show_tree: bool,
     parent_hwnd: isize,
     tab_log: Option<usize>,
+    updater: crate::update::Updater,
     /// A tab's right-click menu is open this frame.
     tab_menu_open: bool,
     transfer: Transfer,
@@ -194,6 +195,7 @@ impl App {
             show_tree: true,
             parent_hwnd: main_hwnd(cc),
             tab_log: None,
+            updater: Default::default(),
             tab_menu_open: false,
             transfer: Transfer::default(),
             tailscale: Default::default(),
@@ -599,12 +601,62 @@ impl App {
 
     // ---------- UI ----------
 
+    /// Check for updates, download, then restart into the new version.
+    fn update_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use crate::update::State;
+        match self.updater.state() {
+            State::Idle => {
+                if ui.small_button("Check for updates").clicked() {
+                    self.updater.check(ctx);
+                }
+            }
+            State::Checking => {
+                ui.spinner();
+                ui.weak("Checking...");
+            }
+            State::UpToDate => {
+                if ui.small_button("✔ Up to date").on_hover_text("Click to check again").clicked() {
+                    self.updater.check(ctx);
+                }
+            }
+            State::Available(v) => {
+                if ui.small_button(RichText::new(format!("⬇ Get version {v}")).strong()).on_hover_text("Downloads it and checks its signature").clicked() {
+                    self.updater.download(ctx);
+                }
+            }
+            State::Downloading(v) => {
+                ui.spinner();
+                ui.weak(format!("Downloading {v}..."));
+            }
+            State::Ready(v) => {
+                let hint = if cfg!(windows) { "Windows asks for permission, installs it and starts the new version. Open sessions are closed." } else { "Replaces the app and starts the new version. Open sessions are closed." };
+                if ui.small_button(RichText::new(format!("⟳ Restart to install {v}")).strong()).on_hover_text(hint).clicked() {
+                    match self.updater.install() {
+                        Ok(()) => {
+                            if self.gate.is_unlocked() {
+                                self.autosave();
+                            }
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(e) => self.error(format!("Update failed: {e:#}")),
+                    }
+                }
+            }
+            State::Failed(e) => {
+                if ui.small_button(RichText::new("⚠ Update failed: try again").color(Color32::from_rgb(255, 120, 110))).on_hover_text(e).clicked() {
+                    self.updater.check(ctx);
+                }
+            }
+        }
+    }
+
     fn top_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.heading("RustRemote");
                 ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
+                self.update_button(ui, ctx);
                 ui.separator();
                 if ui.button("➕ New session").clicked() {
                     self.active_tab = None;
