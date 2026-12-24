@@ -43,8 +43,15 @@ pub fn cm_delete(key: &str) {
     }
 }
 
+/// A policy against saving passwords also stops the use of saved ones.
+fn usable(key: &str, no_saved: bool) -> bool {
+    !(no_saved && in_vault(key))
+}
+
 pub fn get(key: &str) -> Option<String> {
-    if in_vault(key) {
+    if !usable(key, rustremote::policy::get().no_saved_passwords) {
+        None
+    } else if in_vault(key) {
         crate::vault::with(|v| v.get_secret(key)).flatten()
     } else {
         cm_get(key)
@@ -76,5 +83,17 @@ pub fn delete(key: &str) {
         });
     } else {
         cm_delete(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_passwords_are_not_used_against_policy() {
+        assert!(usable("session:a", false) && usable("temp:a", false));
+        assert!(!usable("session:a", true) && !usable("credential:a", true));
+        assert!(usable("temp:a", true), "a typed password on its way to ssh");
     }
 }
