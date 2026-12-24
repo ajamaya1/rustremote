@@ -65,6 +65,10 @@ ironrdp-tls = "0.3"
 keyring = { version = "3", features = ["apple-native"] }
 rfd = { version = "0.15", default-features = false }
 
+[dev-dependencies]
+# Random-input tests of the protocol parsers (tests/fuzz_*.rs).
+proptest = { version = "1", default-features = false, features = ["std"] }
+
 [target.'cfg(not(windows))'.dev-dependencies]
 ironrdp = { version = "0.19", features = ["server"] }
 async-trait = "0.1"
