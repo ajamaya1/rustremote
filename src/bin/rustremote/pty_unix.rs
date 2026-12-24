@@ -215,7 +215,10 @@ impl Pty {
             // SAFETY: the process is ours and not collected yet (we hold the lock).
             // It leads its own session, so the negative id reaches its children.
             unsafe {
+                // SIGKILL too: a helper that ignores the hang-up (a proxy
+                // command) would otherwise stay behind, unlike on Windows.
                 libc::kill(-self.inner.pid, libc::SIGHUP);
+                libc::kill(-self.inner.pid, libc::SIGKILL);
                 libc::kill(self.inner.pid, libc::SIGKILL);
             }
         }
@@ -335,6 +338,27 @@ mod tests {
         let mut buf = [0u8; 64];
         while matches!(rd.read(&mut buf), Ok(n) if n > 0) {}
         assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn kill_and_close_end_grandchildren() {
+        let dir = std::env::temp_dir().join(format!("rr-orphan-{}", crate::store::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        // The grandchild ignores the hang-up, as some proxy commands do.
+        let script = "sh -c \"trap '' HUP; echo up > up.txt; sleep 3; echo x > late.txt\" & wait";
+        let p = Pty::spawn(&argv(&["/bin/sh", "-c", script]), 80, 24, Some(&dir), &[]).unwrap();
+        let _o = collect(&p);
+        let t = Instant::now();
+        while !dir.join("up.txt").exists() {
+            assert!(t.elapsed() < Duration::from_secs(10), "grandchild did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        p.kill();
+        p.close();
+        std::thread::sleep(Duration::from_secs(5));
+        let survived = dir.join("late.txt").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!survived, "the grandchild kept running");
     }
 
     #[test]

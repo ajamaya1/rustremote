@@ -18,7 +18,9 @@ use crate::tabs::{TabHost, TabSession, TabStatus};
 
 const SCROLLBACK: usize = 5000;
 const MAX_ATTEMPTS: u32 = 30;
-const RECONNECT_DELAY: Duration = Duration::from_secs(3);
+/// A session that lasted this long was really connected (ssh itself gives up
+/// connecting after 30 s), so its drop starts the count afresh.
+const UP_AFTER: Duration = Duration::from_secs(45);
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
 const MAX_LOG: usize = 200;
 const PAD: f32 = 4.0;
@@ -160,22 +162,116 @@ fn login_refused(screen: &str) -> bool {
     final_refusal || end.contains("permission denied, please try again.") || end.contains("too many authentication failures")
 }
 
+/// Why ssh ended with an error, judged from the last things it printed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Problem {
+    Auth,
+    HostKeyChanged,
+    HostKeyRejected,
+    Refused,
+    Timeout,
+    Dns,
+    Unreachable,
+    OldAlgorithms,
+    Settings,
+    Lost,
+}
+
+impl Problem {
+    pub fn message(self) -> &'static str {
+        match self {
+            Problem::Auth => "authentication failed (permission denied): check the username, password or key",
+            Problem::HostKeyChanged => "the server's host key has changed. That happens after a reinstall, but it can also mean someone is in between. If you know why it changed, remove the old key from known_hosts (ssh-keygen -R <host>)",
+            Problem::HostKeyRejected => "the server's host key wasn't accepted",
+            Problem::Refused => "connection refused: check the port, and that SSH is turned on at the server",
+            Problem::Timeout => "no answer from the server (timed out): check the address, that it is on, and any firewall or VPN",
+            Problem::Dns => "the host name couldn't be found (DNS): check the spelling and your network or VPN",
+            Problem::Unreachable => "the server can't be reached from this network",
+            Problem::OldAlgorithms => "the server only offers old algorithms. Edit the session and turn on \"Allow old, weak algorithms\"",
+            Problem::Settings => "ssh didn't accept the session's settings: check the port forwards and extra ssh args",
+            Problem::Lost => "the connection was lost",
+        }
+    }
+
+    /// Trying again can't help: it needs the user.
+    fn is_final(self) -> bool {
+        matches!(self, Problem::Auth | Problem::HostKeyChanged | Problem::HostKeyRejected | Problem::OldAlgorithms | Problem::Settings)
+    }
+
+    /// The connection was never made.
+    fn never_got_there(self) -> bool {
+        matches!(self, Problem::Refused | Problem::Timeout | Problem::Dns | Problem::Unreachable)
+    }
+}
+
+/// The last `n` rows with text, joined as a long message may be split over rows.
+fn tail(screen: &str, n: usize) -> String {
+    let mut last: Vec<&str> = screen.lines().rev().filter(|l| !l.trim().is_empty()).take(n).collect();
+    last.reverse();
+    last.concat().trim_end().to_ascii_lowercase()
+}
+
+pub fn diagnose(screen: &str) -> Option<Problem> {
+    let (last, end) = (tail(screen, 1), tail(screen, 4));
+    let has = |t: &str| end.contains(t);
+    // After a login, ssh's own goodbye follows anything a program printed.
+    if ["client_loop:", "timeout, server ", "read from remote host"].iter().any(|t| last.contains(t))
+        || (last.starts_with("connection to ") && last.contains("closed"))
+    {
+        return Some(if login_refused(screen) { Problem::Auth } else { Problem::Lost });
+    }
+    Some(if login_refused(screen) {
+        Problem::Auth
+    } else if last.contains("host key verification failed") {
+        if screen.to_ascii_lowercase().contains("remote host identification has changed") {
+            Problem::HostKeyChanged
+        } else {
+            Problem::HostKeyRejected
+        }
+    } else if has("ssh: could not resolve hostname") {
+        Problem::Dns
+    } else if has("connect failed: connection refused") || (has("ssh: connect to host") && has("refused")) {
+        Problem::Refused
+    } else if has("during banner exchange") || (has("ssh: connect to host") && has("timed out")) {
+        Problem::Timeout
+    } else if has("ssh: connect to host") {
+        Problem::Unreachable
+    } else if has("unable to negotiate with") {
+        Problem::OldAlgorithms
+    } else if has("bad configuration option") || has("forwarding specification") || has("unknown option --") {
+        Problem::Settings
+    } else if has("connection closed by") || has("connection reset") || has("broken pipe") {
+        Problem::Lost
+    } else {
+        return None;
+    })
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Next {
     Done(Option<String>),
     Reconnect,
 }
 
-/// What to do when ssh ended. `attempt` = reconnects already made.
-pub fn decide(code: u32, auto_reconnect: bool, attempt: u32, auth_denied: bool) -> Next {
+/// What to do when ssh ended. `attempt` = reconnects already made,
+/// `was_connected` = some earlier or this attempt really got through.
+pub fn decide(code: u32, auto_reconnect: bool, attempt: u32, problem: Option<Problem>, was_connected: bool) -> Next {
+    let why = || problem.map_or("connection failed or lost (ssh exit code 255)", Problem::message).to_string();
     match code {
         0 => Next::Done(None),
-        255 if auth_denied => Next::Done(Some("authentication failed (permission denied)".into())),
+        255 if problem.is_some_and(Problem::is_final) => Next::Done(Some(why())),
+        // A name that never resolved is most likely mistyped.
+        255 if problem == Some(Problem::Dns) && !was_connected => Next::Done(Some(why())),
         255 if auto_reconnect && attempt < MAX_ATTEMPTS => Next::Reconnect,
-        255 if auto_reconnect => Next::Done(Some(format!("connection lost, gave up after {MAX_ATTEMPTS} attempts"))),
-        255 => Next::Done(Some("connection failed or lost (ssh exit code 255)".into())),
+        255 if auto_reconnect => Next::Done(Some(format!("gave up after {MAX_ATTEMPTS} attempts: {}", why()))),
+        255 => Next::Done(Some(why())),
         c => Next::Done(Some(format!("ssh exited with code {c}"))),
     }
+}
+
+/// Seconds to wait before reconnect number `attempt`: 3, 6, 12, 24, then 30.
+fn backoff(attempt: u32) -> u64 {
+    (3u64 << attempt.saturating_sub(1).min(4)).min(30)
 }
 
 fn sel_order(a: (u16, u16), b: (u16, u16)) -> ((u16, u16), (u16, u16)) {
@@ -280,8 +376,8 @@ struct Launch {
 const PASSWORD_WINDOW: Duration = Duration::from_secs(120);
 
 /// Reads the pseudo console until it closes; types the saved password once.
-/// Returns true if ssh ended by refusing the login.
-fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -> bool {
+/// Returns what went wrong, going by what ssh said last.
+fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -> Option<Problem> {
     let started = Instant::now();
     let mut rd = pty.reader();
     let mut buf = [0u8; 8192];
@@ -334,11 +430,12 @@ fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -
     p.screen_mut().set_scrollback(0);
     let text = p.screen().contents();
     p.screen_mut().set_scrollback(back);
-    login_refused(&text)
+    diagnose(&text)
 }
 
 fn supervise(sh: Arc<Shared>, ctx: egui::Context, cfg: Launch) {
     let mut attempt = 0u32;
+    let mut was_connected = false;
     let host = match &cfg.target {
         Some((ssh, args, host)) if !cfg.password.is_empty() => launch::ssh_real_host(ssh, args, host),
         _ => String::new(),
@@ -363,6 +460,9 @@ fn supervise(sh: Arc<Shared>, ctx: egui::Context, cfg: Launch) {
             sh.kill();
             return;
         }
+        // The tab may have been resized while ssh was starting.
+        let (cols, rows) = *lock(&sh.size);
+        let _ = pty.resize(cols, rows);
         sh.log(format!("ssh started (attempt {})", attempt + 1));
         let started = Instant::now();
         let waiter = {
@@ -373,28 +473,36 @@ fn supervise(sh: Arc<Shared>, ctx: egui::Context, cfg: Launch) {
                 c
             })
         };
-        let denied = pump(&sh, &ctx, &pty, &cfg, &host);
+        let problem = pump(&sh, &ctx, &pty, &cfg, &host);
         let code = waiter.join().unwrap_or(u32::MAX);
         *lock(&sh.pty) = None;
         if sh.stop.load(Ordering::SeqCst) {
             return;
         }
         sh.log(format!("ssh exited with code {code}"));
-        if started.elapsed() > Duration::from_secs(20) {
+        if started.elapsed() > UP_AFTER && !problem.is_some_and(Problem::never_got_there) {
             attempt = 0; // it was up for a while: start counting afresh
+            was_connected = true;
         }
-        match decide(code, cfg.auto_reconnect, attempt, denied) {
+        match decide(code, cfg.auto_reconnect, attempt, problem, was_connected) {
             Next::Done(reason) => {
                 sh.print(&ctx, &format!("\r\n\x1b[33m[RustRemote] SSH ended (exit code {code}).\x1b[0m\r\n"));
+                if let Some(r) = &reason {
+                    sh.print(&ctx, &format!("\x1b[33m[RustRemote] {r}\x1b[0m\r\n"));
+                    sh.log(r.clone());
+                }
                 sh.set_status(TabStatus::Closed(reason));
                 ctx.request_repaint();
                 return;
             }
             Next::Reconnect => {
                 attempt += 1;
-                sh.print(&ctx, &format!("\r\n\x1b[33m[RustRemote] Connection lost \u{2013} reconnecting in 3 s (attempt {attempt})\u{2026}\x1b[0m\r\n"));
+                let wait = backoff(attempt);
+                let why = problem.unwrap_or(Problem::Lost).message();
+                sh.log(why.to_string());
+                sh.print(&ctx, &format!("\r\n\x1b[33m[RustRemote] Connection failed or lost \u{2013} reconnecting in {wait} s (attempt {attempt})\u{2026}\r\n[RustRemote] {why}\x1b[0m\r\n"));
                 sh.set_status(TabStatus::Reconnecting(format!("attempt {attempt}/{MAX_ATTEMPTS}")));
-                let until = Instant::now() + RECONNECT_DELAY;
+                let until = Instant::now() + Duration::from_secs(wait);
                 while Instant::now() < until {
                     if sh.stop.load(Ordering::SeqCst) {
                         return;
@@ -556,6 +664,8 @@ impl SshTab {
                     }
                 }
                 Event::Cut if MAC => {}
+                // Windows reports Shift+Delete as "cut": it is a key for the terminal.
+                Event::Cut if mods.shift && !mods.ctrl => self.user_input(b"\x1b[3;2~".to_vec()),
                 Event::Cut => self.user_input(vec![0x18]),
                 Event::Paste(t) => {
                     if mods.shift || MAC {
@@ -932,13 +1042,46 @@ mod tests {
 
     #[test]
     fn reconnect_decisions() {
-        assert_eq!(decide(0, true, 0, false), Next::Done(None));
-        assert_eq!(decide(255, true, 0, false), Next::Reconnect);
-        assert_eq!(decide(255, true, 29, false), Next::Reconnect);
-        assert!(matches!(decide(255, true, 30, false), Next::Done(Some(_))));
-        assert!(matches!(decide(255, false, 0, false), Next::Done(Some(_))));
-        assert!(matches!(decide(255, true, 0, true), Next::Done(Some(_))));
-        assert!(matches!(decide(1, true, 0, false), Next::Done(Some(_))));
+        use Problem::*;
+        let d = |code, auto, n, p, up| decide(code, auto, n, p, up);
+        assert_eq!(d(0, true, 0, None, false), Next::Done(None));
+        for p in [None, Some(Lost), Some(Refused), Some(Timeout), Some(Unreachable)] {
+            assert_eq!(d(255, true, 0, p, false), Next::Reconnect, "{p:?}");
+        }
+        assert_eq!(d(255, true, 29, None, true), Next::Reconnect);
+        assert!(matches!(d(255, true, 30, None, true), Next::Done(Some(_))));
+        assert!(matches!(d(255, false, 0, None, false), Next::Done(Some(_))));
+        for p in [Auth, HostKeyChanged, HostKeyRejected, OldAlgorithms, Settings] {
+            assert_eq!(d(255, true, 0, Some(p), true), Next::Done(Some(p.message().into())), "{p:?}");
+        }
+        assert!(matches!(d(255, true, 0, Some(Dns), false), Next::Done(Some(_))));
+        assert_eq!(d(255, true, 0, Some(Dns), true), Next::Reconnect, "the network is still coming back");
+        assert!(matches!(d(1, true, 0, None, false), Next::Done(Some(_))));
+        assert_eq!([1, 2, 3, 4, 5, 30].map(backoff), [3, 6, 12, 24, 30, 30]);
+    }
+
+    #[test]
+    fn errors_are_recognised() {
+        use Problem::*;
+        for (text, want) in [
+            ("ssh: connect to host h port 22: Connection refused", Some(Refused)),
+            ("channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed\nConnection closed by UNKNOWN port 65535", Some(Refused)),
+            ("ssh: connect to host 10.0.0.1 port 22: Connection ti\nmed out", Some(Timeout)),
+            ("ssh: connect to host h port 22: Operation timed out", Some(Timeout)),
+            ("ssh: Could not resolve hostname nope: No such host is known.", Some(Dns)),
+            ("ssh: connect to host h port 22: Network is unreachable", Some(Unreachable)),
+            ("me@h: Permission denied (publickey,password).", Some(Auth)),
+            ("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n...\nOffending key\nHost key for h has changed and you have requested strict checking.\nHost key verification failed.", Some(HostKeyChanged)),
+            ("Are you sure (yes/no)? no\nHost key verification failed.", Some(HostKeyRejected)),
+            ("Unable to negotiate with 10.0.0.1 port 22: no matching host key type found. Their offer: ssh-rsa", Some(OldAlgorithms)),
+            ("Bad local forwarding specification 'x'", Some(Settings)),
+            ("$ ssh x\nssh: Could not resolve hostname x: unknown\n$ \nclient_loop: send disconnect: Connection reset", Some(Lost)),
+            ("$ \nTimeout, server h not responding.", Some(Lost)),
+            ("$ \nConnection to h closed by remote host.", Some(Lost)),
+            ("hello", None),
+        ] {
+            assert_eq!(diagnose(text), want, "{text}");
+        }
     }
 
     #[test]

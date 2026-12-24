@@ -58,6 +58,20 @@ pub fn validate(s: &Session, c: &ResolvedCreds) -> Result<()> {
             if c.username.starts_with('-') {
                 bail!("The username can't start with a dash");
             }
+            // A ProxyCommand in ~/.ssh/config may put the username into a shell (%r).
+            if c.username.contains(|c: char| "\"'`;|&<>(){}".contains(c)) {
+                bail!("The username contains characters that aren't allowed there");
+            }
+            if s.port == 0 {
+                bail!("The port can't be 0");
+            }
+            for l in s.ssh.forwards.lines() {
+                one_line("A port forward", l.trim())?;
+            }
+            // "--" would make ssh take what follows for the machine to log in to.
+            if s.ssh.extra_args.split_whitespace().any(|a| a == "--") {
+                bail!("Extra ssh args can't contain \"--\"");
+            }
             name("The jump host", s.ssh.jump_host.trim())?;
             name("The tmux session name", s.ssh.tmux_session.trim())?;
             one_line("The key file", &s.ssh.identity_file)?;
@@ -531,7 +545,138 @@ fn batch_quote(a: &str) -> Result<String> {
     if a.contains('"') || a.contains('\n') || a.contains('\r') {
         anyhow::bail!("SSH settings can't contain double quotes or line breaks ({a})");
     }
-    Ok(format!("\"{}\"", a.replace('%', "%%")))
+    // Backslashes just before the closing quote would escape it: double them.
+    let tail = a.len() - a.trim_end_matches('\\').len();
+    Ok(format!("\"{}{}\"", a.replace('%', "%%"), "\\".repeat(tail)))
+}
+
+/// Where the SSH window's script and its small state files live.
+fn ssh_temp_dir() -> PathBuf {
+    std::env::temp_dir().join("RustRemote")
+}
+
+/// The id in an askpass key ("temp:<id>"); anything else is refused.
+pub fn askpass_id(key: &str) -> Option<&str> {
+    key.strip_prefix("temp:").filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Askpass {
+    /// ssh asks whether to trust a new host key: only the user may answer.
+    HostKey,
+    /// The passphrase of a key file on this computer.
+    Passphrase,
+    /// The password of the session's own machine.
+    Password,
+    Refuse,
+}
+
+/// What an SSH_ASKPASS prompt is asking for. `host` is the only machine the
+/// password may go to; without it none is given out. A server can word its own
+/// questions, but ssh puts "(user@host) " in front of those.
+pub fn askpass_kind(prompt: &str, host: Option<&str>) -> Askpass {
+    let lower = prompt.trim().to_lowercase();
+    if lower.contains("(yes/no") {
+        Askpass::HostKey
+    } else if lower.starts_with("enter passphrase for ") {
+        Askpass::Passphrase
+    } else if lower.contains("password") && host.is_some_and(|h| prompt_names_host(prompt, h)) {
+        Askpass::Password
+    } else {
+        Askpass::Refuse
+    }
+}
+
+/// A wrong saved password must not be sent again and again by the reconnect
+/// loop (accounts get locked): at most two answers in two minutes. Two, since a
+/// server may ask both "keyboard-interactive" and "password".
+pub fn may_send_password(stamp: &Path, now: u64) -> bool {
+    let mut recent: Vec<u64> = std::fs::read_to_string(stamp)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.parse().ok())
+        .filter(|t| now.saturating_sub(*t) < 120)
+        .collect();
+    if recent.len() >= 2 {
+        return false;
+    }
+    recent.push(now);
+    let text: Vec<String> = recent.iter().map(u64::to_string).collect();
+    let _ = std::fs::write(stamp, text.join("\n"));
+    true
+}
+
+/// `may_send_password` for the askpass key `id`.
+pub fn askpass_may_send(id: &str) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    may_send_password(&ssh_temp_dir().join(format!("ssh-{id}.asked")), now)
+}
+
+/// The user turned down the host key: the SSH window must not reconnect and ask again.
+pub fn askpass_stop(id: &str) {
+    let _ = std::fs::write(ssh_temp_dir().join(format!("ssh-{id}.stop")), b"");
+}
+
+/// After a crash the temporary passwords of SSH windows would stay in the
+/// credential store. Called at start-up, when no other copy is running.
+pub fn forget_leftover_passwords() {
+    forget_leftovers_in(&ssh_temp_dir(), crate::secrets::delete);
+}
+
+fn forget_leftovers_in(dir: &Path, mut delete: impl FnMut(&str)) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some((id, ext)) = name.strip_prefix("ssh-").and_then(|n| n.split_once('.')) else { continue };
+        match ext {
+            "cmd" => {
+                let key = format!("temp:{id}");
+                if askpass_id(&key).is_some() {
+                    delete(&key);
+                }
+                // A window still open reads its script as it goes: only old ones go.
+                let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                if old.is_some_and(|a| a.as_secs() > 30 * 24 * 3600) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+            "asked" | "stop" => {
+                let _ = std::fs::remove_file(e.path());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The script of the SSH window: runs ssh, and again after a dropped link,
+/// waiting 3 s longer each time (30 s at most).
+fn window_script(title: &str, line: &str, auto: &str, stop: &str) -> Result<String> {
+    // Full path: cmd would take a "timeout" from the current folder or PATH first.
+    let timeout = batch_quote(&crate::winsec::system32().join("timeout.exe").to_string_lossy())?;
+    Ok(format!(
+        "@echo off\r\n\
+         title {title}\r\n\
+         set n=0\r\n\
+         :loop\r\n\
+         {line}\r\n\
+         set rc=%errorlevel%\r\n\
+         if %rc%==0 exit /b 0\r\n\
+         if not %rc%==255 goto done\r\n\
+         if exist {stop} goto done\r\n\
+         if not \"{auto}\"==\"1\" goto done\r\n\
+         set /a n+=1\r\n\
+         if %n% geq 30 goto done\r\n\
+         set /a w=n*3\r\n\
+         if %w% gtr 30 set w=30\r\n\
+         echo.\r\n\
+         echo [RustRemote] Connection failed or lost. Reconnecting in %w% seconds (attempt %n%, Ctrl+C to stop)...\r\n\
+         {timeout} /t %w% /nobreak >nul\r\n\
+         goto loop\r\n\
+         :done\r\n\
+         echo.\r\n\
+         echo [RustRemote] SSH ended (exit code %rc%).\r\n\
+         pause\r\n"
+    ))
 }
 
 /// Opens an SSH session in its own terminal window. If a password is given it
@@ -549,43 +694,24 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
     }
     let title = format!("{} - RustRemote SSH", s.name).replace(['&', '|', '<', '>', '^', '%', '"'], " ");
     let auto = if s.ssh.auto_reconnect { "1" } else { "0" };
-    let script = format!(
-        "@echo off\r\n\
-         title {title}\r\n\
-         set n=0\r\n\
-         :loop\r\n\
-         {line}\r\n\
-         set rc=%errorlevel%\r\n\
-         if %rc%==0 exit /b 0\r\n\
-         if not %rc%==255 goto done\r\n\
-         if not \"{auto}\"==\"1\" goto done\r\n\
-         set /a n+=1\r\n\
-         if %n% geq 30 goto done\r\n\
-         echo.\r\n\
-         echo [RustRemote] Connection lost. Reconnecting in 3 seconds (attempt %n%, Ctrl+C to stop)...\r\n\
-         timeout /t 3 /nobreak >nul\r\n\
-         goto loop\r\n\
-         :done\r\n\
-         echo.\r\n\
-         echo [RustRemote] SSH ended (exit code %rc%).\r\n\
-         pause\r\n"
-    );
-    let dir = std::env::temp_dir().join("RustRemote");
+    let dir = ssh_temp_dir();
     std::fs::create_dir_all(&dir)?;
     crate::winsec::make_private(&dir);
     let id = crate::store::new_id();
     let batch = dir.join(format!("ssh-{id}.cmd"));
+    let (asked, stop) = (dir.join(format!("ssh-{id}.asked")), dir.join(format!("ssh-{id}.stop")));
+    let script = window_script(&title, &line, auto, &batch_quote(&stop.to_string_lossy())?)?;
     crate::winsec::write_private(&batch, script.as_bytes())?;
 
     let mut cmd = Command::new(crate::winsec::system32().join("cmd.exe"));
-    cmd.arg("/c").arg(&batch);
+    cmd.arg("/d").arg("/c").arg(&batch); // /d: no AutoRun commands from the registry
 
     let temp_key = if c.password.is_empty() {
         None
     } else {
         let key = format!("temp:{id}");
-        crate::secrets::set(&key, &c.password)?;
         let exe = std::env::current_exe().context("locating rustremote.exe")?;
+        crate::secrets::set(&key, &c.password)?;
         cmd.env("SSH_ASKPASS", exe)
             .env("SSH_ASKPASS_REQUIRE", "force")
             .env("DISPLAY", "localhost:0")
@@ -626,6 +752,8 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
             }
             if !APP_EXITING.load(Ordering::Relaxed) {
                 let _ = std::fs::remove_file(&batch);
+                let _ = std::fs::remove_file(&asked);
+                let _ = std::fs::remove_file(&stop);
             }
         })),
     })
@@ -642,7 +770,7 @@ impl Connection {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let ok = Command::new("taskkill")
+            let ok = Command::new(crate::winsec::system32().join("taskkill.exe"))
                 .args(["/PID", &self.child.id().to_string(), "/T", "/F"])
                 .creation_flags(0x0800_0000)
                 .stdout(Stdio::null())
@@ -722,6 +850,98 @@ mod security_tests {
         assert!(!prompt_names_host("me@nothost's password: ", "host"));
         assert!(!prompt_names_host("Password:", "host"));
         assert!(!prompt_names_host("[sudo] password for me@host:", "host"));
+    }
+
+    #[test]
+    fn ssh_values_cannot_become_options() {
+        let ok = creds("CORP\\john smith$", "");
+        assert!(validate(&ssh("h"), &ok).is_ok());
+        assert!(validate(&ssh("h"), &creds("a;calc", "")).is_err());
+        assert!(validate(&ssh("h"), &creds("a`id`", "")).is_err());
+        let mut s = ssh("h");
+        s.port = 0;
+        assert!(validate(&s, &ok).is_err());
+        let mut s = ssh("h");
+        s.ssh.extra_args = "-v -- evil".into();
+        assert!(validate(&s, &ok).is_err());
+        s.ssh.extra_args.clear();
+        s.ssh.forwards = "L 1:a:2\r\nD 1080".into();
+        assert!(validate(&s, &ok).is_ok());
+        s.ssh.forwards = "L 1:a\u{1b}:2".into();
+        assert!(validate(&s, &ok).is_err());
+    }
+
+    /// `ssh -G` only prints the settings it would use; nothing is connected.
+    #[test]
+    fn a_remote_command_is_never_read_as_options() {
+        let Some(exe) = find_ssh() else { return };
+        let mut s = ssh("h");
+        s.ssh.remote_command = "-oUser=intruder".into();
+        let a = ssh_args(&s, &creds("me", ""));
+        let o = Command::new(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
+        let t = String::from_utf8_lossy(&o.stdout).to_lowercase();
+        assert!(t.lines().any(|l| l.trim() == "user me"), "{t}");
+    }
+
+    #[test]
+    fn askpass_only_answers_what_it_should() {
+        use Askpass::*;
+        let h = Some("host");
+        assert_eq!(askpass_kind("Are you sure you want to continue connecting (yes/no/[fingerprint])? ", h), HostKey);
+        assert_eq!(askpass_kind("me@host's password: ", h), Password);
+        assert_eq!(askpass_kind("Enter passphrase for key '/k': ", h), Passphrase);
+        // A jump host wording its own question.
+        assert_eq!(askpass_kind("(me@bastion) Enter passphrase for key: ", h), Refuse);
+        assert_eq!(askpass_kind("(me@bastion) Password or passphrase: ", h), Refuse);
+        assert_eq!(askpass_kind("me@host's password: ", None), Refuse);
+        assert_eq!(askpass_kind("Please type 'yes', 'no' or the fingerprint: ", h), Refuse);
+        assert_eq!(askpass_id("temp:0a1b"), Some("0a1b"));
+        for k in ["session:0a", "temp:", "temp:..\\x", "temp:a/b"] {
+            assert_eq!(askpass_id(k), None, "{k}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_password_is_not_hammered() {
+        let p = std::env::temp_dir().join(format!("rr-asked-{}", crate::store::new_id()));
+        assert!(may_send_password(&p, 1000) && may_send_password(&p, 1001));
+        assert!(!may_send_password(&p, 1005) && !may_send_password(&p, 1119));
+        assert!(may_send_password(&p, 1120), "a later drop reconnects");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn leftover_temporary_passwords_are_forgotten() {
+        let d = std::env::temp_dir().join(format!("rr-left-{}", crate::store::new_id()));
+        std::fs::create_dir(&d).unwrap();
+        for n in ["ssh-ab12.cmd", "ssh-ab12.asked", "ssh-ab12.stop", "other.cmd"] {
+            std::fs::write(d.join(n), b"").unwrap();
+        }
+        let mut gone = Vec::new();
+        forget_leftovers_in(&d, |k| gone.push(k.to_string()));
+        assert_eq!(gone, ["temp:ab12"]);
+        assert!(d.join("ssh-ab12.cmd").exists() && d.join("other.cmd").exists(), "a running window keeps its script");
+        assert!(!d.join("ssh-ab12.asked").exists() && !d.join("ssh-ab12.stop").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn window_script_quotes_and_stops() {
+        assert_eq!(batch_quote("C:\\keys\\").unwrap(), "\"C:\\keys\\\\\"");
+        assert_eq!(batch_quote("50%").unwrap(), "\"50%%\"");
+        // The real script, with a harmless command in place of ssh.
+        let d = std::env::temp_dir().join(format!("rr-scr-{}", crate::store::new_id()));
+        std::fs::create_dir(&d).unwrap();
+        let stop = d.join("s.stop");
+        std::fs::write(&stop, b"").unwrap();
+        let script = window_script("t", "cmd /c exit 255", "1", &batch_quote(&stop.to_string_lossy()).unwrap()).unwrap();
+        let bat = d.join("t.cmd");
+        std::fs::write(&bat, script).unwrap();
+        let o = Command::new(crate::winsec::system32().join("cmd.exe")).arg("/d").arg("/c").arg(&bat).stdin(Stdio::null()).output().unwrap();
+        let t = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(t.contains("SSH ended (exit code 255)") && !t.contains("Reconnecting"), "{t}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
