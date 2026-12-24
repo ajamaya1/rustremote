@@ -183,6 +183,7 @@ impl IDispatch_Impl for Sink_Impl {
             1 => st.log("event: connecting"),
             2 => {
                 st.log("event: connected");
+                st.disconnect_reason = None;
                 if !matches!(st.status, TabStatus::Closed(_)) {
                     st.status = TabStatus::Connected;
                 }
@@ -199,7 +200,9 @@ impl IDispatch_Impl for Sink_Impl {
                 // OnAutoReconnecting(disconnectReason, attemptCount, maxAttemptCount, *continue)
                 let (reason, n, max) = (arg(0), arg(1), arg(2));
                 st.log(format!("event: auto-reconnecting {n}/{max} (reason {reason:#x})"));
-                st.status = TabStatus::Reconnecting(format!("attempt {n} of {max}"));
+                if !matches!(st.status, TabStatus::Closed(_)) {
+                    st.status = TabStatus::Reconnecting(format!("attempt {n} of {max}"));
+                }
                 unsafe {
                     let p = &*pdispparams;
                     if p.cArgs >= 1 {
@@ -214,7 +217,10 @@ impl IDispatch_Impl for Sink_Impl {
             }
             31 => {
                 st.log("event: auto-reconnected");
-                st.status = TabStatus::Connected;
+                st.disconnect_reason = None;
+                if !matches!(st.status, TabStatus::Closed(_)) {
+                    st.status = TabStatus::Connected;
+                }
             }
             other => st.log(format!("event {other} ({} args)", args.len())),
         }
@@ -694,6 +700,15 @@ mod user_tests {
     }
 
     #[test]
+    fn a_disconnect_ends_the_tab_once_retrying_stops() {
+        let retrying = TabStatus::Reconnecting("attempt 20 of 20".into());
+        assert!(!ends_session(&retrying, 2));
+        assert!(ends_session(&retrying, 0), "auto-reconnect gave up");
+        assert!(ends_session(&TabStatus::Connected, 0));
+        assert!(ends_session(&TabStatus::Connecting, 0));
+    }
+
+    #[test]
     fn splits_domain_backslash_user() {
         assert_eq!(split_user("CORP\\amy", ""), ("amy".into(), "CORP".into()));
         assert_eq!(split_user(".\\amy", ""), (".\\amy".into(), "".into()));
@@ -701,6 +716,12 @@ mod user_tests {
         assert_eq!(split_user("amy", "PC1"), ("amy".into(), "PC1".into()));
         assert_eq!(split_user("X\\amy", "PC1"), ("X\\amy".into(), "PC1".into()));
     }
+}
+
+/// Does a disconnect event end the tab? Not while the control is still
+/// retrying by itself (`Connected` is then not 0).
+fn ends_session(status: &TabStatus, connected: i32) -> bool {
+    connected == 0 || !matches!(status, TabStatus::Reconnecting(_))
 }
 
 /// PerformanceFlags for fast links: font smoothing and desktop composition on.
@@ -844,11 +865,13 @@ impl TabSession for RdpTab {
         let connected = live.control.get_i32("Connected").unwrap_or(0);
         let reason = self.shared.lock().unwrap().disconnect_reason.take();
         if let Some(r) = reason {
-            let text = self.describe_disconnect(&live, r);
-            if let TabStatus::Reconnecting(_) = self.status() {
-                // Intermediate drop while auto-reconnect is working; keep waiting.
-            } else {
+            if ends_session(&self.status(), connected) {
+                let text = self.describe_disconnect(&live, r);
                 self.close(text);
+            } else {
+                // A drop while auto-reconnect is still working. Kept: if it
+                // gives up (Connected == 0), this is why.
+                self.shared.lock().unwrap().disconnect_reason.get_or_insert(r);
             }
         } else if connected == 1 {
             let mut st = self.shared.lock().unwrap();

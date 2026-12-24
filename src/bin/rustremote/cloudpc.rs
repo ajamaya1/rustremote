@@ -78,6 +78,8 @@ struct Shared {
     controller: RefCell<Option<ICoreWebView2Controller>>,
     url: RefCell<String>,
     closed: Cell<bool>,
+    /// Whether the tab is on screen, for a view that is still being made.
+    visible: Cell<bool>,
 }
 
 impl Shared {
@@ -110,6 +112,8 @@ pub struct CloudTab {
     started: bool,
     shown: bool,
     last: RECT,
+    /// The window the view lives in (null until started).
+    parent: HWND,
 }
 
 impl CloudTab {
@@ -122,6 +126,7 @@ impl CloudTab {
             controller: RefCell::new(None),
             url: RefCell::new(HOME.into()),
             closed: Cell::new(false),
+            visible: Cell::new(true),
         };
         Self {
             sh: Rc::new(sh),
@@ -131,6 +136,7 @@ impl CloudTab {
             started: false,
             shown: true,
             last: RECT::default(),
+            parent: HWND::default(),
         }
     }
 
@@ -142,6 +148,7 @@ impl CloudTab {
         if let Some(web) = self.profile.parent() {
             crate::winsec::make_private(web);
         }
+        self.parent = parent;
         // SAFETY: a style change on our own window, then documented WebView2
         // calls on the thread that owns the window.
         unsafe {
@@ -193,6 +200,10 @@ impl CloudTab {
     fn set_visible(&mut self, on: bool) {
         if self.shown != on {
             self.shown = on;
+            self.sh.visible.set(on);
+            if !on {
+                give_back_keyboard(self.parent);
+            }
             let c = self.sh.controller.borrow().clone();
             if let Some(c) = c {
                 // SAFETY: plain call on a live object.
@@ -231,6 +242,7 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
             return Ok(c.Close()?); // the tab was closed meanwhile
         }
         c.SetBounds(bounds)?;
+        c.SetIsVisible(BOOL::from(sh.visible.get()))?; // hidden while starting
         let v = c.CoreWebView2()?;
         let s: ICoreWebView2Settings4 = v.Settings()?.cast()?;
         s.SetAreDevToolsEnabled(false)?;
@@ -340,6 +352,22 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
     Ok(())
 }
 
+/// A hidden (or closed) web view keeps the keyboard if it had it, so typing,
+/// maybe a password, would go into the web page. The view's windows are the
+/// only ones inside ours that can have it while this tab is on screen.
+fn give_back_keyboard(parent: HWND) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsChild;
+    let parent = parent.0 as isize;
+    // SAFETY: plain window calls; a null or stale handle is refused.
+    unsafe {
+        let f = GetFocus();
+        if parent != 0 && f != 0 && IsChild(parent, f) != 0 {
+            SetFocus(parent);
+        }
+    }
+}
+
 fn same(a: &RECT, b: &RECT) -> bool {
     (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
 }
@@ -395,6 +423,11 @@ impl TabSession for CloudTab {
 
     fn disconnect(&mut self) {
         self.sh.closed.set(true);
+        // Only if on screen: a hidden tab has done this already, and the
+        // keyboard may now be in another tab's window.
+        if self.shown {
+            give_back_keyboard(self.parent);
+        }
         let c = self.sh.controller.borrow_mut().take();
         if let Some(c) = c {
             // SAFETY: closes our own view; the object isn't used afterwards.
@@ -427,7 +460,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, WINDOW_EX_STYLE, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     #[test]
@@ -439,6 +472,39 @@ mod tests {
         assert_eq!(host_of("https://login.microsoftonline.com/a?b=https://x.y/"), "login.microsoftonline.com");
         assert_eq!(host_of("https://login.microsoftonline.com@evil.example/a"), "evil.example");
         assert_eq!(host_of("https://h.example?x=/y"), "h.example");
+    }
+
+    #[test]
+    fn hiding_or_closing_the_tab_takes_the_keyboard_back() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+        let s = Session { protocol: store::Protocol::CloudPc, ..Session::default() };
+        // SAFETY: windows of our own on this thread, destroyed below. A child
+        // window stands in for the web view.
+        unsafe {
+            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, None, None, None, None).unwrap();
+            let child = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!(""), WS_CHILD | WS_VISIBLE, 0, 0, 100, 20, parent, None, None, None).unwrap();
+            let (p, ch) = (parent.0 as isize, child.0 as isize);
+            for close in [false, true] {
+                let mut tab = CloudTab::new(&s, &egui::Context::default());
+                tab.parent = parent;
+                SetFocus(ch);
+                assert_eq!(GetFocus(), ch);
+                if close {
+                    tab.disconnect();
+                } else {
+                    tab.hidden();
+                }
+                assert_eq!(GetFocus(), p, "close: {close}");
+                // A tab that is already hidden leaves other windows alone.
+                if !close {
+                    SetFocus(ch);
+                    tab.hidden();
+                    tab.disconnect();
+                    assert_eq!(GetFocus(), ch);
+                }
+            }
+            let _ = DestroyWindow(parent);
+        }
     }
 
     /// Real WebView2 under the hardened DLL rules, up to Microsoft's sign-in
