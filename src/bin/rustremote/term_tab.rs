@@ -144,9 +144,20 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
-fn contains_ci(hay: &[u8], needle: &str) -> bool {
-    let n = needle.as_bytes();
-    hay.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+/// True if the screen ends with ssh's own words for a refused login. Once
+/// logged in, a shell prompt and ssh's "connection closed" follow anything
+/// a program printed.
+fn login_refused(screen: &str) -> bool {
+    let mut last: Vec<&str> = screen.lines().rev().filter(|l| !l.trim().is_empty()).take(3).collect();
+    last.reverse();
+    // Joined, as a long message may be split over two rows.
+    let end = last.concat().trim_end().to_ascii_lowercase();
+    let final_refusal = end
+        .rfind("permission denied (")
+        .and_then(|i| end[i + "permission denied (".len()..].strip_suffix(")."))
+        .is_some_and(|methods| !methods.contains(')'));
+    // The server may instead hang up after a wrong password.
+    final_refusal || end.contains("permission denied, please try again.") || end.contains("too many authentication failures")
 }
 
 #[derive(Debug, PartialEq)]
@@ -269,14 +280,12 @@ struct Launch {
 const PASSWORD_WINDOW: Duration = Duration::from_secs(120);
 
 /// Reads the pseudo console until it closes; types the saved password once.
-/// Returns true if ssh reported "permission denied".
+/// Returns true if ssh ended by refusing the login.
 fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -> bool {
     let started = Instant::now();
     let mut rd = pty.reader();
     let mut buf = [0u8; 8192];
-    let mut carry: Vec<u8> = Vec::new();
     let mut pw_sent = cfg.password.is_empty();
-    let mut denied = false;
     let mut first = true;
     loop {
         let n = match rd.read(&mut buf) {
@@ -308,12 +317,6 @@ fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -
                 pw_sent = true;
             }
         }
-        carry.extend_from_slice(chunk);
-        if contains_ci(&carry, "permission denied") {
-            denied = true;
-        }
-        let keep = carry.len().saturating_sub(24);
-        carry.drain(..keep);
         if !reply.is_empty() {
             let _ = pty.write_all(&reply);
         }
@@ -324,7 +327,14 @@ fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -
         }
         ctx.request_repaint();
     }
-    denied
+    // Judged on what ssh said last, so "permission denied" from a command run
+    // during the session doesn't count.
+    let mut p = lock(&sh.parser);
+    let back = p.screen().scrollback();
+    p.screen_mut().set_scrollback(0);
+    let text = p.screen().contents();
+    p.screen_mut().set_scrollback(back);
+    login_refused(&text)
 }
 
 fn supervise(sh: Arc<Shared>, ctx: egui::Context, cfg: Launch) {
@@ -929,6 +939,27 @@ mod tests {
         assert!(matches!(decide(255, false, 0, false), Next::Done(Some(_))));
         assert!(matches!(decide(255, true, 0, true), Next::Done(Some(_))));
         assert!(matches!(decide(1, true, 0, false), Next::Done(Some(_))));
+    }
+
+    #[test]
+    fn only_a_refused_login_counts_as_denied() {
+        for yes in [
+            "me@host: Permission denied (publickey,password).\n\n",
+            "me@host's password:\nPermission denied, please try again.\nme@host's password:\nme@host: Permission denied (publickey,pass\nword).",
+            "Permission denied, please try again.\nme@host's password:\nConnection closed by 10.0.0.1 port 22",
+            "Received disconnect from 10.0.0.1 port 22:2: Too many authentication failures\nDisconnected from 10.0.0.1 port 22",
+        ] {
+            assert!(login_refused(yes), "{yes}");
+        }
+        for no in [
+            "$ cat /etc/shadow\ncat: /etc/shadow: Permission denied\n$ \nclient_loop: send disconnect: Connection reset",
+            "$ git pull\ngit@x: Permission denied (publickey).\nfatal: Could not read from remote repository.\n$ ",
+            "Permission denied, please try again.\nme@host's password:\nWelcome\n$ ls\na b\n$ \nConnection to host closed.",
+            "ssh: connect to host x port 22: Connection timed out",
+            "",
+        ] {
+            assert!(!login_refused(no), "{no}");
+        }
     }
 
     #[test]
