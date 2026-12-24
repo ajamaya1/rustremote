@@ -198,6 +198,11 @@ struct TestServer {
 }
 impl TestServer {
     fn start(port: u16, cert: &(PathBuf, PathBuf), password: &str, pc: &Pc) -> Self {
+        Self::start_with(port, cert, password, pc, true)
+    }
+
+    /// `nla`: with Network Level Authentication, else TLS only.
+    fn start_with(port: u16, cert: &(PathBuf, PathBuf), password: &str, pc: &Pc, nla: bool) -> Self {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let (cert, pc, password) = (cert.clone(), pc.clone(), password.to_string());
         let thread = std::thread::Builder::new()
@@ -208,9 +213,9 @@ impl TestServer {
                 local.block_on(&rt, async move {
                     let id = TlsIdentityCtx::init_from_paths(&cert.0, &cert.1).unwrap();
                     let acceptor = id.make_acceptor().unwrap();
-                    let mut server = RdpServer::builder()
-                        .with_addr(([127, 0, 0, 1], port))
-                        .with_hybrid(acceptor, id.pub_key)
+                    let builder = RdpServer::builder().with_addr(([127, 0, 0, 1], port));
+                    let builder = if nla { builder.with_hybrid(acceptor, id.pub_key) } else { builder.with_tls(acceptor) };
+                    let mut server = builder
                         .with_input_handler(pc.clone())
                         .with_display_handler(pc)
                         // RemoteFX, as real Windows PCs use; not the server library's own codecs.
@@ -380,4 +385,69 @@ fn failures_are_explained() {
     let mut t = tab(1, "tester", "x", &known, |_| {});
     t.disconnect();
     assert!(closed(&t));
+}
+
+#[test]
+fn hostile_screen_sizes_are_ignored() {
+    let mut s = Screen::default();
+    s.update(65535, 65535, 0, 0, 1, 1, &[1]);
+    s.update(4, 4, 3, 0, 2, 1, &[1, 1]);
+    s.update(4, 4, 0, 0, 4, 4, &[1]);
+    assert!((s.w, s.h) == (0, 0) && s.damage.is_none());
+    s.update(4, 4, 3, 3, 1, 1, &[7]);
+    assert_eq!(s.px[15], 7);
+}
+
+#[test]
+fn only_the_gateway_address_counts_as_the_gateway() {
+    assert!(is_gateway(Some("Gw.example:443"), "gw.example:443"));
+    assert!(!is_gateway(Some("gw.example:443"), "pc.example:3389"));
+    assert!(!is_gateway(None, "gw.example:443"));
+}
+
+/// A server that answers the first message by choosing plain TLS, though only
+/// NLA was offered. Returns what was offered and what arrived afterwards.
+#[test]
+fn a_server_choosing_plain_tls_gets_nothing() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut head = [0u8; 4];
+        s.read_exact(&mut head).unwrap();
+        let mut request = vec![0u8; u16::from_be_bytes([head[2], head[3]]) as usize - 4];
+        s.read_exact(&mut request).unwrap();
+        // X.224 connection confirm, negotiation response: PROTOCOL_SSL.
+        s.write_all(&[3, 0, 0, 19, 14, 0xd0, 0, 0, 0x12, 0x34, 0, 2, 0, 8, 0, 1, 0, 0, 0]).unwrap();
+        let mut after = Vec::new();
+        let _ = s.read_to_end(&mut after);
+        (request[request.len() - 4], after)
+    });
+    let (d, ctx) = (temp_dir(), Context::default());
+    let mut t = tab(port, "tester", "secret-for-test", &d.0.join("known.txt"), |o| o.ignore_cert = true);
+    until(&ctx, &mut t, None, "plain TLS to be refused", closed);
+    let (offered, after) = server.join().unwrap();
+    assert_eq!(offered & 0x0b, 0x0a, "NLA only, no plain TLS");
+    assert!(after.is_empty(), "nothing is sent after a choice that wasn't offered: {after:?}");
+    assert!(format!("{:?}", t.status()).contains("Network Level Authentication"), "{:?}", t.status());
+}
+
+#[test]
+fn a_tls_only_server_is_refused_unless_allowed() {
+    let d = temp_dir();
+    let known = d.0.join("known.txt");
+    let cert = make_cert(&d.0, "a");
+    let password = crate::store::new_id();
+    let (port, pc, ctx) = (free_port(), Pc::default(), Context::default());
+    let _server = TestServer::start_with(port, &cert, &password, &pc, false);
+
+    let mut t = tab(port, "tester", &password, &known, |o| o.ignore_cert = true);
+    until(&ctx, &mut t, None, "TLS without NLA to be refused", closed);
+    assert!(format!("{:?}", t.status()).contains("Network Level Authentication"), "{:?}", t.status());
+
+    let mut t = tab(port, "tester", &password, &known, |o| o.ignore_cert = true);
+    t.params.as_mut().unwrap().allow_no_nla = true;
+    until(&ctx, &mut t, None, "the allowed connection", |t| t.status() == TabStatus::Connected);
 }

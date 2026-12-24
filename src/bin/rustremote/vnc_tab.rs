@@ -398,12 +398,12 @@ pub fn rect_image(pixels: &[u32], stride: usize, x: usize, y: usize, w: usize, h
 }
 
 /// Every how many pixels to take so a `w` x `h` screen fits in a texture.
-fn texture_step(w: usize, h: usize, max_side: usize) -> usize {
+pub(crate) fn texture_step(w: usize, h: usize, max_side: usize) -> usize {
     w.max(h).div_ceil(max_side.max(1)).max(1)
 }
 
 /// The whole screen, taking every `step`th pixel.
-fn shrunk_image(pixels: &[u32], w: usize, h: usize, step: usize) -> ColorImage {
+pub(crate) fn shrunk_image(pixels: &[u32], w: usize, h: usize, step: usize) -> ColorImage {
     let mut v = Vec::with_capacity(w.div_ceil(step) * h.div_ceil(step));
     for row in (0..h).step_by(step) {
         v.extend(pixels[row * w..(row + 1) * w].iter().step_by(step).map(|&p| color(p)));
@@ -424,6 +424,11 @@ mod texture_tests {
             assert_eq!(img.pixels.len(), img.size[0] * img.size[1]);
         }
     }
+}
+
+/// Text the server chose, for one line of the log.
+fn server_text(t: &str) -> String {
+    t.chars().filter(|c| !c.is_control()).take(100).collect()
 }
 
 struct CursorTex {
@@ -808,7 +813,7 @@ impl VncTab {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Connected { shared, desc, name, pointer_interval } => {
-                    self.push_log(format!("Connected to \"{name}\": {desc}"));
+                    self.push_log(format!("Connected to \"{}\": {desc}", server_text(&name)));
                     self.pointer_interval = pointer_interval;
                     self.shared = Some(shared);
                     if self.status == TabStatus::Connecting {
@@ -905,8 +910,9 @@ impl VncTab {
             return;
         }
         let c = shared.cursor.lock().unwrap().clone();
+        let max_side = self.ctx.input(|i| i.max_texture_side);
         self.cursor = c.and_then(|c| {
-            if c.w == 0 || c.h == 0 || c.pixels.len() < c.w * c.h || c.mask.len() < c.w * c.h {
+            if c.w == 0 || c.h == 0 || c.w.max(c.h) > max_side || c.pixels.len() < c.w * c.h || c.mask.len() < c.w * c.h {
                 return None;
             }
             // An empty shape would make the pointer vanish: keep the usual arrow.
@@ -1254,6 +1260,12 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn server_names_stay_on_one_short_line() {
+        assert_eq!(server_text("a\r\nb\0"), "ab");
+        assert_eq!(server_text(&"x".repeat(65536)).len(), 100);
+    }
 
     #[test]
     fn mac_combos_press_and_release_in_order() {

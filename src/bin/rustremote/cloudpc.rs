@@ -34,7 +34,7 @@ pub fn profile_dir(id: &str) -> PathBuf {
         (None, Some(d)) => PathBuf::from(d).join("RustRemote"),
         _ => store::data_dir(),
     };
-    base.join("web").join(id)
+    base.join("web").join(crate::winrdp::file_id(id))
 }
 
 /// Forgets a saved sign-in. False if Edge still has the files open.
@@ -472,6 +472,16 @@ mod tests {
         assert_eq!(host_of("https://login.microsoftonline.com/a?b=https://x.y/"), "login.microsoftonline.com");
         assert_eq!(host_of("https://login.microsoftonline.com@evil.example/a"), "evil.example");
         assert_eq!(host_of("https://h.example?x=/y"), "h.example");
+    }
+
+    #[test]
+    fn an_imported_id_cannot_point_elsewhere() {
+        let web = profile_dir("abc").parent().unwrap().to_path_buf();
+        for bad in ["", "..", "..\\..", "C:\\Users", "\\\\host\\share", "a/../../b"] {
+            let d = profile_dir(bad);
+            assert_eq!(d.parent(), Some(web.as_path()), "{bad}");
+            assert!(d.file_name().is_some(), "{bad}");
+        }
     }
 
     #[test]
