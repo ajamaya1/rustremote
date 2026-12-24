@@ -6,11 +6,12 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use rustremote::decode::Cursor;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
-use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyCursor, SetCursor, HTCLIENT, ICONINFO, WM_SETCURSOR};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyCursor, GetCursor, LoadCursorW, SetCursor, HTCLIENT, ICONINFO, IDC_ARROW, WM_NCDESTROY, WM_SETCURSOR};
 
 /// The cursor to show over the window's content; 0: the app's usual one.
 static ACTIVE: AtomicIsize = AtomicIsize::new(0);
+const SUBCLASS_ID: usize = 0x5252;
 const MAX_SIDE: usize = 256;
 
 pub struct NativeCursor {
@@ -84,9 +85,10 @@ impl NativeCursor {
 
     /// Use it over the content of `window` until `release`.
     pub fn show(&self, window: HWND) {
-        // SAFETY: adding the same procedure and id again has no effect.
+        // SAFETY: called on the window's own (UI) thread; adding the same
+        // procedure and id again has no effect.
         unsafe {
-            SetWindowSubclass(window, Some(on_message), 0x5252, 0);
+            SetWindowSubclass(window, Some(on_message), SUBCLASS_ID, 0);
             ACTIVE.store(self.handle, Ordering::Relaxed);
             SetCursor(self.handle);
         }
@@ -101,12 +103,22 @@ pub fn release() {
 impl Drop for NativeCursor {
     fn drop(&mut self) {
         let _ = ACTIVE.compare_exchange(self.handle, 0, Ordering::Relaxed, Ordering::Relaxed);
-        // SAFETY: the handle is ours and no longer in use.
-        unsafe { DestroyCursor(self.handle) };
+        // SAFETY: the handle is ours. Windows refuses to destroy the cursor
+        // on screen, which would leak it, so that one is swapped out first.
+        unsafe {
+            if GetCursor() == self.handle {
+                SetCursor(LoadCursorW(0, IDC_ARROW));
+            }
+            DestroyCursor(self.handle);
+        }
     }
 }
 
+// SAFETY: only Windows calls this, for the window it was installed on.
 unsafe extern "system" fn on_message(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(w, Some(on_message), SUBCLASS_ID);
+    }
     let c = ACTIVE.load(Ordering::Relaxed);
     if msg == WM_SETCURSOR && (lp & 0xffff) as u32 == HTCLIENT && c != 0 {
         SetCursor(c);
@@ -129,6 +141,16 @@ mod tests {
         assert_eq!((w, h), (8, 4));
         assert!(px.iter().all(|p| p >> 24 == 0 || p & 0xffffff == 0x112233), "no dark edges");
         let n = NativeCursor::new(&c, 2.0).unwrap();
+        // Dropping the cursor on screen still destroys it.
+        let on_screen = NativeCursor::new(&c, 1.0).unwrap();
+        let handle = on_screen.handle;
+        // SAFETY: a live cursor handle, then only a query about it.
+        unsafe {
+            SetCursor(handle);
+            drop(on_screen);
+            let mut ii: ICONINFO = std::mem::zeroed();
+            assert_eq!(GetIconInfo(handle, &mut ii), 0, "destroyed, not leaked");
+        }
         // SAFETY: fills a plain struct; the bitmaps it returns are ours to delete.
         unsafe {
             let mut ii: ICONINFO = std::mem::zeroed();

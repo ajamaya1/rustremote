@@ -19,6 +19,8 @@ pub fn harden_process() {
     use windows_sys::Win32::System::Threading::SetProcessMitigationPolicy;
     const EXTENSION_POINTS: i32 = 6;
     const IMAGE_LOAD: i32 = 10;
+    // SAFETY: process settings; each policy is a 4-byte flags word that
+    // outlives its call.
     unsafe {
         // DLLs come from System32 only: not the exe's folder, the current
         // folder or PATH, where someone could plant one.
@@ -39,6 +41,7 @@ pub fn harden_process() {
 pub fn system32() -> PathBuf {
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buf = [0u16; 260];
+    // SAFETY: the length passed is the buffer's.
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if n == 0 || n >= buf.len() {
         return PathBuf::from("C:\\Windows\\System32");
@@ -59,6 +62,8 @@ fn user_sid() -> Option<String> {
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: `buf` is aligned and big enough for TOKEN_USER and its SID, which
+    // lives inside it. The SID string is terminated and freed with LocalFree.
     unsafe {
         let mut tok = 0;
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 {
@@ -96,6 +101,8 @@ pub fn make_private(path: &Path) -> bool {
     let inherit = if path.is_dir() { "OICI" } else { "" };
     let sddl: Vec<u16> = format!("D:P(A;{inherit};FA;;;SY)(A;{inherit};FA;;;{sid})").encode_utf16().chain(Some(0)).collect();
     let name = wide(path);
+    // SAFETY: terminated strings; `dacl` points into `sd`, which is freed
+    // only after its last use. `name` is not written to.
     unsafe {
         let mut sd = std::ptr::null_mut();
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, std::ptr::null_mut()) == 0 {
@@ -126,6 +133,8 @@ pub fn workstation_locked() -> bool {
     use windows_sys::Win32::System::RemoteDesktop::{WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW};
     const CURRENT_SESSION: u32 = u32::MAX;
     const STATE_LOCKED: i32 = 0;
+    // SAFETY: the returned buffer is read only if it is large enough, then
+    // freed once. Server 0 is this computer.
     unsafe {
         let mut p: *mut u16 = std::ptr::null_mut();
         let mut n = 0u32;
@@ -148,6 +157,7 @@ pub fn idle_while_in_front() -> Option<Duration> {
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    // SAFETY: plain queries with valid out-pointers.
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
