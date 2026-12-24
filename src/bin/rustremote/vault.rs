@@ -25,7 +25,7 @@ use std::sync::Mutex;
 use aes_gcm::aead::{Aead, KeyInit, Payload as AeadPayload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{anyhow, bail, Context, Result};
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -190,10 +190,45 @@ pub fn check_new_password(pw: &str) -> Result<()> {
 fn derive_key(password: &str, salt: &[u8; 16], p: KdfParams) -> Result<Key> {
     let params = Params::new(p.m_kib, p.t, p.p, Some(32)).map_err(|e| anyhow!("kdf params: {e}"))?;
     let mut key = Zeroizing::new([0u8; 32]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), salt, &mut key[..])
-        .map_err(|e| anyhow!("key derivation failed: {e}"))?;
+    // Our own working memory: a file may ask for more than there is, which
+    // must be an error and not the end of the program; and it is wiped after.
+    let mut memory = Vec::new();
+    memory.try_reserve_exact(params.block_count()).map_err(|_| anyhow!("not enough memory to derive the key"))?;
+    memory.resize(params.block_count(), Block::default());
+    let r = Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into_with_memory(password.as_bytes(), salt, &mut key[..], &mut memory[..]);
+    memory.iter_mut().for_each(|b| AsMut::<[u64]>::as_mut(b).zeroize());
+    r.map_err(|e| anyhow!("key derivation failed: {e}"))?;
     Ok(key)
+}
+
+/// JSON with passwords in it, in a buffer that is sized first: one that grows
+/// would leave copies behind in freed memory.
+fn secret_json<T: Serialize>(value: &T) -> Result<Zeroizing<Vec<u8>>> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Count(0);
+    serde_json::to_writer(&mut size, value)?;
+    let mut out = Zeroizing::new(Vec::with_capacity(size.0));
+    serde_json::to_writer(&mut *out, value)?;
+    Ok(out)
+}
+
+/// Makes a rename in this folder survive a power cut.
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 fn header_bytes(magic: &[u8; 4], kdf: KdfParams, salt: &[u8; 16], nonce: &[u8; 12]) -> Vec<u8> {
@@ -227,6 +262,11 @@ struct Parsed<'a> {
     ct: &'a [u8],
 }
 
+/// The `N` bytes at `at`.
+fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], OpenError> {
+    bytes.get(at..).and_then(|b| b.first_chunk()).copied().ok_or(OpenError::Corrupt("not a RustRemote vault"))
+}
+
 fn parse(bytes: &[u8]) -> Result<Parsed<'_>, OpenError> {
     if bytes.len() < HEADER_LEN + 16 || &bytes[..4] != MAGIC {
         return Err(OpenError::Corrupt("not a RustRemote vault"));
@@ -235,13 +275,13 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>, OpenError> {
 }
 
 fn parse_body(bytes: &[u8]) -> Result<Parsed<'_>, OpenError> {
-    let u = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
-    let kdf = KdfParams { m_kib: u(4), t: u(8), p: u(12) };
+    let u = |o: usize| field(bytes, o).map(u32::from_le_bytes);
+    let kdf = KdfParams { m_kib: u(4)?, t: u(8)?, p: u(12)? };
     kdf.validate()?;
     Ok(Parsed {
         kdf,
-        salt: bytes[16..32].try_into().unwrap(),
-        nonce: bytes[32..44].try_into().unwrap(),
+        salt: field(bytes, 16)?,
+        nonce: field(bytes, 32)?,
         header: &bytes[..HEADER_LEN],
         ct: &bytes[HEADER_LEN..],
     })
@@ -414,13 +454,13 @@ fn parse2(bytes: &[u8]) -> Result<Parsed2<'_>, OpenError> {
     if bytes.len() < 8 || &bytes[..4] != MAGIC2 {
         return Err(bad);
     }
-    let n = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let n = u32::from_le_bytes(field(bytes, 4)?) as usize;
     if n > 1 << 20 || bytes.len() < 8 + n + 12 + 16 {
         return Err(bad);
     }
     let header = serde_json::from_slice(&bytes[8..8 + n]).map_err(|_| bad)?;
     let (front, ct) = bytes.split_at(8 + n + 12);
-    Ok(Parsed2 { header, front, nonce: front[8 + n..].try_into().unwrap(), ct })
+    Ok(Parsed2 { header, front, nonce: field(front, 8 + n)?, ct })
 }
 
 impl Parsed2<'_> {
@@ -488,6 +528,7 @@ impl Vault {
         let plain = p.decrypt(&key)?;
         let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
         let k = p.passkeys.ok_or(OpenError::Corrupt("payload is not valid"))?;
+        k.password.kdf().validate()?;
         let pw = PwKey { salt: k.password.salt()?, kdf: k.password.kdf(), public: unhex32(&k.password.wrapped).ok_or(OpenError::Corrupt("payload is not valid"))? };
         drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
         Ok(Vault { dir: dir.to_path_buf(), key, pw, passkeys: Some(k), store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
@@ -498,7 +539,9 @@ impl Vault {
         let inner = seal_to(&recovery, "recovery-code", &self.key[..])?;
         let header = Header2 {
             challenge: k.challenge.clone(),
-            passkeys: k.slots.clone(),
+            // Public halves stay in the encrypted part: whoever has one can
+            // make a vault of their own that the passkey opens.
+            passkeys: k.slots.iter().map(|s| PasskeySlot { public: String::new(), ..s.clone() }).collect(),
             password: if k.required { None } else { Some(PasswordSlot::new(&self.pw, &seal_to(&self.pw.public, "password", &self.key[..])?)) },
             recovery: if k.required { Some(PasswordSlot::new(&self.pw, &seal_to(&self.pw.public, "recovery", &inner)?)) } else { None },
         };
@@ -765,7 +808,7 @@ impl Vault {
         let none = BTreeMap::new();
         let store = Store { settings: Default::default(), ..self.store.clone() };
         let p = PayloadRef { store: &store, secrets: if with_passwords { &self.secrets } else { &none }, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
-        Ok(Zeroizing::new(serde_json::to_vec(&p)?))
+        secret_json(&p)
     }
 
     pub fn compare(&self, i: &Import) -> Contents {
@@ -784,7 +827,7 @@ impl Vault {
     /// changed with `replace`. If saving fails, nothing changes.
     pub fn merge(&mut self, i: &Import, replace: bool) -> Result<Contents> {
         use crate::secrets::{credential_key, session_key};
-        let before = (self.store.clone(), Zeroizing::new(serde_json::to_vec(&self.secrets)?));
+        let before = (self.store.clone(), secret_json(&self.secrets)?);
         let mut done = Contents::default();
         let mut keys = Vec::new();
         for c in &i.store.credentials {
@@ -815,6 +858,7 @@ impl Vault {
         }
         if let Err(e) = self.save() {
             self.store = before.0;
+            self.secrets.values_mut().for_each(Zeroize::zeroize);
             self.secrets = serde_json::from_slice(&before.1)?;
             return Err(e.context("Nothing was imported"));
         }
@@ -914,12 +958,17 @@ fn dpapi_unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 /// Removes what the operating system stored for an unlock file that is going away.
-fn dpapi_forget(_path: &Path) {
+fn dpapi_forget(path: &Path) {
+    if let Ok(blob) = fs::read(path) {
+        dpapi_forget_blob(&blob);
+    }
+}
+
+/// The Mac keeps a key in the keychain for each unlock file; Windows nothing.
+fn dpapi_forget_blob(_blob: &[u8]) {
     #[cfg(not(windows))]
-    if let Ok(blob) = fs::read(_path) {
-        if let Ok(e) = wrap_entry(&blob) {
-            let _ = e.delete_credential();
-        }
+    if let Ok(e) = wrap_entry(_blob) {
+        let _ = e.delete_credential();
     }
 }
 
@@ -1164,7 +1213,7 @@ impl Vault {
             k.password = PasswordSlot::new(&self.pw, &self.pw.public[..]);
             k
         }) };
-        let plain = Zeroizing::new(serde_json::to_vec(&payload)?);
+        let plain = secret_json(&payload)?;
         let bytes = match &self.passkeys {
             Some(k) => self.encrypt2(k, &plain)?,
             None => encrypt(MAGIC, &self.key, self.pw.kdf, &self.pw.salt, &plain)?,
@@ -1179,6 +1228,7 @@ impl Vault {
             make_private(&bak);
         }
         fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
+        sync_dir(&self.dir);
         Ok(())
     }
 
@@ -1214,8 +1264,20 @@ impl Vault {
             anyhow::ensure!(!rustremote::policy::get().no_windows_unlock, "Your organization's policy doesn't allow this.");
             anyhow::ensure!(!self.passkey_required(), "Turn off \"Require the passkey\" first.");
             let wrapped = dpapi_protect(&self.key[..])?;
-            dpapi_forget(&path);
-            write_private(&path, &wrapped)?;
+            // Written aside and renamed: a crash must leave the old file or
+            // the new one, and never half of either.
+            let tmp = self.dir.join(format!("{VAULT_FILE}.{DPAPI_SUFFIX}.tmp"));
+            let old = fs::read(&path).ok();
+            let written = write_private(&tmp, &wrapped).and_then(|()| fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display())));
+            if let Err(e) = written {
+                let _ = fs::remove_file(&tmp);
+                dpapi_forget_blob(&wrapped);
+                return Err(e);
+            }
+            sync_dir(&self.dir);
+            if let Some(old) = old {
+                dpapi_forget_blob(&old);
+            }
         } else if path.exists() {
             dpapi_forget(&path);
             fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
@@ -1617,6 +1679,152 @@ mod tests {
         fs::copy(bak_path(&d), vault_path(&d)).unwrap();
         assert!(matches!(Vault::open(&d, "correct horse battery"), Err(OpenError::BadPassword)), "the .bak too");
         assert!(Vault::open(&d, "new battery staple 1").is_ok());
+    }
+
+    #[test]
+    fn passkey_public_halves_are_not_in_the_readable_part() {
+        let d = tmpdir("pub");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        let public = hex(&public_half(&fake(1, &c).secret)[..]);
+        let bytes = fs::read(vault_path(&d)).unwrap();
+        assert!(!bytes.windows(public.len()).any(|w| w == public.as_bytes()));
+        // Still known after opening, so a later change seals for it again.
+        let mut v = Vault::open_passkey(&d, ask(1)).unwrap();
+        v.change_password("correct horse battery", "another fine password").unwrap();
+        assert!(Vault::open_passkey(&d, ask(1)).is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn secret_json_is_sized_exactly() {
+        let map = BTreeMap::from([("session:a".to_string(), "p\"w\n\u{1}".repeat(500))]);
+        let out = secret_json(&map).unwrap();
+        assert_eq!((out.len(), &out[..]), (out.capacity(), &serde_json::to_vec(&map).unwrap()[..]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_unlock_file_is_replaced_whole() {
+        let d = tmpdir("dpatomic");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        v.set_windows_unlock(true).unwrap();
+        // A folder where the temporary file goes: writing fails, the old stays.
+        let old = fs::read(dpapi_path(&d)).unwrap();
+        fs::create_dir(d.join(format!("{VAULT_FILE}.{DPAPI_SUFFIX}.tmp"))).unwrap();
+        assert!(v.set_windows_unlock(true).is_err());
+        assert_eq!(fs::read(dpapi_path(&d)).unwrap(), old);
+        assert!(Vault::open_windows(&d).is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    // ------------------------------------------------ random and damaged files
+
+    use rand::{rngs::StdRng, Rng, SeedableRng};
+
+    /// Random damage: changed, cut, inserted and repeated bytes.
+    fn damage(rng: &mut StdRng, good: &[u8]) -> Vec<u8> {
+        let mut b = good.to_vec();
+        for _ in 0..rng.gen_range(1..5) {
+            let i = rng.gen_range(0..=b.len());
+            let j = rng.gen_range(i..=b.len().min(i + 40));
+            match rng.gen_range(0..5) {
+                0 if i < b.len() => b[i] ^= rng.gen_range(1..=255u8),
+                1 => b.truncate(i),
+                2 => drop(b.splice(i..i, (0..rng.gen_range(1..40)).map(|_| rng.gen::<u8>()))),
+                3 => drop(b.drain(i..j)),
+                _ => {
+                    let again = b[i..j].to_vec();
+                    b.splice(i..i, again);
+                }
+            }
+        }
+        b
+    }
+
+    /// Damage can ask for a slow key derivation; `validate` is tested by itself.
+    fn slow(b: &[u8]) -> bool {
+        let at = |o| b.get(o..o + 4).map_or(0, |v: &[u8]| u64::from(u32::from_le_bytes([v[0], v[1], v[2], v[3]])));
+        !b.starts_with(MAGIC2) && at(4) <= 1 << 20 && at(8) <= 20 && at(4) * at(8) > 4096
+    }
+
+    /// Every way of reading a file. `Ok` from any of them means it opened.
+    fn opens(d: &Path, bytes: &[u8], password: &str, passkey: u8) -> bool {
+        fs::write(vault_path(d), bytes).unwrap();
+        let _ = methods(d);
+        let code = "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2";
+        [Vault::open(d, password).is_ok(), Vault::open_recovery(d, password, code).is_ok(), Vault::open_passkey(d, ask(passkey)).is_ok(), open_export(bytes, password).is_ok()].contains(&true)
+    }
+
+    #[test]
+    fn damaged_and_random_files_never_panic_or_open() {
+        let (pw, wrong) = ("correct horse battery", "another fine password");
+        let d = tmpdir("fuzz");
+        let mut v = Vault::create(&d, pw, FAST, false).unwrap();
+        v.set_secret("session:a", "pw1");
+        v.save().unwrap();
+        let v1 = fs::read(vault_path(&d)).unwrap();
+        let export = seal_export(&v.export_plain(true).unwrap(), pw, FAST).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        let v2 = fs::read(vault_path(&d)).unwrap();
+        v.require_passkey(Some(&new_recovery_code())).unwrap();
+        let required = fs::read(vault_path(&d)).unwrap();
+
+        let mut rng = StdRng::seed_from_u64(0x5eed);
+        for good in [&v1, &export, &v2, &required] {
+            assert!(!opens(&d, good, wrong, 2), "the wrong password or passkey");
+            for n in 0..120 {
+                let bad = damage(&mut rng, good);
+                if bad != **good && !slow(&bad) {
+                    assert!(!opens(&d, &bad, if n % 4 == 0 { wrong } else { pw }, 1), "case {n}");
+                }
+            }
+        }
+        for n in 0..300 {
+            let magic: &[u8] = [&MAGIC[..], EXPORT_MAGIC, MAGIC2, b""][n % 4];
+            let bad = [magic, &(0..rng.gen_range(0..200)).map(|_| rng.gen()).collect::<Vec<u8>>()].concat();
+            if !slow(&bad) {
+                assert!(!opens(&d, &bad, pw, 1), "random case {n}");
+            }
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A well-formed passkey header with nonsense in its fields.
+    #[test]
+    fn hostile_headers_never_panic_or_open() {
+        let d = tmpdir("hostile");
+        let mut rng = StdRng::seed_from_u64(7);
+        for n in 0..600 {
+            let text = |rng: &mut StdRng| match rng.gen_range(0..4) {
+                0 => String::new(),
+                1 => "zz\u{e9}".into(),
+                2 => "a".repeat(rng.gen_range(0..70)),
+                _ => hex(&(0..rng.gen_range(0..110)).map(|_| rng.gen()).collect::<Vec<u8>>()),
+            };
+            let number = |rng: &mut StdRng| [0, 1, 8, 64, 17, u32::MAX][rng.gen_range(0..6)];
+            let slot = |rng: &mut StdRng| PasswordSlot { m_kib: number(rng), t: [0, 1, 21, u32::MAX][rng.gen_range(0..4)], p: number(rng), salt: if rng.gen() { "00".repeat(16) } else { text(rng) }, wrapped: text(rng) };
+            let header = Header2 {
+                challenge: if rng.gen() { "11".repeat(32) } else { text(&mut rng) },
+                passkeys: (0..rng.gen_range(0..3)).map(|_| PasskeySlot { kind: crate::passkey::KIND.into(), name: text(&mut rng), id: if rng.gen() { "01".repeat(40) } else { text(&mut rng) }, public: text(&mut rng), wrapped: text(&mut rng) }).collect(),
+                password: rng.gen::<bool>().then(|| slot(&mut rng)),
+                recovery: rng.gen::<bool>().then(|| slot(&mut rng)),
+            };
+            let json = serde_json::to_vec(&header).unwrap();
+            let tail: Vec<u8> = (0..rng.gen_range(0..80)).map(|_| rng.gen()).collect();
+            let bytes = [&MAGIC2[..], &(json.len() as u32).to_le_bytes(), &json, &tail].concat();
+            assert!(!opens(&d, &bytes, "correct horse battery", 1), "case {n}");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn absurd_key_derivation_is_refused() {
+        for (m_kib, t, p) in [(u32::MAX, 1, 1), (64, u32::MAX, 1), (64, 1, 0), (64, 0, 1), (7, 1, 1), (1024 * 1024 + 1, 1, 1), (1024, 1, 17)] {
+            assert!(KdfParams { m_kib, t, p }.validate().is_err(), "{m_kib} {t} {p}");
+        }
     }
 
     #[test]

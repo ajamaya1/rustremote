@@ -1,6 +1,7 @@
 //! Export and import dialogs: sessions, credentials and passwords in one
 //! encrypted file, to back up or to move to another computer.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
@@ -9,6 +10,7 @@ use eframe::egui::{self, Color32, RichText};
 use zeroize::Zeroizing;
 
 use crate::vault::{self, Import, KdfParams, MIN_PASSWORD_LEN};
+use crate::vault_ui::as_code;
 use crate::{audit, store};
 
 const EXT: &str = "rrexport";
@@ -52,31 +54,51 @@ pub struct Transfer {
 
 /// Checks the master password, then writes the encrypted file.
 fn export_to(path: &Path, job: vault::ChangeJob, plain: &[u8], master: &str, pw: &str, kdf: KdfParams) -> Result<()> {
-    if !job.check(master) {
+    // A recovery code that serves as the master password may be typed any way.
+    if !job.check(master) && !as_code(master).is_some_and(|c| job.check(&c)) {
         audit::log("vault.export_refused", "reason=wrong-password");
         bail!("The master password is wrong.");
     }
     let bytes = vault::seal_export(plain, pw, kdf)?;
     // Written next to the target first: a full disk must not ruin an older export.
     // Normal permissions on purpose: the file has to open on another computer.
+    // Under a new name: never over, or through a link to, a file that is there.
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.tmp", store::new_id()));
     let tmp = PathBuf::from(tmp);
-    let r = std::fs::File::create(&tmp)
+    let r = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
         .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes).and_then(|()| f.sync_all()))
         .and_then(|()| std::fs::rename(&tmp, path));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
+    // On a Mac the new name is only safe once the folder is on disk too.
+    #[cfg(unix)]
+    if let Some(Ok(d)) = path.parent().map(std::fs::File::open) {
+        let _ = d.sync_all();
+    }
     r.with_context(|| format!("Could not write {}", path.display()))
 }
 
 fn read_export(path: &Path, pw: &str) -> Result<Import> {
-    let size = std::fs::metadata(path).with_context(|| format!("Could not read {}", path.display()))?.len();
-    if size > MAX_FILE {
+    let ctx = || format!("Could not read {}", path.display());
+    // A device or a pipe has no size to check and may never end.
+    if !std::fs::metadata(path).with_context(ctx)?.is_file() {
+        bail!("That isn't a file.");
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut bytes)).with_context(ctx)?;
+    if bytes.len() as u64 > MAX_FILE {
         bail!("That file is too large to be a RustRemote export.");
     }
-    vault::open_export(&std::fs::read(path)?, pw)
+    // The master password of a copied vault may be a recovery code typed loosely.
+    vault::open_export(&bytes, pw).or_else(|e| match as_code(pw).filter(|c| **c != pw) {
+        Some(c) => vault::open_export(&bytes, &c).map_err(|_| e),
+        None => Err(e),
+    })
 }
 
 /// The app's own data folder must not be overwritten by an export.
@@ -474,6 +496,39 @@ mod tests {
         assert!(ids.iter().all(|i| i.len() == 16 && i.chars().all(|c| c.is_ascii_hexdigit())), "{ids:?}");
         assert!(s.iter().all(|s| s.credential_id.is_none()), "no link to a credential that isn't there");
         assert_eq!(b.get_secret(&session_key(&s[0].id)).as_deref(), Some("pw"), "the password moves along");
+    }
+
+    /// A vault made with Windows Hello has its recovery code as master password.
+    #[test]
+    fn a_recovery_code_typed_loosely_is_the_master_password() {
+        let d = Dir::new();
+        let code = loop {
+            let c = vault::new_recovery_code();
+            if vault::check_new_password(&c).is_ok() {
+                break c;
+            }
+        };
+        let loose = code.to_lowercase().replace('-', " ");
+        let a = Vault::create(&d.0.join("a"), &code, FAST, false).unwrap();
+        let file = d.0.join("x.rrexport");
+        export_to(&file, a.change_job(), &a.export_plain(true).unwrap(), &loose, EXPORT, FAST).unwrap();
+        assert!(read_export(&file, EXPORT).is_ok());
+        // And for opening a copy of that vault.
+        assert!(read_export(&d.0.join("a").join(vault::VAULT_FILE), &loose).is_ok());
+        assert!(read_export(&d.0.join("a").join(vault::VAULT_FILE), &loose[..loose.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn export_leaves_other_files_alone_and_reads_only_files() {
+        let d = Dir::new();
+        let a = d.vault("a");
+        let file = d.0.join("x.rrexport");
+        std::fs::write(d.0.join("x.rrexport.tmp"), "someone's").unwrap();
+        export_to(&file, a.change_job(), &a.export_plain(true).unwrap(), MASTER, EXPORT, FAST).unwrap();
+        assert_eq!(std::fs::read_to_string(d.0.join("x.rrexport.tmp")).unwrap(), "someone's");
+        assert!(read_export(&d.0, EXPORT).is_err());
+        std::fs::File::create(&file).unwrap().set_len(MAX_FILE + 1).unwrap();
+        assert!(read_export(&file, EXPORT).err().unwrap().to_string().contains("too large"));
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub fn take_notice() -> Option<String> {
 
 /// A recovery code as it was shown, from however it was typed: case and
 /// dashes don't matter. None if it doesn't look like one.
-fn as_code(typed: &str) -> Option<zeroize::Zeroizing<String>> {
+pub(crate) fn as_code(typed: &str) -> Option<zeroize::Zeroizing<String>> {
     let clean: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(typed.chars().filter(|c| *c != '-' && *c != ' ').map(|c| c.to_ascii_uppercase()).collect());
     // Only the letters codes are made of: no I, O, 0 or 1.
     if clean.len() != 25 || !clean.chars().all(|c| c.is_ascii_alphanumeric() && !"IO01".contains(c)) {
