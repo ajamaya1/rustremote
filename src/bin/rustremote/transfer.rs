@@ -145,14 +145,24 @@ impl Transfer {
         let blocked = rustremote::policy::get().no_export;
         ui.horizontal(|ui| {
             if ui.add_enabled(!blocked, egui::Button::new("Export...")).on_disabled_hover_text("Turned off by your organization.").clicked() {
-                self.error = None;
-                self.step = Some(Step::Export(ExportForm { with_passwords: true, ..Default::default() }));
+                self.start_export();
             }
             if ui.button("Import...").clicked() {
-                self.error = None;
-                self.pick = Some(Pick::Open);
+                self.start_import();
             }
         });
+    }
+
+    pub fn start_export(&mut self) {
+        if !rustremote::policy::get().no_export {
+            self.error = None;
+            self.step = Some(Step::Export(ExportForm { with_passwords: true, ..Default::default() }));
+        }
+    }
+
+    pub fn start_import(&mut self) {
+        self.error = None;
+        self.pick = Some(Pick::Open);
     }
 
     /// Draws the dialogs. Returns a message once an import has changed the vault.

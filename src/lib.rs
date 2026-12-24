@@ -4,6 +4,8 @@ pub mod decode;
 pub mod harden;
 pub mod hp;
 pub mod keys;
+#[cfg(target_os = "macos")]
+pub mod mac_menu;
 pub mod net;
 pub mod prompt;
 pub mod rfb;

@@ -16,6 +16,11 @@ use crate::store::{self, Credential, Protocol, RdpEngine, RdpNetwork, Session, S
 use std::path::PathBuf;
 use rustremote::tuning::Quality;
 
+/// The menu bar, and closing and quitting as on every Mac.
+#[cfg(target_os = "macos")]
+#[path = "mac_app.rs"]
+mod mac_app;
+
 #[derive(Clone, PartialEq)]
 enum Selection {
     None,
@@ -198,6 +203,8 @@ impl App {
         // Real data arrives when the vault is unlocked (see VaultGate).
         crate::passkey::WINDOW.store(main_hwnd(cc), std::sync::atomic::Ordering::Relaxed);
         let mut app = Self::with_window(cc.egui_ctx.clone(), main_hwnd(cc));
+        #[cfg(target_os = "macos")]
+        mac_app::start(cc);
         if let Some(v) = crate::update::not_installed() {
             app.error(format!("The update to {v} was not installed. Use \"Check for updates\" to try again."));
         }
@@ -797,7 +804,11 @@ impl App {
             }
         }
         match self.updater.install() {
-            Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Ok(()) => {
+                #[cfg(target_os = "macos")]
+                mac_app::closing_quits();
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+            }
             Err(e) => self.error(format!("Update failed: {e:#}")),
         }
     }
@@ -2025,7 +2036,14 @@ impl App {
 }
 
 impl eframe::App for App {
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        mac_app::edit_menu(ctx, raw);
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(target_os = "macos")]
+        mac_app::remember_window();
         if self.gate.is_unlocked() {
             self.autosave();
         }
@@ -2074,6 +2092,8 @@ impl eframe::App for App {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        self.mac_frame(ctx);
         if !self.gate.is_unlocked() {
             // Keep native session windows (RDP) from covering the lock screen.
             for t in &mut self.tabs {
@@ -2121,6 +2141,8 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.folder_window(ctx);
+        #[cfg(target_os = "macos")]
+        self.mac_menu_state(ctx); // a session may have come to the front
 
         // Keep connection status/timers fresh.
         if !self.connections.is_empty() || !self.tabs.is_empty() {

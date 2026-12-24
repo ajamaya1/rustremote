@@ -1,8 +1,15 @@
-//! Settings an administrator can enforce (Group Policy or Intune). Users can't
-//! change them: Windows lets only administrators write to the policy keys.
-//! See deploy/RustRemote.admx for the descriptions.
+//! Settings an administrator can enforce: Group Policy or Intune on Windows, a
+//! configuration profile on a Mac. Users can't change them: Windows lets only
+//! administrators write to the policy keys, and a Mac says which values a
+//! profile forces. See deploy/RustRemote.admx for the descriptions.
 
 use std::sync::OnceLock;
+
+#[cfg(target_os = "macos")]
+#[path = "policy_mac.rs"]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac::read;
 
 #[derive(Default, Debug, PartialEq, Clone)]
 pub struct Policies {
@@ -66,7 +73,7 @@ fn read(name: &str) -> Option<u32> {
         (r == 0).then_some(v)
     })
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read(_: &str) -> Option<u32> {
     None
 }
@@ -104,5 +111,14 @@ mod tests {
             assert!(admx.contains(&format!("valueName=\"{n}\"")), "{n} is missing from the template");
         }
         assert_eq!(admx.matches("valueName=\"").count(), seen.len());
+
+        // The Mac's sample profile: the same names, and nothing turned on.
+        let profile = include_str!("../deploy/RustRemote.mobileconfig");
+        let rules = profile.split_once("<!-- rules -->").and_then(|(_, r)| r.split_once("<!-- end of rules -->")).unwrap().0;
+        for n in &seen {
+            assert!(rules.contains(&format!("<key>{n}</key>")), "{n} is missing from the profile");
+        }
+        assert_eq!(rules.matches("<key>").count(), seen.len());
+        assert!(!rules.contains("<true/>"));
     }
 }

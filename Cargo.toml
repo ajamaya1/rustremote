@@ -17,6 +17,11 @@ path = "src/bin/rustvnc.rs"
 name = "rustremote"
 path = "src/bin/rustremote/main.rs"
 
+# Needs the main thread, which the usual test harness doesn't give.
+[[test]]
+name = "mac_menu"
+harness = false
+
 [dependencies]
 anyhow = "1"
 minifb = "0.27"
@@ -65,6 +70,12 @@ ironrdp-cliprdr-native = "0.10"
 ironrdp-tls = "0.3"
 keyring = { version = "3", features = ["apple-native"] }
 rfd = { version = "0.15", default-features = false }
+
+# The Mac's menu bar and window. The windowing toolkit already brings these.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSDictionary", "NSGeometry", "NSNotification", "NSRunLoop", "NSString", "NSUserDefaults", "NSValue"] }
 
 [dev-dependencies]
 # Random-input tests of the protocol parsers (tests/fuzz_*.rs).
