@@ -397,6 +397,35 @@ pub fn rect_image(pixels: &[u32], stride: usize, x: usize, y: usize, w: usize, h
     ColorImage { size: [w, h], pixels: v }
 }
 
+/// Every how many pixels to take so a `w` x `h` screen fits in a texture.
+fn texture_step(w: usize, h: usize, max_side: usize) -> usize {
+    w.max(h).div_ceil(max_side.max(1)).max(1)
+}
+
+/// The whole screen, taking every `step`th pixel.
+fn shrunk_image(pixels: &[u32], w: usize, h: usize, step: usize) -> ColorImage {
+    let mut v = Vec::with_capacity(w.div_ceil(step) * h.div_ceil(step));
+    for row in (0..h).step_by(step) {
+        v.extend(pixels[row * w..(row + 1) * w].iter().step_by(step).map(|&p| color(p)));
+    }
+    ColorImage { size: [w.div_ceil(step), h.div_ceil(step)], pixels: v }
+}
+
+#[cfg(test)]
+mod texture_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_screens_are_shrunk_to_fit() {
+        assert_eq!(texture_step(1920, 1080, 2048), 1);
+        for (w, h) in [(16384, 1), (1, 16384), (8193, 4000)] {
+            let img = shrunk_image(&vec![0; w * h], w, h, texture_step(w, h, 8192));
+            assert!(img.size[0] <= 8192 && img.size[1] <= 8192);
+            assert_eq!(img.pixels.len(), img.size[0] * img.size[1]);
+        }
+    }
+}
+
 struct CursorTex {
     #[cfg(windows)]
     shape: rustremote::decode::Cursor,
@@ -834,7 +863,21 @@ impl VncTab {
             return None;
         }
         let opts = TextureOptions::LINEAR;
+        // A screen larger than the graphics card's textures is drawn smaller.
+        let step = texture_step(w, h, self.ctx.input(|i| i.max_texture_side));
         match &mut self.tex {
+            _ if step > 1 => {
+                if !damage.is_empty() || self.tex.is_none() {
+                    let img = shrunk_image(&fb.pixels, w, h, step);
+                    match &mut self.tex {
+                        Some((tex, size)) => {
+                            tex.set(img, opts);
+                            *size = [w, h];
+                        }
+                        None => self.tex = Some((self.ctx.load_texture("vnc-framebuffer", img, opts), [w, h])),
+                    }
+                }
+            }
             Some((tex, size)) if *size == [w, h] => {
                 for d in damage {
                     let x2 = (d.x + d.w).min(w);

@@ -190,17 +190,23 @@ const MIN_DH_BITS: u64 = 1000;
 
 // ---------- handshake ----------
 
+/// Major and minor number from the server's "RFB 003.008\n".
+fn parse_version(ver: &[u8; 12]) -> Result<(u32, u32)> {
+    // ASCII, so that byte positions are character positions.
+    let vs = std::str::from_utf8(ver).ok().filter(|v| v.is_ascii() && v.starts_with("RFB "));
+    let Some(vs) = vs else {
+        bail!("not a VNC server (got {:?})", String::from_utf8_lossy(ver).trim_end());
+    };
+    let number = |at: std::ops::Range<usize>| vs.get(at).and_then(|n| n.parse::<u32>().ok()).context("bad protocol version");
+    Ok((number(4..7)?, number(8..11)?))
+}
+
 /// Runs the full RFB handshake up to and including ServerInit, then sets the
 /// pixel format and encodings. Prompts on the console for credentials.
 pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Quality) -> Result<ServerInfo> {
     let mut ver = [0u8; 12];
     s.read_exact(&mut ver).context("reading server protocol version")?;
-    let vs = String::from_utf8_lossy(&ver).to_string();
-    if !vs.starts_with("RFB ") || vs.len() < 11 {
-        bail!("not a VNC server (got {:?})", vs.trim_end());
-    }
-    let major: u32 = vs[4..7].parse().context("bad protocol version")?;
-    let minor: u32 = vs[8..11].parse().context("bad protocol version")?;
+    let (major, minor) = parse_version(&ver)?;
     // macOS announces 3.889; anything >= 3.8 is answered with 3.8.
     let minor_used = if major > 3 || minor >= 8 {
         8
@@ -480,6 +486,14 @@ mod security_tests {
             assert!(check_dh(2, &good, &bad).is_err());
         }
         assert!(check_dh(1, &good, &half).is_err());
+    }
+
+    #[test]
+    fn damaged_versions_are_errors() {
+        assert_eq!(parse_version(b"RFB 003.889\n").unwrap(), (3, 889));
+        for bad in [b"RFB 00\xff.008\n", b"RFB 003.\xff08\n", b"RFB \xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9", b"HTTP/1.1 200"] {
+            assert!(parse_version(bad).is_err());
+        }
     }
 
     #[test]

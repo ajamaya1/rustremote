@@ -127,6 +127,8 @@ pub struct Receiver {
     rtp: Keys,
     rtcp: Keys,
     sources: HashMap<u32, Source>,
+    /// The same for RTCP, which numbers its packets separately.
+    reports: HashMap<u32, Source>,
 }
 
 pub enum Opened {
@@ -139,7 +141,7 @@ pub enum Opened {
 
 impl Receiver {
     pub fn new(key: &[u8; KEY]) -> Self {
-        Self { rtp: Keys::new(key, 0), rtcp: Keys::new(key, 3), sources: HashMap::new() }
+        Self { rtp: Keys::new(key, 0), rtcp: Keys::new(key, 3), sources: HashMap::new(), reports: HashMap::new() }
     }
 
     /// Checks and decrypts an RTP packet in place.
@@ -167,7 +169,8 @@ impl Receiver {
     }
 
     /// Checks and decrypts an RTCP packet in place; returns its plain length.
-    pub fn rtcp(&self, p: &mut [u8]) -> Option<usize> {
+    /// `None` also for a packet that was here before.
+    pub fn rtcp(&mut self, p: &mut [u8]) -> Option<usize> {
         if p.len() < 8 + 4 + TAG {
             return None;
         }
@@ -178,8 +181,21 @@ impl Receiver {
         let end = body.len() - 4;
         let word = u32_at(body, end);
         let ssrc = u32_at(body, 4);
+        let index = (word & 0x7fff_ffff) as u64;
+        let room = self.reports.len() < 64;
+        match self.reports.get_mut(&ssrc) {
+            Some(s) => {
+                if !s.accept(index) {
+                    return None;
+                }
+            }
+            None if room => {
+                self.reports.insert(ssrc, Source { highest: index, window: 1 });
+            }
+            None => return None,
+        }
         if word >> 31 == 1 {
-            self.rtcp.crypt(&mut body[8..end], ssrc, (word & 0x7fff_ffff) as u64);
+            self.rtcp.crypt(&mut body[8..end], ssrc, index);
         }
         Some(end)
     }
@@ -259,7 +275,7 @@ mod tests {
     #[test]
     fn feedback_survives_the_trip() {
         let key = [7; KEY];
-        let (mut tx, rx) = (Sender::new(&key), Receiver::new(&key));
+        let (mut tx, mut rx) = (Sender::new(&key), Receiver::new(&key));
         for i in 0..3u8 {
             let plain = [0x80, 201, 0, 2, 0, 0, 0, 1, i, 2, 3, 4];
             let mut p = tx.protect(&plain);
@@ -267,6 +283,20 @@ mod tests {
             let n = rx.rtcp(&mut p).unwrap();
             assert_eq!(p[..n], plain);
         }
+    }
+
+    #[test]
+    fn replayed_feedback_is_refused() {
+        let key = [7; KEY];
+        let (mut tx, mut rx) = (Sender::new(&key), Receiver::new(&key));
+        let plain = [0x80, 201, 0, 2, 0, 0, 0, 1, 1, 2, 3, 4];
+        let sent: Vec<Vec<u8>> = (0..70).map(|_| tx.protect(&plain)).collect();
+        let mut open = |i: usize| rx.rtcp(&mut sent[i].clone()).is_some();
+        // Late is fine, once.
+        assert!(open(1) && open(0) && !open(0) && !open(1));
+        assert!(open(69) && !open(69));
+        // Too old to tell.
+        assert!(!open(2) && open(6));
     }
 
     #[test]

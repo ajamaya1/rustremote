@@ -170,7 +170,7 @@ fn serve(mut s: TcpStream, video: bool, tx: Tx<Seen>, lose: Arc<AtomicBool>, wha
 
 /// The video thread of the stand-in: 60 pictures a second of four strips.
 fn stream(socket: UdpSocket, port: u16, theirs: [u8; srtp::KEY], ours: [u8; srtp::KEY], tx: Tx<Seen>, lose: Arc<AtomicBool>) {
-    let (seal, open) = (TestSender::new(&ours), srtp::Receiver::new(&theirs));
+    let (seal, mut open) = (TestSender::new(&ours), srtp::Receiver::new(&theirs));
     let strips = decoder_tests::strips();
     let mut p = order::server::Packetizer { base: 5000, seq: [65000; 16], don: 65000 };
     let mut rolled = [0u32; 16];

@@ -25,6 +25,9 @@ use crate::rfb::{self, read_u16, read_u32, read_u8, read_vec, skip};
 /// The Mac announces its video within this time.
 const ANNOUNCED_WITHIN: Duration = Duration::from_secs(4);
 const MAX_CURSOR: usize = 1024;
+/// Memory for remembered pointer shapes, and how many.
+const MAX_CURSOR_CACHE: usize = 32 << 20;
+const MAX_SHAPES: usize = 256;
 const MAX_CLIPBOARD: usize = 32 << 20;
 pub const TEXT: &str = "public.utf8-plain-text";
 /// Part of the message when the session should simply start again.
@@ -47,12 +50,16 @@ struct Patient(TcpStream, Arc<Watch>);
 impl Read for Patient {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
-            let late = self.1.until.lock().unwrap().is_some_and(|t| Instant::now() > t);
             if self.1.ended.load(Ordering::Acquire) || self.1.shared.get().is_some_and(|s| s.is_closed()) {
                 return Ok(0);
             }
+            // Checked even while data keeps coming: a server could send
+            // forever without getting anywhere.
+            if self.1.until.lock().unwrap().is_some_and(|t| Instant::now() > t) {
+                return Err(std::io::Error::new(ErrorKind::TimedOut, "the Mac took too long"));
+            }
             match self.0.read(buf) {
-                Err(e) if !late && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
                 r => return r,
             }
         }
@@ -274,6 +281,31 @@ fn cursor(hot: (usize, usize), w: usize, h: usize, packed: &[u8]) -> Result<Curs
     })
 }
 
+/// Pointer shapes the Mac may refer to again by number.
+#[derive(Default)]
+struct Shapes {
+    by_id: std::collections::HashMap<u32, Cursor>,
+    bytes: usize,
+}
+
+impl Shapes {
+    fn size(c: &Cursor) -> usize {
+        c.pixels.len() * 4 + c.mask.len()
+    }
+
+    fn insert(&mut self, id: u32, c: Cursor) {
+        if let Some(old) = self.by_id.remove(&id) {
+            self.bytes -= Self::size(&old);
+        }
+        if self.by_id.len() >= MAX_SHAPES || self.bytes + Self::size(&c) > MAX_CURSOR_CACHE {
+            self.by_id.clear();
+            self.bytes = 0;
+        }
+        self.bytes += Self::size(&c);
+        self.by_id.insert(id, c);
+    }
+}
+
 fn blob16<R: Read>(r: &mut R) -> Result<Vec<u8>> {
     let n = read_u16(r)? as usize;
     Ok(read_vec(r, n)?)
@@ -322,7 +354,7 @@ fn serve<R: Read>(
 ) -> Result<()> {
     let mut screen = (first.0 as usize, first.1 as usize);
     let mut known = false;
-    let mut shapes = std::collections::HashMap::new();
+    let mut shapes = Shapes::default();
     let started = Instant::now();
 
     let mut encodings = vec![2u8, 0];
@@ -372,12 +404,9 @@ fn serve<R: Read>(
                             ensure!(n <= 8 << 20, "server sent an unreasonable cursor size");
                             if n > 0 {
                                 let packed = read_vec(r, n)?;
-                                if shapes.len() >= 256 {
-                                    shapes.clear();
-                                }
                                 shapes.insert(id, cursor((x, y), w, h, &packed)?);
                             }
-                            if let Some(c) = shapes.get(&id) {
+                            if let Some(c) = shapes.by_id.get(&id) {
                                 shared.set_cursor(c.clone());
                             }
                         }
@@ -405,6 +434,8 @@ fn serve<R: Read>(
                                     ensure!(ports.0 != 0 && ports.1 != 0, "the Mac can't send live video right now");
                                     let offer = media::offer();
                                     *player = Some(Player::start(shared.clone(), stream, watch.clone(), ports, &offer, screen, make)?);
+                                    // Announced in time: no more deadline.
+                                    *watch.until.lock().unwrap() = None;
                                     shared.send_exact(&offer.message);
                                 }
                                 Some(2) => {
@@ -496,6 +527,36 @@ mod tests {
         assert_eq!((got[1][1], got[2][1]), (4, 1));
         assert_eq!(got[3], rfb::key_event(true, 0x61));
         assert_eq!((got[4].len(), &got[4][10..12], &got[4][54..]), (58, &(-3i16).to_be_bytes()[..], &[0u8, 20, 0, 40][..]));
+    }
+
+    #[test]
+    fn remembered_pointer_shapes_stay_small() {
+        let n = MAX_CURSOR * MAX_CURSOR;
+        let big = Cursor { w: MAX_CURSOR, h: MAX_CURSOR, hot_x: 0, hot_y: 0, pixels: vec![0; n], mask: vec![true; n] };
+        let mut shapes = Shapes::default();
+        for id in 0..40 {
+            shapes.insert(id, big.clone());
+            shapes.insert(id, big.clone()); // again under the same number
+            assert!(shapes.bytes <= MAX_CURSOR_CACHE);
+            assert_eq!(shapes.bytes, shapes.by_id.len() * Shapes::size(&big));
+            assert!(shapes.by_id.contains_key(&id));
+        }
+    }
+
+    #[test]
+    fn a_deadline_holds_while_data_keeps_coming() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut server = l.accept().unwrap().0;
+        server.write_all(&[0x14; 4096]).unwrap();
+        let until = Mutex::new(Some(Instant::now() + Duration::from_secs(60)));
+        let watch = Arc::new(Watch { ended: AtomicBool::new(false), shared: OnceLock::new(), until });
+        let mut r = Patient(s, watch.clone());
+        let mut b = [0; 4];
+        r.read_exact(&mut b).unwrap();
+        *watch.until.lock().unwrap() = Some(Instant::now() - Duration::from_millis(1));
+        // More is waiting, but time is up.
+        assert_eq!(r.read(&mut b).unwrap_err().kind(), ErrorKind::TimedOut);
     }
 
     #[test]

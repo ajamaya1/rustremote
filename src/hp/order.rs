@@ -19,6 +19,10 @@ const PACKET_WAIT: Duration = Duration::from_millis(10);
 /// How long a missing picture may take, once later ones are here.
 const PICTURE_WAIT: Duration = Duration::from_millis(20);
 const MAX_PICTURE: usize = 8 << 20;
+/// Memory for pieces held back, at each stage of putting pictures together.
+const MAX_BUFFERED: usize = 32 << 20;
+/// A screen has at most this many strips, each a source of packets.
+const MAX_SOURCES: usize = 16;
 const REFRESH_EVERY: Duration = Duration::from_secs(1);
 const RECOVER_WITHIN: Duration = Duration::from_secs(4);
 const START_WITHIN: Duration = Duration::from_secs(5);
@@ -68,6 +72,9 @@ struct PacketOrder(HashMap<u32, Queue>);
 
 impl PacketOrder {
     fn add(&mut self, source: u32, index: u64, data: &[u8], now: Instant, out: &mut Vec<Packet>) {
+        if self.0.len() >= MAX_SOURCES && !self.0.contains_key(&source) {
+            return;
+        }
         let q = self.0.entry(source).or_insert(Queue { next: index, waiting: BTreeMap::new() });
         if index < q.next {
             return; // too late
@@ -116,6 +123,10 @@ impl Nal {
     }
     fn idr(&self) -> bool {
         matches!(self.kind(), 19 | 20)
+    }
+    /// Memory it takes, so that many tiny ones count too.
+    fn size(&self) -> usize {
+        self.data.len() + std::mem::size_of::<Self>()
     }
 }
 
@@ -172,7 +183,8 @@ impl Depacketizer {
                         _ => return false,
                     }
                 };
-                if unit.len() + body.len() > MAX_PICTURE {
+                let others: usize = self.0.values().map(|(_, u)| u.len()).sum();
+                if unit.len() + body.len() > MAX_PICTURE || others + unit.len() + body.len() > MAX_BUFFERED {
                     return false;
                 }
                 unit.extend(&body[5..]);
@@ -198,6 +210,8 @@ struct PictureOrder {
     waiting: BTreeMap<i64, Vec<Nal>>,
     /// Arrived before the first picture that stands on its own.
     early: VecDeque<Nal>,
+    waiting_bytes: usize,
+    early_bytes: usize,
     /// Number of the picture being passed on; -1 before the first.
     current: i64,
     complete: bool,
@@ -209,7 +223,7 @@ struct PictureOrder {
 
 impl PictureOrder {
     fn new() -> Self {
-        Self { waiting: BTreeMap::new(), early: VecDeque::new(), current: -1, complete: true, idr_only: false, source: None, skipped: false }
+        Self { waiting: BTreeMap::new(), early: VecDeque::new(), waiting_bytes: 0, early_bytes: 0, current: -1, complete: true, idr_only: false, source: None, skipped: false }
     }
 
     fn restart(&mut self, source: Option<u32>, idr_only: bool) {
@@ -222,14 +236,17 @@ impl PictureOrder {
         }
         let first = if self.idr_only { unit.idr() } else { unit.key() } && self.source.is_none_or(|s| s == unit.source);
         if !first {
+            self.early_bytes += unit.size();
             self.early.push_back(unit);
-            if self.early.len() > 4096 {
-                self.early.pop_front();
+            while self.early.len() > 4096 || self.early_bytes > MAX_BUFFERED {
+                let Some(old) = self.early.pop_front() else { break };
+                self.early_bytes -= old.size();
             }
             return;
         }
         self.current = unit.don as i64 + 0xffff;
         let don = unit.don;
+        self.early_bytes = 0;
         // Its own parameter sets came before it.
         let (own, rest): (Vec<Nal>, Vec<Nal>) = self.early.drain(..).partition(|n| n.don == don);
         for n in own.into_iter().chain([unit]).chain(rest) {
@@ -246,10 +263,11 @@ impl PictureOrder {
             self.complete |= unit.last;
             out.push(unit);
         } else {
+            self.waiting_bytes += unit.size();
             self.waiting.entry(don).or_default().push(unit);
         }
         self.drain(out);
-        while self.waiting.len() > 32 {
+        while self.waiting.len() > 32 || self.waiting_bytes > MAX_BUFFERED {
             self.skip(out);
         }
     }
@@ -258,6 +276,7 @@ impl PictureOrder {
         while self.complete {
             let Some(units) = self.waiting.remove(&(self.current + 1)) else { return };
             self.current += 1;
+            self.waiting_bytes -= units.iter().map(Nal::size).sum::<usize>();
             self.complete = units.iter().any(|u| u.last);
             out.extend(units);
         }
@@ -283,6 +302,8 @@ impl PictureOrder {
 #[derive(Default)]
 struct Assembly {
     units: Vec<Nal>,
+    /// Memory the units take.
+    bytes: usize,
     /// Parameter sets (types 32, 33, 34): those seen last.
     sets: [Vec<u8>; 3],
 }
@@ -436,8 +457,12 @@ impl Receiver {
                 return self.lose(now); // the previous picture never ended
             }
             let last = unit.last;
+            if units.is_empty() {
+                self.assembly.bytes = 0;
+            }
+            self.assembly.bytes += unit.size();
             units.push(unit);
-            if last && !self.finish() {
+            if self.assembly.bytes > MAX_BUFFERED || last && !self.finish() {
                 return self.lose(now);
             }
         }
@@ -643,6 +668,56 @@ mod tests {
         let p = b.frames(true, 20);
         assert!(b.feed(&p).contains(&Need::Refresh));
         assert!(b.rx.generation > 1);
+    }
+
+    /// A large piece of one picture that never ends.
+    fn endless(seq: u16, don: u16) -> Vec<u8> {
+        let mut p = [&[0x80, 100][..], &seq.to_be_bytes(), &[0, 0, 0, 0, 0, 0, 3, 0xe8]].concat();
+        p.extend([20 << 1, 1]);
+        p.extend(don.to_be_bytes());
+        p.resize(60_000, 0xAB);
+        p
+    }
+
+    #[test]
+    fn a_picture_that_never_ends_is_dropped() {
+        let mut b = Bench::new();
+        let mut most = 0;
+        for i in 0..1500u16 {
+            b.one(&endless(i, 5));
+            most = most.max(b.rx.assembly.units.iter().map(Nal::size).sum());
+        }
+        assert!(most > MAX_BUFFERED / 2 && most <= MAX_BUFFERED, "{most}");
+        assert!(b.rx.losses > 0);
+    }
+
+    #[test]
+    fn pieces_held_back_stay_small() {
+        let mut order = PictureOrder::new();
+        let mut out = Vec::new();
+        let piece = |don, kind: u8| Nal { source: 0, timestamp: 0, don, data: [&nal(kind, 0)[..], &vec![0; 1 << 20]].concat(), last: false, at: Instant::now() };
+        // Before the start.
+        for _ in 0..100 {
+            order.add(piece(1, 1), &mut out);
+            assert!(order.early_bytes <= MAX_BUFFERED);
+        }
+        order.add(piece(10, 20), &mut out);
+        // Waiting for the start to be completed.
+        for _ in 0..100 {
+            out.clear();
+            order.add(piece(12, 1), &mut out);
+            assert!(order.waiting_bytes <= MAX_BUFFERED);
+        }
+        assert!(order.skipped);
+    }
+
+    #[test]
+    fn endless_new_sources_are_ignored() {
+        let mut packets = PacketOrder::default();
+        for source in 0..1000 {
+            packets.add(source, 1, &[0; 12], Instant::now(), &mut Vec::new());
+        }
+        assert_eq!(packets.0.len(), MAX_SOURCES);
     }
 
     #[test]

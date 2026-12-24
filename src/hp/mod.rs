@@ -3,8 +3,8 @@
 //! Instead of asking for pictures one by one, the Mac sends its screen as a
 //! video stream (HEVC, full colour) over UDP, which the graphics card decodes.
 //! Login and control messages use the same TCP connection as always, but
-//! encrypted. When anything about it fails, `session` falls back to the
-//! standard mode in `net`.
+//! encrypted. When anything about it fails, the session does not switch to the
+//! standard mode: it reports why, and reconnects in live mode.
 //!
 //! The protocol is Apple's and undocumented. What is known about it, and the
 //! design of the packet ordering, recovery and feedback here, comes from

@@ -221,7 +221,7 @@ fn plist_data<'a>(p: &'a [u8], key: &str) -> Option<&'a [u8]> {
     }
     let object = |i: usize| {
         let at = (i < count).then(|| table.checked_add(i * wide))??;
-        body.get(num(body.get(at..at + wide)?)..)
+        body.get(num(body.get(at..at.checked_add(wide)?)?)..)
     };
     let (n, dict) = open(object(root)?, 0xd0)?;
     if n > dict.len() {
@@ -381,6 +381,17 @@ mod tests {
     fn an_offer_can_be_read_back() {
         let o = offer();
         assert_eq!(server::read_offer(&o.message), (*o.to_mac, *o.from_mac));
+    }
+
+    #[test]
+    fn a_huge_table_offset_is_refused() {
+        let mut p = b"bplist00".to_vec();
+        p.extend([0; 8]);
+        p.extend([0, 0, 0, 0, 0, 0, 8, 1]);
+        p.extend(1u64.to_be_bytes()); // count
+        p.extend(0u64.to_be_bytes()); // root
+        p.extend(u64::MAX.to_be_bytes()); // table
+        assert_eq!(plist_data(&p, BLOB), None);
     }
 
     #[test]
