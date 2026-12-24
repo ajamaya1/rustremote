@@ -104,6 +104,8 @@ pub fn decoder() -> Result<Box<dyn Decoder>> {
 }
 
 #[cfg(test)]
+mod fuzz;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

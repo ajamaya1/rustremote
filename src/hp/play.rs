@@ -426,7 +426,7 @@ mod tests {
         p.set(4, 16, 4, 16, &[128; 192]);
         let mut c = Canvas { w: 4, h: 60, strip: 16, count: 4, ..Canvas::default() };
         let mut add = |strip, timestamp| {
-            let done = c.add(&Unit { strip, timestamp, don: 0, key: false, generation: 1, data: vec![] }, &p, &shared);
+            let done = c.add(&Unit { strip, timestamp, don: 0, key: false, generation: 1, data: vec![], _held: Default::default() }, &p, &shared);
             (done, shared.take_damage().iter().map(|r| r.h).sum::<usize>())
         };
         // Nothing until the screen is complete, and the last strip is cut.

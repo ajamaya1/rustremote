@@ -20,9 +20,11 @@ pub const REJECTED: &str = "the Mac didn't accept this user name or password";
 /// More password-stretching rounds than any Mac uses; a hostile server could
 /// otherwise keep us busy for hours.
 const MAX_ROUNDS: u64 = 20_000_000;
+/// The list of options is sent back, in fields that hold 65535 bytes.
+const MAX_OPTIONS: usize = 4096;
 
 // RFC 5054, the 4096-bit group.
-const MODULUS: &str = "\
+pub(super) const MODULUS: &str = "\
 FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DD\
 EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED\
 EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F\
@@ -169,7 +171,7 @@ fn packet<S: Read>(s: &mut S) -> Result<Vec<u8>> {
 }
 
 /// The payload inside the server's nested length fields (two forms exist).
-fn inner(p: &[u8]) -> Result<&[u8]> {
+pub(super) fn inner(p: &[u8]) -> Result<&[u8]> {
     let n = p.len();
     if n >= 10 && u16::from_be_bytes([p[4], p[5]]) as usize == n - 6 && p[6..10] == ((n - 10) as u32).to_be_bytes() {
         return Ok(&p[10..]);
@@ -195,7 +197,7 @@ fn der<'a>(d: &mut &'a [u8], tag: u8) -> Result<&'a [u8]> {
 }
 
 /// The Mac's RSA key (modulus, exponent) from its SubjectPublicKeyInfo.
-fn public_key(reply: &[u8]) -> Result<(BigUint, BigUint)> {
+pub(super) fn public_key(reply: &[u8]) -> Result<(BigUint, BigUint)> {
     let mut f = Fields(reply);
     ensure!(f.take(4)? == [0, 1, 0, 0], "the Mac sent an unknown kind of key");
     let mut d = f.long()?;
@@ -256,6 +258,7 @@ pub fn login<S: Read + Write>(s: &mut S, user: &str, password: &str) -> Result<Z
     let has = |o: &[u8]| options.split(|c| *c == b',').any(|x| x == o);
     ensure!(
         int(group) == modulus() && int(g) == 5u8.into() && salt.len() >= 16 && b.len() <= N_LEN && (1..=MAX_ROUNDS).contains(&rounds)
+            && options.len() <= MAX_OPTIONS
             && has(b"mda=SHA-512") && has(b"kdf=SALTED-SHA512-PBKDF2"),
         "the Mac uses a login variant this app doesn't know"
     );

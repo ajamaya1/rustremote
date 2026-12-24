@@ -8,7 +8,9 @@
 //! picture that stands on its own.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::srtp::{header_len, u16_at, u32_at};
@@ -21,6 +23,9 @@ const PICTURE_WAIT: Duration = Duration::from_millis(20);
 const MAX_PICTURE: usize = 8 << 20;
 /// Memory for pieces held back, at each stage of putting pictures together.
 const MAX_BUFFERED: usize = 32 << 20;
+/// Memory for pictures waiting for the decoder: counting them isn't enough,
+/// when each can be as large as the buffers above.
+const MAX_QUEUED: usize = 64 << 20;
 /// A screen has at most this many strips, each a source of packets.
 const MAX_SOURCES: usize = 16;
 const REFRESH_EVERY: Duration = Duration::from_secs(1);
@@ -38,6 +43,18 @@ pub struct Unit {
     /// Goes up after each loss; older pictures are worthless then.
     pub generation: u32,
     pub data: Vec<u8>,
+    /// Counts `data` as waiting until the unit is dropped.
+    pub _held: Held,
+}
+
+/// Bytes of one unit in the count of those waiting for the decoder.
+#[derive(Debug, Default)]
+pub struct Held(Arc<AtomicUsize>, usize);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::Relaxed);
+    }
 }
 
 // ---------------------------------------------------------------- packets --
@@ -324,6 +341,8 @@ pub struct Receiver {
     assembly: Assembly,
     base: Option<u32>,
     out: SyncSender<Unit>,
+    /// Bytes of the pictures the decoder hasn't taken and dropped yet.
+    queued: Arc<AtomicUsize>,
     pub generation: u32,
     /// Waiting for a picture that stands on its own, and its number once seen.
     waiting: Option<Option<u16>>,
@@ -347,6 +366,7 @@ impl Receiver {
             assembly: Assembly::default(),
             base,
             out,
+            queued: Arc::default(),
             generation: 1,
             waiting: Some(None),
             started: now,
@@ -391,7 +411,7 @@ impl Receiver {
     /// Takes a decrypted packet, if there is one, and keeps the clocks going.
     pub fn step(&mut self, packet: Option<(u64, &[u8])>, now: Instant) -> Need {
         let mut packets = Vec::new();
-        if let Some((index, p)) = packet {
+        if let Some((index, p)) = packet.filter(|(_, p)| p.len() >= 12) {
             let source = u32_at(p, 8);
             if self.base.is_none_or(|b| source.wrapping_sub(b) < 16) {
                 self.arrived = true;
@@ -483,7 +503,12 @@ impl Receiver {
             self.assembly.sets.iter().for_each(|s| data.extend(s));
         }
         units.iter().for_each(|u| data.extend(&u.data));
-        let unit = Unit { strip, timestamp: first.timestamp, don: first.don, key, generation: self.generation, data };
+        let queued = self.queued.fetch_add(data.len(), Ordering::Relaxed);
+        let held = Held(self.queued.clone(), data.len());
+        if queued + data.len() > MAX_QUEUED {
+            return false; // the decoder is too far behind
+        }
+        let unit = Unit { strip, timestamp: first.timestamp, don: first.don, key, generation: self.generation, data, _held: held };
         match self.out.try_send(unit) {
             Ok(()) => {
                 self.waiting = None;

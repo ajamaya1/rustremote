@@ -192,7 +192,7 @@ fn plist(entries: &[(&str, Value)]) -> Vec<u8> {
 }
 
 /// The data value stored under `key` in the top-level dictionary.
-fn plist_data<'a>(p: &'a [u8], key: &str) -> Option<&'a [u8]> {
+pub(super) fn plist_data<'a>(p: &'a [u8], key: &str) -> Option<&'a [u8]> {
     let num = |b: &[u8]| b.iter().fold(0usize, |a, b| a.saturating_mul(256).saturating_add(*b as usize));
     /// Length of an object of `kind`, and what follows.
     fn open(o: &[u8], kind: u8) -> Option<(usize, &[u8])> {
@@ -364,7 +364,12 @@ pub mod server {
         for (f, n) in [(1, ssrc as u64), (4, w), (5, h)] {
             v.int(f, n);
         }
-        let list = stream(7, &media(5, &v, &[], 0));
+        wrap(&media(5, &v, &[], 0))
+    }
+
+    /// An answer that carries `media`, whatever that is.
+    pub fn wrap(media: &[u8]) -> Vec<u8> {
+        let list = stream(7, media);
         let mut m = vec![0, 1, 0, 2, 0, 0, 0, 0, 0, 3];
         m.extend((list.len() as u16).to_be_bytes());
         m.resize(0x12 + 3, 0);
