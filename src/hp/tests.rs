@@ -28,6 +28,7 @@ enum Seen {
 }
 
 struct Mac {
+    host: &'static str,
     port: u16,
     seen: Rx<Seen>,
     /// Lose the next video packet.
@@ -35,9 +36,11 @@ struct Mac {
     say: Tx<Vec<u8>>,
 }
 
-/// `None` where this computer has no second loopback address (macOS).
-fn mac(video: bool) -> Option<Mac> {
-    let l = TcpListener::bind("127.0.0.2:0").ok()?;
+/// On an address of its own, where there is one: both sides use the same UDP
+/// ports. A Mac has only 127.0.0.1; see `serve` for what happens then.
+fn mac(video: bool) -> Mac {
+    let own = TcpListener::bind("127.0.0.2:0").map(|l| ("127.0.0.2", l));
+    let (host, l) = own.unwrap_or_else(|_| ("127.0.0.1", TcpListener::bind("127.0.0.1:0").unwrap()));
     let port = l.local_addr().unwrap().port();
     let (tx, seen) = channel();
     let lose = Arc::new(AtomicBool::new(false));
@@ -47,10 +50,10 @@ fn mac(video: bool) -> Option<Mac> {
         let what = Arc::new(Mutex::new(what));
         for s in l.incoming() {
             let (tx, lose, what) = (tx.clone(), l2.clone(), what.clone());
-            std::thread::spawn(move || serve(s.unwrap(), video, tx, lose, what));
+            std::thread::spawn(move || serve(s.unwrap(), host, video, tx, lose, what));
         }
     });
-    Some(Mac { port, seen, lose, say })
+    Mac { host, port, seen, lose, say }
 }
 
 fn init(s: &mut TcpStream) {
@@ -62,7 +65,7 @@ fn init(s: &mut TcpStream) {
     s.write_all(&m).unwrap();
 }
 
-fn serve(mut s: TcpStream, video: bool, tx: Tx<Seen>, lose: Arc<AtomicBool>, what: Arc<Mutex<Rx<Vec<u8>>>>) {
+fn serve(mut s: TcpStream, host: &str, video: bool, tx: Tx<Seen>, lose: Arc<AtomicBool>, what: Arc<Mutex<Rx<Vec<u8>>>>) {
     s.write_all(b"RFB 003.889\n").unwrap();
     let mut version = [0; 12];
     s.read_exact(&mut version).unwrap();
@@ -109,8 +112,13 @@ fn serve(mut s: TcpStream, video: bool, tx: Tx<Seen>, lose: Arc<AtomicBool>, wha
         }
     });
 
-    let sockets = [(); 2].map(|_| UdpSocket::bind("127.0.0.2:0").unwrap());
-    let [sound, picture] = [0, 1].map(|i| sockets[i].local_addr().unwrap().port());
+    let bind = || [(); 2].map(|_| UdpSocket::bind((host, 0)).unwrap());
+    let sockets = bind();
+    // On one address the viewer needs ports of its own. It learns the real
+    // one from the first video packet.
+    let theirs = if host == "127.0.0.1" { Some(bind()) } else { None };
+    let [sound, picture] = [0, 1].map(|i| theirs.as_ref().unwrap_or(&sockets)[i].local_addr().unwrap().port());
+    drop(theirs);
     let mut r = RecordReader::new(s.try_clone().unwrap(), records);
     let rect = |x: u16, y: u16, w: u16, h: u16, e: u32, b: &[u8]| [&[x, y, w, h].map(u16::to_be_bytes).concat()[..], &e.to_be_bytes(), b].concat();
     let blob = |b: &[u8]| [&(b.len() as u16).to_be_bytes()[..], b].concat();
@@ -216,8 +224,8 @@ fn stream(socket: UdpSocket, port: u16, theirs: [u8; srtp::KEY], ours: [u8; srtp
 #[test]
 #[ignore]
 fn stand_in() {
-    let mac = mac(true).unwrap();
-    println!("port={}", mac.port);
+    let mac = mac(true);
+    println!("host={} port={}", mac.host, mac.port);
     std::thread::sleep(Duration::from_secs(60));
 }
 
@@ -248,10 +256,10 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs --release")]
 fn a_live_session_works_and_survives_a_loss() {
-    let Some(mac) = mac(true) else { return eprintln!("skipped: no second loopback address") };
+    let mac = mac(true);
     let real = decoder().is_ok();
     let make: MakeDecoder = if real { decoder } else { || Ok(Box::new(Grey)) };
-    let s = viewer::connect("127.0.0.2", mac.port).unwrap();
+    let s = viewer::connect(mac.host, mac.port).unwrap();
     let c = connect(s, "someone", PASSWORD, "works".into(), make).unwrap();
     assert_eq!((c.size, c.name.as_str()), (SCREEN, "mini!"));
     let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
@@ -320,8 +328,8 @@ fn a_live_session_works_and_survives_a_loss() {
 
 #[test]
 fn without_video_it_keeps_trying_live() {
-    let Some(mac) = mac(false) else { return eprintln!("skipped: no second loopback address") };
-    let connector = session::connector("127.0.0.2".into(), mac.port, "someone".into(), PASSWORD.into(), crate::tuning::Quality::Auto, false, true);
+    let mac = mac(false);
+    let connector = session::connector(mac.host.into(), mac.port, "someone".into(), PASSWORD.into(), crate::tuning::Quality::Auto, false, true);
     if decoder().is_err() {
         return assert!(connector().is_err());
     }
@@ -338,9 +346,9 @@ fn without_video_it_keeps_trying_live() {
 
 #[test]
 fn live_needs_the_right_login() {
-    let Some(mac) = mac(false) else { return eprintln!("skipped: no second loopback address") };
+    let mac = mac(false);
     for (user, password, want) in [("someone", "other", REJECTED), ("", PASSWORD, session::NEEDS_USER)] {
-        let connector = session::connector("127.0.0.2".into(), mac.port, user.into(), password.into(), crate::tuning::Quality::Auto, false, true);
+        let connector = session::connector(mac.host.into(), mac.port, user.into(), password.into(), crate::tuning::Quality::Auto, false, true);
         let e = format!("{:#}", connector().err().unwrap());
         assert!(decoder().is_err() || e.contains(want), "{e}");
     }
@@ -367,8 +375,8 @@ impl Decoder for Hangs {
 
 #[test]
 fn a_hanging_decoder_ends_the_session_quickly() {
-    let Some(mac) = mac(true) else { return eprintln!("skipped: no second loopback address") };
-    let s = viewer::connect("127.0.0.2", mac.port).unwrap();
+    let mac = mac(true);
+    let s = viewer::connect(mac.host, mac.port).unwrap();
     let c = connect(s, "someone", PASSWORD, "hangs".into(), || Ok(Box::new(Hangs(0)))).unwrap();
     let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
     let info = rfb::ServerInfo { width: 1920, height: 1080, name: c.name.clone(), rtt: c.rtt, quality: crate::tuning::Quality::Lan, tuning, live: true, note: None };
