@@ -14,15 +14,29 @@ use crate::tuning::PixelFormat;
 /// Largest screen accepted (an 8K display is 33 million pixels). Everything a
 /// server can make us allocate is bounded by this.
 pub const MAX_PIXELS: usize = 64 << 20;
+/// Longest screen side accepted: graphics cards take no larger textures, and
+/// drawing one that is too large ends the program.
+pub const MAX_SIDE: usize = 16384;
+/// Most memory taken for a rectangle before its data has arrived.
+const PREALLOC: usize = 8 << 20;
 /// Largest cursor side accepted (macOS enlarges the cursor when shaken).
 const MAX_CURSOR: usize = 1024;
 
 /// Rejects sizes a hostile server could use to exhaust memory.
 pub fn check_size(w: usize, h: usize) -> Result<()> {
     match w.checked_mul(h) {
-        Some(n) if n <= MAX_PIXELS => Ok(()),
+        Some(n) if n <= MAX_PIXELS && w <= MAX_SIDE && h <= MAX_SIDE => Ok(()),
         _ => bail!("server sent an unreasonable screen size ({w}x{h})"),
     }
+}
+
+/// Rejects a rectangle that doesn't lie within a `fw` x `fh` screen.
+pub fn check_rect(x: usize, y: usize, w: usize, h: usize, fw: usize, fh: usize) -> Result<()> {
+    let fits = |at: usize, len: usize, max: usize| at.checked_add(len).is_some_and(|end| end <= max);
+    if !fits(x, w, fw) || !fits(y, h, fh) {
+        bail!("server sent a rectangle outside the screen ({w}x{h} at {x},{y})");
+    }
+    Ok(())
 }
 
 pub struct Framebuffer {
@@ -117,15 +131,24 @@ fn fill_run(tile: &mut [u32], stride: usize, tw: usize, mut i: usize, run: usize
 
 pub fn decode_raw<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix) -> Result<Vec<u32>> {
     check_size(w, h)?;
-    let bytes = read_vec(r, w * h * pix.bpp)?;
+    // Grown as the data arrives: a claimed size alone costs little.
+    let total = w * h * pix.bpp;
+    let mut bytes = Vec::new();
+    while bytes.len() < total {
+        let at = bytes.len();
+        bytes.resize(total.min(at + PREALLOC), 0);
+        r.read_exact(&mut bytes[at..])?;
+    }
     Ok(bytes.chunks_exact(pix.bpp).map(|c| pix.get(c)).collect())
 }
 
 pub fn decode_hextile<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix) -> Result<Vec<u32>> {
     check_size(w, h)?;
-    let mut out = vec![0u32; w * h];
+    // Grows a row of tiles at a time, as the data arrives.
+    let mut out = Vec::new();
     let (mut bg, mut fg) = (0u32, 0u32);
     for ty in (0..h).step_by(16) {
+        out.resize(w * (ty + 16).min(h), 0);
         for tx in (0..w).step_by(16) {
             let tw = 16.min(w - tx);
             let th = 16.min(h - ty);
@@ -162,6 +185,7 @@ pub fn decode_hextile<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix) -> Resu
             }
         }
     }
+    out.resize(w * h, 0);
     Ok(out)
 }
 
@@ -282,7 +306,7 @@ impl Zrle {
             bail!("ZRLE rectangle is larger than it can legitimately be");
         }
         // Unpack each piece while the next is still on its way.
-        let mut raw = vec![0u8; (len * 4).min(limit) + 16384];
+        let mut raw = vec![0u8; (len * 4).min(limit).min(PREALLOC) + 16384];
         let mut filled = 0;
         let mut piece = vec![0u8; len.min(1 << 16)];
         let mut left = len;
@@ -293,9 +317,11 @@ impl Zrle {
             left -= n;
         }
         let mut c = Cur { b: &raw[..filled], p: 0, pix: *pix };
-        let mut out = vec![0u32; w * h];
+        // Grows a row of tiles at a time, as they turn out to be there.
+        let mut out = Vec::new();
 
         for ty in (0..h).step_by(64) {
+            out.resize(w * (ty + 64).min(h), 0);
             for tx in (0..w).step_by(64) {
                 let tw = 64.min(w - tx);
                 let th = 64.min(h - ty);
@@ -369,6 +395,7 @@ impl Zrle {
                 }
             }
         }
+        out.resize(w * h, 0);
         Ok(out)
     }
 }
@@ -389,6 +416,41 @@ mod limit_tests {
         let mut len: &[u8] = &u32::MAX.to_be_bytes();
         let e = Zrle::new().decode(&mut len, 64, 64, &pix).unwrap_err().to_string();
         assert!(e.contains("larger"), "{e}");
+    }
+
+    #[test]
+    fn thin_screens_no_texture_could_hold_are_refused() {
+        assert!(check_size(65535, 1).is_err());
+        assert!(check_size(1, 65535).is_err());
+        assert!(check_size(MAX_SIDE + 1, 1).is_err());
+        assert!(check_size(MAX_SIDE, 4096).is_ok());
+        assert!(check_size(7680, 4320).is_ok());
+    }
+
+    #[test]
+    fn rectangles_outside_the_screen_are_refused() {
+        assert!(check_rect(0, 0, 100, 50, 100, 50).is_ok());
+        assert!(check_rect(1, 0, 100, 50, 100, 50).is_err());
+        assert!(check_rect(0, 0, 8192, 8192, 100, 50).is_err());
+        assert!(check_rect(usize::MAX, 0, 2, 1, 100, 50).is_err());
+    }
+
+    /// Remembers the largest single read asked for, which is as much as the
+    /// buffer had grown by.
+    struct Largest(usize);
+    impl Read for Largest {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0 = self.0.max(buf.len());
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn a_claimed_size_alone_allocates_little() {
+        let pix = Pix::new(PixelFormat::RGB888);
+        let mut r = Largest(0);
+        assert!(decode_raw(&mut r, 8192, 8192, &pix).is_err());
+        assert!(r.0 <= PREALLOC, "{}", r.0);
     }
 
     #[test]
