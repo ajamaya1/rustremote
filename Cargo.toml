@@ -83,6 +83,8 @@ overflow-checks = true
 # Unchanged except that its "opus" feature is off by default; see vendor/.
 [patch.crates-io]
 ironrdp-rdpsnd-native = { path = "vendor/ironrdp-rdpsnd-native" }
+# On iOS the system checks certificates (it has no list to load); otherwise unchanged.
+ironrdp-tls = { path = "vendor/ironrdp-tls" }
 
 [target.'cfg(windows)'.dev-dependencies]
 winit = { version = "0.30", default-features = false }
