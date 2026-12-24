@@ -2,7 +2,8 @@
 //! could skip: the passkey computes a secret that the vault's key is encrypted
 //! with. Windows: Windows Hello or a FIDO2 security key, through Windows' own
 //! WebAuthn dialogs ("hmac-secret"). Mac: a key inside the Secure Enclave that
-//! asks for Touch ID or the login password.
+//! asks for Touch ID or the login password. iPad: the same key, which asks for
+//! Face ID, Touch ID or the passcode.
 
 use std::sync::atomic::AtomicIsize;
 
@@ -71,10 +72,13 @@ pub fn unavailable() -> Option<&'static str> {
     sys::unavailable()
 }
 
+#[cfg(any(target_vendor = "apple", test))]
+const HERE: &str = if cfg!(target_os = "ios") { "this iPad" } else { "this Mac" };
+
 /// Tries each key in turn, for a system that takes one at a time (the Mac).
 /// `open` answers 0: done, 1: cancelled, 2: made on another computer, else it
 /// failed. A broken key must not hide a working one behind it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_vendor = "apple", test))]
 fn first_usable(ids: &[&[u8]], mut open: impl FnMut(&[u8], &mut Secret) -> i32) -> Result<(usize, Secret)> {
     let mut failed = false;
     for (n, id) in ids.iter().enumerate() {
@@ -89,7 +93,7 @@ fn first_usable(ids: &[&[u8]], mut open: impl FnMut(&[u8], &mut Secret) -> i32) 
     if failed {
         bail!("The Secure Enclave could not use the key.");
     }
-    bail!("None of this vault's passkeys were made on this Mac.")
+    bail!("None of this vault's passkeys were made on {HERE}.")
 }
 
 #[cfg(test)]
@@ -326,7 +330,7 @@ mod sys {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod sys {
     use super::*;
 
@@ -338,7 +342,7 @@ mod sys {
 
     pub fn unavailable() -> Option<&'static str> {
         // SAFETY: no arguments.
-        (unsafe { rr_enclave_available() } == 0).then_some("This Mac has no Secure Enclave.")
+        (unsafe { rr_enclave_available() } == 0).then_some(if cfg!(target_os = "ios") { "This iPad has no Secure Enclave." } else { "This Mac has no Secure Enclave." })
     }
 
     pub(super) fn make(ask: bool) -> Result<Vec<u8>> {
@@ -346,7 +350,7 @@ mod sys {
         // SAFETY: the callee writes at most `cap` bytes and returns how many.
         let n = unsafe { rr_enclave_create(ask as i32, id.as_mut_ptr(), id.len()) };
         if n <= 0 {
-            bail!("The Secure Enclave could not make a key.");
+            bail!(if cfg!(target_os = "ios") { "This iPad could not make a key. Set a passcode in the iPad's Settings first." } else { "The Secure Enclave could not make a key." });
         }
         id.truncate(n as usize);
         Ok(id)
@@ -393,7 +397,7 @@ mod sys {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_vendor = "apple")))]
 mod sys {
     use super::*;
     pub fn unavailable() -> Option<&'static str> {

@@ -300,7 +300,7 @@ pub fn data_dir() -> PathBuf {
     }
     #[cfg(not(windows))]
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-        let sub = if cfg!(target_os = "macos") { "Library/Application Support/RustRemote" } else { ".local/share/RustRemote" };
+        let sub = if cfg!(target_vendor = "apple") { "Library/Application Support/RustRemote" } else { ".local/share/RustRemote" };
         return PathBuf::from(home).join(sub);
     }
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));

@@ -950,16 +950,16 @@ fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 // On a Mac the file holds an id and the vault key encrypted with a random key;
 // that random key is in the user's login keychain under the id. Neither half
 // opens the vault alone.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 const WRAP_ID: usize = 16;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 fn wrap_entry(blob: &[u8]) -> Result<keyring::Entry> {
     let id: String = blob.get(..WRAP_ID).context("damaged unlock file")?.iter().map(|b| format!("{b:02x}")).collect();
     keyring::Entry::new("RustRemote", &format!("vault-unlock:{id}")).map_err(|e| anyhow::anyhow!("keychain: {e}"))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 fn wrap_with(kek: &[u8], id: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     use aes_gcm::aead::Payload;
     let cipher = Aes256Gcm::new_from_slice(kek).map_err(|_| anyhow::anyhow!("bad keychain entry"))?;
@@ -971,7 +971,7 @@ fn wrap_with(kek: &[u8], id: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     Ok([id, &nonce[..], &ct[..]].concat())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 fn unwrap_with(kek: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     use aes_gcm::aead::Payload;
     let (id, rest) = blob.split_at_checked(WRAP_ID).context("damaged unlock file")?;
@@ -983,7 +983,7 @@ fn unwrap_with(kek: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         .map_err(|_| anyhow::anyhow!("the unlock file doesn't match the keychain"))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     let mut id = [0u8; WRAP_ID];
     let mut kek = Zeroizing::new([0u8; 32]);
@@ -993,10 +993,20 @@ fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     wrap_entry(&blob)?.set_secret(&kek[..]).map_err(|e| anyhow::anyhow!("The keychain did not save the key: {e}"))?;
     Ok(blob)
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios")))]
 fn dpapi_unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let kek = wrap_entry(blob)?.get_secret().map_err(|e| anyhow::anyhow!("The keychain did not give out the key: {e}"))?;
     unwrap_with(&Zeroizing::new(kek), blob)
+}
+
+// The iPad has Face ID or Touch ID instead, which ask every time (passkey.rs).
+#[cfg(target_os = "ios")]
+fn dpapi_protect(_: &[u8]) -> Result<Vec<u8>> {
+    bail!("Not on iPad. Use Face ID or Touch ID instead.")
+}
+#[cfg(target_os = "ios")]
+fn dpapi_unprotect(_: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    bail!("Not on iPad. Use Face ID or Touch ID instead.")
 }
 
 /// Removes what the operating system stored for an unlock file that is going away.
@@ -1008,7 +1018,7 @@ fn dpapi_forget(path: &Path) {
 
 /// The Mac keeps a key in the keychain for each unlock file; Windows nothing.
 fn dpapi_forget_blob(_blob: &[u8]) {
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "ios")))]
     if let Ok(e) = wrap_entry(_blob) {
         let _ = e.delete_credential();
     }

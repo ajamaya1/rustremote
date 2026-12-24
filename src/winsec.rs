@@ -6,7 +6,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// What the user calls the sign-in of this computer, in labels.
-pub const SYSTEM: &str = if cfg!(windows) { "Windows" } else { "this Mac" };
+pub const SYSTEM: &str = if cfg!(windows) {
+    "Windows"
+} else if cfg!(target_os = "ios") {
+    "this iPad"
+} else {
+    "this Mac"
+};
 
 use anyhow::{Context, Result};
 

@@ -1,17 +1,37 @@
-// Secure Enclave keys for passkey.rs (CryptoKit has no C interface).
+// Secure Enclave keys for passkey.rs (CryptoKit has no C interface). Built by
+// build.rs for the Mac, and by Xcode as part of the iPad app.
 // An id is: length of the enclave's key blob (2 bytes), the blob, and a public
 // key, and a checksum. The blob only works in the Secure Enclave that made it.
 import CryptoKit
 import Foundation
 import LocalAuthentication
 
-/// Covers this Mac's id too: CryptoKit ends the program when it is given a
-/// damaged key, so only intact keys made here may reach it.
-private func checksum(_ data: Data) -> Data {
+#if os(iOS)
+/// A random number that stays in this iPad's keychain: apps can't ask for the
+/// device's own id, and a backup restored on another iPad must not bring it along.
+private func deviceID() -> Data? {
+    let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "RustRemote", kSecAttrAccount: "device-id"]
+    var found: CFTypeRef?
+    let status = SecItemCopyMatching(item.merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
+    if status == errSecSuccess { return (found as? Data).flatMap { $0.count == 16 ? $0 : nil } }
+    guard status == errSecItemNotFound else { return nil }
+    let new = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+    let add = item.merging([kSecValueData: new, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]) { $1 }
+    return SecItemAdd(add as CFDictionary, nil) == errSecSuccess ? new : nil
+}
+#else
+private func deviceID() -> Data? {
     var uuid = [UInt8](repeating: 0, count: 16)
     var wait = timespec(tv_sec: 5, tv_nsec: 0)
     _ = gethostuuid(&uuid, &wait)
-    return Data(SHA256.hash(data: data + Data(uuid)))
+    return Data(uuid)
+}
+#endif
+
+/// Covers this device's id too: CryptoKit ends the program when it is given a
+/// damaged key, so only intact keys made here may reach it.
+private func checksum(_ data: Data) -> Data? {
+    deviceID().map { Data(SHA256.hash(data: data + $0)) }
 }
 
 @_cdecl("rr_enclave_available")
@@ -27,7 +47,8 @@ public func rrEnclaveCreate(_ ask: Int32, _ out: UnsafeMutablePointer<UInt8>, _ 
     // Its private half is thrown away: only the enclave can redo the agreement.
     let other = P256.KeyAgreement.PrivateKey().publicKey.rawRepresentation
     var id = Data([UInt8(blob.count >> 8), UInt8(blob.count & 255)]) + blob + other
-    id += checksum(id)
+    guard let sum = checksum(id) else { return -1 }
+    id += sum
     if blob.count > 65535 || id.count > cap { return -1 }
     id.copyBytes(to: out, count: id.count)
     return id.count
@@ -37,7 +58,7 @@ public func rrEnclaveCreate(_ ask: Int32, _ out: UnsafeMutablePointer<UInt8>, _ 
 @_cdecl("rr_enclave_open")
 public func rrEnclaveOpen(_ idPtr: UnsafePointer<UInt8>, _ len: Int, _ salt: UnsafePointer<UInt8>, _ secret: UnsafeMutablePointer<UInt8>) -> Int32 {
     let all = [UInt8](UnsafeBufferPointer(start: idPtr, count: len))
-    guard all.count > 34, checksum(Data(all.dropLast(32))) == Data(all.suffix(32)) else { return 2 }
+    guard all.count > 34, let sum = checksum(Data(all.dropLast(32))), sum == Data(all.suffix(32)) else { return 2 }
     let id = Array(all.dropLast(32))
     let n = Int(id[0]) << 8 | Int(id[1])
     guard id.count == 2 + n + 64 else { return 2 }

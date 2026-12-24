@@ -62,14 +62,14 @@ windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_WinR
 [target.'cfg(not(windows))'.dependencies]
 libc = "0.2"
 
+[target.'cfg(not(any(windows, target_os = "ios")))'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
 # Outside Windows, RDP uses IronRDP (pure Rust). Only what the app uses is
 # compiled in: no drive, printer, smart card, camera or microphone sharing.
-[target.'cfg(not(any(windows, target_os = "ios")))'.dependencies]
 tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
 ironrdp = { version = "0.19", features = ["client", "rustls", "client-sound", "client-clipboard", "client-gateway", "connector", "input", "cliprdr", "graphics", "session", "pdu"] }
 ironrdp-cliprdr-native = "0.10"
 ironrdp-tls = "0.3"
-keyring = { version = "3", features = ["apple-native"] }
 rfd = { version = "0.15", default-features = false }
 
 [dev-dependencies]
