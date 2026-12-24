@@ -1,0 +1,1 @@
+[Download the latest version](https://github.com/ajamaya1/rustremote/releases/latest) · [Report a problem](https://github.com/ajamaya1/rustremote/issues) · [Security details](https://github.com/ajamaya1/rustremote/blob/main/SECURITY.md)

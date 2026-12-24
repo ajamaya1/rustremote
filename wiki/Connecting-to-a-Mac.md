@@ -1,0 +1,49 @@
+# Connecting to a Mac
+
+RustRemote uses the Mac's built-in **Screen Sharing** (VNC). This works from Windows and from another Mac.
+
+## Set up the Mac you want to control
+
+1. Open **System Settings → General → Sharing**.
+2. Turn on **Screen Sharing**, then click the **(i)** next to it.
+3. Allow your user. You can then log in with your Mac username and password.
+4. Optional: turn on "VNC viewers may control screen with password" to use a simple VNC password (8 characters at most). Then leave the username in RustRemote blank.
+
+## Set up the session
+
+1. **➕ New session** → **VNC (Mac / Linux)**.
+2. Enter the Mac's name or IP address.
+3. Username: your **Mac account name** (or blank for a VNC password).
+
+## Two ways of showing the screen
+
+**Standard VNC (classic).** Works with any Mac. Choose **Connection**: **Auto** (best for most people), **LAN (best quality)**, **Broadband / VPN**, **Cellular / high latency (16-bit colour)** or **Very slow (256 colours)**.
+
+**Live video (high performance).** Smooth, encrypted 60 pictures a second. It is on by default (**Live video** tick box) and needs **all** of this:
+
+- you connect from a **Windows** PC with an NVIDIA graphics card (RTX 20 series or newer),
+- the Mac has Apple silicon, macOS 14 or newer and one screen,
+- you log in with a Mac account,
+- UDP ports 5900 and 5901 are open between the two, and not used by another live session on your PC.
+
+If it can't start, the tab tells you why. It does **not** switch to standard mode by itself: untick **Live video** in the session. There's no sound yet.
+
+**Mac:** when you connect from a Mac, you get the standard mode.
+
+## Other options
+
+- **View only (don't send keyboard/mouse)**
+- **Share clipboard (both ways)**. Only plain Western (Latin-1) text.
+- **Use Ctrl as Command (Windows key becomes Control)** (Windows). Alt acts as Option.
+- **Allow unencrypted VNC over the internet (not recommended)**. Leave it off.
+
+> Standard VNC doesn't encrypt the screen or what you type. Away from home, use a VPN such as [Tailscale](Tailscale), or an [SSH](SSH) port forward.
+
+## Buttons above the screen
+
+- **⌘ Tab**, **🔍 Spotlight**, **▦ Mission Control**, **⌥⌘⎋ Force Quit**
+- **⌘ Mac commands ▾**: apps and windows, system actions, screenshots, Control-key shortcuts and a **Custom shortcut**
+- **⌨ Type clipboard text**: types your clipboard as keystrokes, handy where paste doesn't work (login screens)
+- **Fit** or **Actual size**
+
+If the connection drops, RustRemote keeps the tab open and tries to reconnect for up to 10 minutes.
