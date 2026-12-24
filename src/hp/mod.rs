@@ -21,6 +21,8 @@ mod nvdec;
 mod record;
 mod srtp;
 mod video;
+#[cfg(target_vendor = "apple")]
+mod videotoolbox;
 
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
@@ -32,6 +34,8 @@ pub(crate) use auth::{login, SECURITY_TYPE};
 pub(crate) use auth::server as login_server;
 pub use link::{connect, scroll, set_clipboard, Connection};
 pub use video::{decoder, Channel, Decoder, MakeDecoder, Picture};
+#[cfg(target_vendor = "apple")]
+pub use videotoolbox::Pixels;
 
 use crate::net::{NetEvent, Shared};
 
@@ -76,7 +80,7 @@ mod decoder_tests {
 
     #[test]
     fn decodes_a_macs_video_with_the_right_colours() {
-        let Ok(mut dec) = decoder() else { return eprintln!("skipped: no NVIDIA decoder here") };
+        let Ok(mut dec) = decoder() else { return eprintln!("skipped: no suitable decoder here") };
         let (mut p, mut row) = (Picture::default(), vec![0u32; 1920]);
         let near = |a: u32, b: u32| (0..3).all(|i| ((a >> (8 * i)) as u8).abs_diff((b >> (8 * i)) as u8) <= 6);
         let t = std::time::Instant::now();
