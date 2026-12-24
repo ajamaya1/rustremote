@@ -11,7 +11,7 @@ use rand::RngCore;
 
 use zeroize::Zeroize;
 
-use crate::decode::check_size;
+use crate::decode::check_screen;
 use crate::prompt;
 use crate::tuning::{Quality, Tuning};
 
@@ -204,6 +204,17 @@ fn parse_version(ver: &[u8; 12]) -> Result<(u32, u32)> {
 /// Runs the full RFB handshake up to and including ServerInit, then sets the
 /// pixel format and encodings. Prompts on the console for credentials.
 pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Quality) -> Result<ServerInfo> {
+    let info = handshake_io(s, creds, quality)?;
+    // `viewer::connect` sets timeouts so a stalling server can't hang the
+    // handshake; an idle desktop afterwards is normal.
+    s.set_read_timeout(None)?;
+    s.set_write_timeout(None)?;
+    Ok(info)
+}
+
+/// The handshake over any stream, so it can be tested with made-up servers.
+#[doc(hidden)]
+pub fn handshake_io<S: Read + Write>(s: &mut S, creds: &mut dyn Credentials, quality: Quality) -> Result<ServerInfo> {
     let mut ver = [0u8; 12];
     s.read_exact(&mut ver).context("reading server protocol version")?;
     let (major, minor) = parse_version(&ver)?;
@@ -274,7 +285,7 @@ pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Qualit
     let height = read_u16(s)?;
     let _server_pf = read_vec(s, 16)?;
     let name = read_string(s)?;
-    check_size(width as usize, height as usize)?;
+    check_screen(width as usize, height as usize)?;
 
     // SetPixelFormat
     let mut msg = vec![0u8, 0, 0, 0];
@@ -289,11 +300,6 @@ pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Qualit
         msg.extend_from_slice(&e.to_be_bytes());
     }
     s.write_all(&msg)?;
-
-    // `viewer::connect` sets timeouts so a stalling server can't hang the
-    // handshake; an idle desktop afterwards is normal.
-    s.set_read_timeout(None)?;
-    s.set_write_timeout(None)?;
 
     Ok(ServerInfo { width, height, name, rtt, quality, tuning, live: false, note: None })
 }
@@ -333,7 +339,7 @@ fn choose_security(types: &[u8], creds: &mut dyn Credentials) -> Result<(u8, Opt
 
 /// Classic VNC authentication: DES-encrypt the 16-byte challenge with the
 /// (bit-reversed) password as key. Passwords are limited to 8 characters.
-fn vnc_auth(s: &mut TcpStream, creds: &mut dyn Credentials) -> Result<()> {
+fn vnc_auth<S: Read + Write>(s: &mut S, creds: &mut dyn Credentials) -> Result<()> {
     use des::Des;
     let challenge = read_vec(s, 16)?;
     let password = zeroize::Zeroizing::new(creds.password("VNC password: ")?);
@@ -357,7 +363,7 @@ fn vnc_auth(s: &mut TcpStream, creds: &mut dyn Credentials) -> Result<()> {
 /// Apple Remote Desktop authentication (security type 30), which lets you log
 /// in with a normal macOS user account. Diffie-Hellman key agreement; the MD5
 /// of the shared secret is an AES-128 key used to encrypt the credentials.
-fn ard_auth(s: &mut TcpStream, user: &str, creds: &mut dyn Credentials) -> Result<()> {
+fn ard_auth<S: Read + Write>(s: &mut S, user: &str, creds: &mut dyn Credentials) -> Result<()> {
     let generator = read_u16(s)?;
     let key_len = read_u16(s)? as usize;
     if key_len == 0 || key_len > 1024 {

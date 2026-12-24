@@ -30,6 +30,15 @@ pub fn check_size(w: usize, h: usize) -> Result<()> {
     }
 }
 
+/// `check_size` for a whole screen, which also can't be empty: nothing can be
+/// drawn into a window or texture with no pixels.
+pub fn check_screen(w: usize, h: usize) -> Result<()> {
+    if w == 0 || h == 0 {
+        bail!("server sent an unreasonable screen size ({w}x{h})");
+    }
+    check_size(w, h)
+}
+
 /// Rejects a rectangle that doesn't lie within a `fw` x `fh` screen.
 pub fn check_rect(x: usize, y: usize, w: usize, h: usize, fw: usize, fh: usize) -> Result<()> {
     let fits = |at: usize, len: usize, max: usize| at.checked_add(len).is_some_and(|end| end <= max);
@@ -276,7 +285,8 @@ impl Zrle {
         let mut pos = 0usize;
         loop {
             if out.len() - *filled < 16384 {
-                out.resize(out.len() * 2 + 65536, 0);
+                // No more than a little past the limit, where we give up.
+                out.resize((out.len() * 2 + 65536).min(limit + 32768), 0);
             }
             let (in_before, out_before) = (self.z.total_in(), self.z.total_out());
             self.z

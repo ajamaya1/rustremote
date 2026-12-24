@@ -101,6 +101,7 @@ fn attach(shared: &Shared, link: &Link) -> std::io::Result<()> {
 fn supervise(link: Link, info: ServerInfo, shared: Arc<Shared>, tx: Sender<Event>, reconnect: Option<Connector>) {
     let mut current = Some((link, info));
     while let Some((link, info)) = current.take() {
+        let connected = Instant::now();
         let (ntx, nrx) = mpsc::channel();
         match link {
             Link::Classic(s) => net::spawn_reader(s, shared.clone(), ntx, info.tuning, info.rtt),
@@ -128,6 +129,11 @@ fn supervise(link: Link, info: ServerInfo, shared: Arc<Shared>, tx: Sender<Event
         };
         if tx.send(Event::Reconnecting(reason)).is_err() {
             return; // UI is gone
+        }
+        // A server that drops every connection at once must not make us spin
+        // (and queue events without end).
+        if connected.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_secs(1));
         }
         match retry(conn, &shared) {
             Ok((s, i)) => {

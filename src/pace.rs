@@ -110,7 +110,7 @@ impl Pace {
         let t = transfer.as_secs_f64();
         self.transfer += (t - self.transfer) * if t > self.transfer { 0.3 } else { 0.5 };
         if waited < WAITING {
-            self.in_a_row += 1;
+            self.in_a_row = self.in_a_row.saturating_add(1);
             if self.in_a_row >= 5 {
                 self.strain = (self.strain * 1.1).min(2.0);
             }
