@@ -13,6 +13,8 @@ CARGO=$(command -v cargo || echo "$HOME/.cargo/bin/cargo")
 ARCH=$(uname -m)
 [ "$ARCH" = arm64 ] && TRIPLE=aarch64-apple-darwin || TRIPLE=x86_64-apple-darwin
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# It goes into file names and Info.plist.
+case "$VERSION" in ''|*[!0-9.]*) echo "Cargo.toml's version \"$VERSION\" isn't a plain version number" >&2; exit 1 ;; esac
 
 "$CARGO" test --release --locked
 "$CARGO" build --release --locked --bin rustremote
@@ -28,6 +30,7 @@ for line in open("dist/tree.txt"):
     if m and m[1] != "rustremote":
         parts[(m[1], m[2])] = m[3].strip()
 parts = sorted(parts.items())
+assert parts, "no packages found in cargo tree's output"
 def ask(url, body=None):
     cmd = ["/usr/bin/curl", "-fsS", "--max-time", "60", url]
     if body is not None:

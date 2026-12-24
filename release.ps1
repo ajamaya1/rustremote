@@ -12,6 +12,9 @@ $env:CARGO_TARGET_DIR = $TargetDir
 if ($SkipHardwareTests) { $env:SKIP_HARDWARE_TESTS = "1" }
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue)?.Source ?? "$env:USERPROFILE\.cargo\bin\cargo.exe"
 
+# An installer left from an earlier run must not pass for this one if it fails.
+Remove-Item RustRemote-*-x64.msi -ErrorAction SilentlyContinue
+
 function Invoke-Cargo { & $cargo @args; if ($LASTEXITCODE) { throw "cargo $args failed" } }
 Invoke-Cargo test --release --locked
 Invoke-Cargo build --release --locked
@@ -25,9 +28,12 @@ $parts = $tree | ForEach-Object {
     }
 } | Where-Object name -ne "rustremote" | Sort-Object name, version -Unique
 
+# An empty list or a short answer would otherwise pass as "nothing vulnerable".
+if (-not $parts) { throw "no packages found in cargo tree's output" }
 $bad = 0
 $body = @{ queries = @($parts | ForEach-Object { @{ package = @{ name = $_.name; ecosystem = "crates.io" }; version = $_.version } }) } | ConvertTo-Json -Depth 5
 $res = Invoke-RestMethod "https://api.osv.dev/v1/querybatch" -Method Post -Body $body -ContentType "application/json"
+if (@($res.results).Count -ne @($parts).Count) { throw "osv.dev didn't answer for every package" }
 for ($i = 0; $i -lt $parts.Count; $i++) {
     foreach ($v in $res.results[$i].vulns) {
         $d = Invoke-RestMethod "https://api.osv.dev/v1/vulns/$($v.id)"
@@ -57,7 +63,6 @@ function Add-Signature([string[]]$files) {
     if ($LASTEXITCODE) { throw "signing failed" }
 }
 Add-Signature rustremote.exe, rustvnc.exe
-Remove-Item RustRemote-*-x64.msi -ErrorAction SilentlyContinue
 & "$PSScriptRoot\deploy\build-msi.ps1" -Version $version
 $msi = "RustRemote-$version-x64.msi"
 Add-Signature $msi

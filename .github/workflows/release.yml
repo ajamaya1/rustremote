@@ -10,6 +10,9 @@
 # SHA256SUMS.txt is signed with the RELEASE_SIGNING_KEY secret (Ed25519), by
 # deploy/sign-sums.sh. The app refuses any download whose hash isn't in a
 # list signed by that key.
+#
+# Actions are pinned to commit hashes. To update one, change the hash and the
+# tag in the comment together, then run: zizmor .github/workflows/
 name: release
 
 on:
@@ -26,18 +29,26 @@ concurrency:
 
 jobs:
   version:
+    # "Run workflow" on another branch must not post a release from it. The
+    # other jobs need this one, so they are skipped too.
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
       new: ${{ steps.v.outputs.new }}
       need_mac: ${{ steps.v.outputs.need_mac }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - id: v
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          case "$v" in ''|*[!0-9.]*) echo "Cargo.toml's version \"$v\" isn't a plain version number" >&2; exit 1 ;; esac
           echo "version=$v" >> "$GITHUB_OUTPUT"
           if names=$(gh release view "v$v" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null); then
             echo "new=false" >> "$GITHUB_OUTPUT"
@@ -53,15 +64,19 @@ jobs:
   windows:
     needs: version
     if: needs.version.outputs.new == 'true'
+    permissions:
+      contents: read
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Build, test and package
         shell: pwsh
         run: ./release.ps1 -TargetDir "$env:RUNNER_TEMP\target" -SkipHardwareTests
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows
           path: RustRemote-*-x64.msi
@@ -72,10 +87,12 @@ jobs:
     if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write # to post the release and its files
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows
           path: out
@@ -85,6 +102,10 @@ jobs:
         run: |
           (cd out && sha256sum RustRemote-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           sh deploy/sign-sums.sh out
+          # A second copy that nothing ever overwrites: the Mac step builds on
+          # it, so it can be run again after a half-finished upload.
+          cp out/SHA256SUMS.txt out/SHA256SUMS-windows.txt
+          cp out/SHA256SUMS.txt.sig out/SHA256SUMS-windows.txt.sig
       - name: Post the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -92,19 +113,27 @@ jobs:
         run: |
           gh release create "v$V" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "RustRemote $V" \
             --notes "Built by GitHub from $GITHUB_SHA. In RustRemote, click Check for updates. The Mac version is added here once its build finishes." \
-            out/RustRemote-* out/SHA256SUMS.txt out/SHA256SUMS.txt.sig
+            out/RustRemote-* out/SHA256SUMS*
 
   mac:
     needs: version
     if: needs.version.outputs.new == 'true' || needs.version.outputs.need_mac == 'true'
+    permissions:
+      contents: read
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # A release that lacks its Mac zip gets one built from its own tag,
+          # not from newer code. A new version has no tag yet (Windows posts it
+          # while this runs), so it is built from the pushed commit.
+          ref: ${{ needs.version.outputs.need_mac == 'true' && format('refs/tags/v{0}', needs.version.outputs.version) || github.sha }}
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Build, test and package
         run: SKIP_HARDWARE_TESTS=1 sh ./release-mac.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mac
           path: dist/RustRemote-*-mac-arm64.zip
@@ -113,31 +142,55 @@ jobs:
   # Adds the Mac version to the release, with a newly signed hash list.
   publish-mac:
     needs: [version, publish, mac]
-    if: always() && needs.mac.result == 'success' && (needs.publish.result == 'success' || needs.version.outputs.need_mac == 'true')
+    if: ${{ !cancelled() && needs.mac.result == 'success' && (needs.publish.result == 'success' || needs.version.outputs.need_mac == 'true') }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write # to post the release and its files
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: mac
           path: out
-      - name: Add to the hash list and sign
+      - name: Get the release's hash list
         env:
           GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          gh release download "v$V" -R "$GITHUB_REPOSITORY" -p 'SHA256SUMS*' -D got
+          mkdir old
+          if [ -f got/SHA256SUMS-windows.txt ] && [ -f got/SHA256SUMS-windows.txt.sig ]; then
+            cp got/SHA256SUMS-windows.txt old/SHA256SUMS.txt
+            cp got/SHA256SUMS-windows.txt.sig old/SHA256SUMS.txt.sig
+          else
+            # A release from before there was a second copy.
+            cp got/SHA256SUMS.txt got/SHA256SUMS.txt.sig old/
+          fi
+      # The signing key and the GitHub token are never in the same step.
+      - name: Add to the hash list and sign
+        env:
           KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           V: ${{ needs.version.outputs.version }}
         run: |
-          gh release download "v$V" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -D old
-          test -s old/SHA256SUMS.txt
-          grep -v -- '-mac-arm64\.zip$' old/SHA256SUMS.txt > out/SHA256SUMS.txt || true
+          # Only this version's Windows line is carried over. Without it, stop.
+          grep -E "^[0-9a-f]{64}  RustRemote-${V//./\\.}-x64\.msi$" old/SHA256SUMS.txt > out/SHA256SUMS.txt
           (cd out && sha256sum RustRemote-*-mac-arm64.zip >> SHA256SUMS.txt && cat SHA256SUMS.txt)
-          sh deploy/sign-sums.sh out
+          sh deploy/sign-sums.sh out old
+          # sign-sums.sh has checked the old list's signature: safe to keep.
+          cp old/SHA256SUMS.txt out/SHA256SUMS-windows.txt
+          cp old/SHA256SUMS.txt.sig out/SHA256SUMS-windows.txt.sig
+      # The hash list goes first and the zip last: the next run decides what is
+      # missing by looking for the zip, so a failed upload is tried again.
       - name: Add to the release
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.version.outputs.version }}
         run: |
-          gh release upload "v$V" -R "$GITHUB_REPOSITORY" --clobber \
-            out/RustRemote-*-mac-arm64.zip out/SHA256SUMS.txt out/SHA256SUMS.txt.sig
+          # The second copy must be there before the list is overwritten.
+          if [ ! -f got/SHA256SUMS-windows.txt ] || [ ! -f got/SHA256SUMS-windows.txt.sig ]; then
+            gh release upload "v$V" -R "$GITHUB_REPOSITORY" --clobber out/SHA256SUMS-windows.txt out/SHA256SUMS-windows.txt.sig
+          fi
+          gh release upload "v$V" -R "$GITHUB_REPOSITORY" --clobber out/SHA256SUMS.txt out/SHA256SUMS.txt.sig
+          gh release upload "v$V" -R "$GITHUB_REPOSITORY" --clobber out/RustRemote-*-mac-arm64.zip
