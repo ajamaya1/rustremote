@@ -8,6 +8,7 @@
 #   MAC=user@host KEY_FILE=key.pem sh deploy/release.sh --post    and post it
 #
 # MAC_KEY     SSH key for the Mac (default: ssh's own choice)
+# MAC_NAME    the name the Mac is saved under in known_hosts, if not its address
 # KEY_FILE    the release signing key. Keep it out of this folder.
 # TARGET_DIR  build folder on this PC (default: C:/build/rustremote)
 # Needs: Rust on both, Xcode's command line tools on the Mac, WiX, PowerShell 7
@@ -21,7 +22,10 @@ REPO=ajamaya1/rustremote
 GH=${GH:-gh}
 CARGO=$(command -v cargo || echo "$(cygpath "$USERPROFILE")/.cargo/bin/cargo.exe")
 stop() { echo "STOPPED, nothing was posted: $1" >&2; exit 1; }
-mac() { ssh -o BatchMode=yes ${MAC_KEY:+-i "$MAC_KEY"} "$MAC" "$@"; }
+mac() {
+    ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 \
+        ${MAC_KEY:+-o IdentitiesOnly=yes -i "$MAC_KEY"} ${MAC_NAME:+-o "HostKeyAlias=$MAC_NAME"} "$MAC" "$@"
+}
 
 [ -z "$(git status --porcelain)" ] || stop "there are changes that aren't committed"
 commit=$(git rev-parse HEAD)
@@ -40,8 +44,8 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
 echo "== Mac: checks, tests and build of $V"
-mac 'rm -rf rustremote-release/src && mkdir -p rustremote-release/src'
-git -c core.autocrlf=false archive "$commit" | mac 'tar -xmf - -C rustremote-release/src'
+mac 'rm -rf rustremote-release/src && mkdir -p rustremote-release/src' || stop "can't reach the Mac"
+git -c core.autocrlf=false archive "$commit" | mac 'tar -xmf - -C rustremote-release/src' || stop "can't copy the code to the Mac"
 mac 'cd rustremote-release/src && export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/rustremote-release/target" &&
     cargo clippy --locked --all-targets --color never -- -D warnings && sh release-mac.sh' || stop "the Mac version failed"
 mac "cat rustremote-release/src/dist/RustRemote-$V-mac-arm64.zip" > "$out/RustRemote-$V-mac-arm64.zip"
