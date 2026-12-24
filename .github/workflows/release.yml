@@ -2,8 +2,14 @@
 # Cargo.toml) that has no release yet. So: change the code, bump the version,
 # push, and every RustRemote's "Check for updates" finds it.
 #
-# SHA256SUMS.txt is signed with the RELEASE_SIGNING_KEY secret (Ed25519). The
-# app refuses any download whose hash isn't in a list signed by that key.
+# Windows is posted as soon as it is built. The Mac version is added to the
+# same release when its build finishes. GitHub's Mac machines are sometimes
+# all busy: then the next push (or "Run workflow" on the Actions page) adds
+# the Mac version to the release that's missing it.
+#
+# SHA256SUMS.txt is signed with the RELEASE_SIGNING_KEY secret (Ed25519), by
+# deploy/sign-sums.sh. The app refuses any download whose hash isn't in a
+# list signed by that key.
 name: release
 
 on:
@@ -24,6 +30,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       new: ${{ steps.v.outputs.new }}
+      need_mac: ${{ steps.v.outputs.need_mac }}
     steps:
       - uses: actions/checkout@v4
       - id: v
@@ -32,16 +39,22 @@ jobs:
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          if gh release view "v$v" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "new=false" >> "$GITHUB_OUTPUT"; echo "v$v is already released: nothing to do"
+          if names=$(gh release view "v$v" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null); then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            if printf '%s\n' "$names" | grep -q -- '-mac-arm64\.zip$'; then
+              echo "need_mac=false" >> "$GITHUB_OUTPUT"; echo "v$v is already released: nothing to do"
+            else
+              echo "need_mac=true" >> "$GITHUB_OUTPUT"; echo "v$v has no Mac version yet: building it"
+            fi
           else
-            echo "new=true" >> "$GITHUB_OUTPUT"; echo "building v$v"
+            echo "new=true" >> "$GITHUB_OUTPUT"; echo "need_mac=false" >> "$GITHUB_OUTPUT"; echo "building v$v"
           fi
 
   windows:
     needs: version
     if: needs.version.outputs.new == 'true'
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -54,48 +67,77 @@ jobs:
           path: RustRemote-*-x64.msi
           if-no-files-found: error
 
-  mac:
-    needs: version
-    if: needs.version.outputs.new == 'true'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Build, test and package
-        run: SKIP_HARDWARE_TESTS=1 ./release-mac.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac
-          path: dist/RustRemote-*-mac-arm64.zip
-          if-no-files-found: error
-
   publish:
-    needs: [version, windows, mac]
+    needs: [version, windows]
+    if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          name: windows
           path: out
-          merge-multiple: true
       - name: Hash and sign
         env:
           KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
-          cd out
-          sha256sum RustRemote-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          umask 077
-          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
-          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/key.pem" -in SHA256SUMS.txt -out SHA256SUMS.txt.sig
-          openssl pkey -in "$RUNNER_TEMP/key.pem" -pubout -out pub.pem
-          openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
-          rm -f "$RUNNER_TEMP/key.pem" pub.pem
+          (cd out && sha256sum RustRemote-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          sh deploy/sign-sums.sh out
       - name: Post the release
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.version.outputs.version }}
         run: |
           gh release create "v$V" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "RustRemote $V" \
-            --notes "Built by GitHub from $GITHUB_SHA. In RustRemote, click Check for updates." out/*
+            --notes "Built by GitHub from $GITHUB_SHA. In RustRemote, click Check for updates. The Mac version is added here once its build finishes." \
+            out/RustRemote-* out/SHA256SUMS.txt out/SHA256SUMS.txt.sig
+
+  mac:
+    needs: version
+    if: needs.version.outputs.new == 'true' || needs.version.outputs.need_mac == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build, test and package
+        run: SKIP_HARDWARE_TESTS=1 sh ./release-mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: dist/RustRemote-*-mac-arm64.zip
+          if-no-files-found: error
+
+  # Adds the Mac version to the release, with a newly signed hash list.
+  publish-mac:
+    needs: [version, publish, mac]
+    if: always() && needs.mac.result == 'success' && (needs.publish.result == 'success' || needs.version.outputs.need_mac == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: out
+      - name: Add to the hash list and sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          gh release download "v$V" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -D old
+          test -s old/SHA256SUMS.txt
+          grep -v -- '-mac-arm64\.zip$' old/SHA256SUMS.txt > out/SHA256SUMS.txt || true
+          (cd out && sha256sum RustRemote-*-mac-arm64.zip >> SHA256SUMS.txt && cat SHA256SUMS.txt)
+          sh deploy/sign-sums.sh out
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          gh release upload "v$V" -R "$GITHUB_REPOSITORY" --clobber \
+            out/RustRemote-*-mac-arm64.zip out/SHA256SUMS.txt out/SHA256SUMS.txt.sig

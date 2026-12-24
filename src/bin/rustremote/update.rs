@@ -393,4 +393,41 @@ mod tests {
     fn the_built_in_key_is_a_valid_key() {
         assert!(ed25519_dalek::VerifyingKey::from_bytes(&RELEASE_KEY).is_ok());
     }
+
+    /// A list signed the way GitHub signs releases (deploy/sign-sums.sh,
+    /// openssl, the real release key) is accepted with the built-in key.
+    #[test]
+    fn a_list_signed_by_the_release_script_is_accepted() {
+        let sums = b"86addef47ef3d897d2eb81e0dcc2f91634bf88b0746abfddbb34fb868fcd6f78  RustRemote-9.9.9-x64.msi\n";
+        let sig = parse_hex32("c78d905f47c1259883f601f4da58096d09724c30485563bc582ddc347351bdd6")
+            .into_iter()
+            .chain(parse_hex32("327aec18ce1b19b37d716a5523bdd7359c3f5799914c943b0f862a22999cba0b"))
+            .flatten()
+            .collect::<Vec<u8>>();
+        let want = Sha256::digest(b"test vector");
+        assert_eq!(signed_hash(sums, &sig, &RELEASE_KEY, "RustRemote-9.9.9-x64.msi").unwrap(), want.as_slice());
+        let mut bad = sums.to_vec();
+        bad[0] = b'9';
+        assert!(signed_hash(&bad, &sig, &RELEASE_KEY, "RustRemote-9.9.9-x64.msi").is_err());
+    }
+
+    /// The release posted on GitHub passes the checks the app makes before
+    /// installing it (signature and hash). Downloads it, so needs the internet.
+    #[test]
+    #[ignore = "needs internet"]
+    fn the_posted_release_verifies() {
+        let body = curl(&format!("https://api.github.com/repos/{REPO}/releases/latest"), true).unwrap();
+        for suffix in ["-x64.msi", "-mac-arm64.zip"] {
+            match release_from_json(&body, suffix) {
+                Ok(Some(r)) => {
+                    let path = fetch_verified(&r).unwrap();
+                    eprintln!("{} {} verified", r.version, r.asset);
+                    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+                }
+                Ok(None) => panic!("the latest release is a draft or prerelease"),
+                Err(e) if suffix == "-mac-arm64.zip" => eprintln!("no Mac download yet: {e:#}"),
+                Err(e) => panic!("{e:#}"),
+            }
+        }
+    }
 }
