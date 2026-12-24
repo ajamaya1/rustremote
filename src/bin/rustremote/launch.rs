@@ -594,6 +594,25 @@ pub fn ssh_route(ssh: &Path, args: &[String], host: &str) -> Route {
     Route { host: value("hostname ").unwrap_or(host).to_string(), proxied: jump || set("proxycommand "), jump }
 }
 
+/// Has ssh say "Authenticated to ..." once the login has really succeeded (its
+/// VERBOSE level). False, with nothing changed, if the session's extra
+/// arguments set how much it says.
+pub fn add_login_report(args: &mut Vec<String>, s: &Session) -> bool {
+    let extra = s.ssh.extra_args.to_ascii_lowercase();
+    if extra.split_whitespace().any(|a| a.starts_with("-q") || a.contains("loglevel")) {
+        return false;
+    }
+    // Last before "--", so that "-v" from the user still wins. No shared
+    // connections: a second ssh over one never logs in itself.
+    let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let more = ["-o", "LogLevel=VERBOSE", "-o", "ControlMaster=no", "-o", "ControlPath=none"];
+    args.splice(at..at, more.map(String::from));
+    true
+}
+
+/// How the line that says so starts.
+pub const LOGGED_IN: &str = "Authenticated to ";
+
 /// Does this ssh prompt ("me@host's password:", "(me@host) Password:") belong
 /// to `host`, rather than to a jump host or some program on the server?
 pub fn prompt_names_host(prompt: &str, host: &str) -> bool {
@@ -782,13 +801,16 @@ fn remove_leftover_files(dir: &Path) {
 /// The script of the SSH window: runs ssh, and again after a dropped link,
 /// waiting 3 s longer each time (30 s at most). ssh writes its errors to `log`
 /// (-E), which is shown after it ends and says whether trying again is any use.
-fn window_script(title: &str, line: &str, auto: &str, stop: &str, log: &str, start: &str, notice: Option<&str>) -> Result<String> {
+fn window_script(title: &str, line: &str, auto: &str, stop: &str, log: &str, start: &str, notice: Option<&str>, login_known: bool) -> Result<String> {
     // Full paths: cmd would take a program from the current folder or PATH first.
     let tool = |n: &str| batch_quote(&crate::winsec::system32().join(n).to_string_lossy());
     let (timeout, findstr) = (tool("timeout.exe")?, tool("findstr.exe")?);
     let notice = notice.map_or(String::new(), |n| format!("echo [RustRemote] {n}\r\n"));
+    // Only a session that was working reconnects; if ssh can't tell, any may.
+    let up = u8::from(!login_known);
     Ok(format!(
         "@echo off\r\n\
+         set up={up}\r\n\
          title {title}\r\n\
          set n=0\r\n\
          :loop\r\n\
@@ -805,6 +827,8 @@ fn window_script(title: &str, line: &str, auto: &str, stop: &str, log: &str, sta
          {findstr} /c:\"Permission denied (\" /c:\"Too many authentication failures\" {log} >nul 2>nul && goto refused\r\n\
          {findstr} /c:\"Unable to negotiate with\" {log} >nul 2>nul && goto done\r\n\
          if not \"{auto}\"==\"1\" goto done\r\n\
+         {findstr} /c:\"Authenticated to \" {log} >nul 2>nul && set up=1\r\n\
+         if not \"%up%\"==\"1\" goto never\r\n\
          set /a n+=1\r\n\
          if %n% geq 30 goto done\r\n\
          set /a w=n*3\r\n\
@@ -813,6 +837,10 @@ fn window_script(title: &str, line: &str, auto: &str, stop: &str, log: &str, sta
          echo [RustRemote] Connection failed or lost. Reconnecting in %w% seconds (attempt %n%, Ctrl+C to stop)...\r\n\
          {timeout} /t %w% /nobreak >nul\r\n\
          goto loop\r\n\
+         :never\r\n\
+         echo.\r\n\
+         echo [RustRemote] Never got connected, so not trying again.\r\n\
+         goto done\r\n\
          :hostkey\r\n\
          echo.\r\n\
          echo [RustRemote] This server's host key has changed or was not accepted. Not reconnecting.\r\n\
@@ -834,7 +862,7 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
     let ssh = find_ssh().ok_or_else(|| {
         anyhow!(NO_SSH)
     })?;
-    let args = ssh_args(s, c);
+    let mut args = ssh_args(s, c);
     // Through a jump host or proxy, ssh asks in its window and you type.
     let route = (!c.password.is_empty()).then(|| ssh_route(&ssh, &args, &s.host));
     let (route, notice) = match route {
@@ -850,12 +878,13 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
     let file = |ext: &str| dir.join(format!("ssh-{id}.{ext}"));
     let (batch, stop, log_file, start) = (file("cmd"), file("stop"), file("log"), file("start"));
     let (stop_q, log_q) = (batch_quote(&stop.to_string_lossy())?, batch_quote(&log_file.to_string_lossy())?);
+    let login_known = add_login_report(&mut args, s);
     let mut line = format!("{} -E {log_q}", batch_quote(&ssh.to_string_lossy())?);
     for arg in &args {
         line.push(' ');
         line.push_str(&batch_quote(arg)?);
     }
-    let script = window_script(&title, &line, auto, &stop_q, &log_q, &batch_quote(&start.to_string_lossy())?, notice)?;
+    let script = window_script(&title, &line, auto, &stop_q, &log_q, &batch_quote(&start.to_string_lossy())?, notice, login_known)?;
     crate::winsec::write_private(&batch, script.as_bytes())?;
 
     let mut cmd = Command::new(crate::winsec::system32().join("cmd.exe"));
@@ -1215,6 +1244,30 @@ mod security_tests {
     }
 
     #[test]
+    fn login_report_is_asked_for_before_the_destination() {
+        let mut s = ssh("h");
+        let mut a = ssh_args(&s, &creds("me", ""));
+        assert!(add_login_report(&mut a, &s));
+        let at = |t: &str| a.iter().position(|x| x == t).unwrap();
+        assert!(at("LogLevel=VERBOSE") < at("--"));
+        for extra in ["-q", "-o LogLevel=QUIET"] {
+            s.ssh.extra_args = extra.into();
+            let mut a = ssh_args(&s, &creds("me", ""));
+            let before = a.clone();
+            assert!(!add_login_report(&mut a, &s) && a == before, "{extra}");
+        }
+        // ssh accepts what was added (`-G` connects to nothing).
+        if let Some(exe) = find_ssh() {
+            let s = ssh("h");
+            let mut a = vec!["-F".to_string(), "none".into()];
+            a.extend(ssh_args(&s, &creds("me", "")));
+            add_login_report(&mut a, &s);
+            let o = Command::new(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+
+    #[test]
     fn leftover_files_are_removed() {
         let d = std::env::temp_dir().join(format!("rr-left-{}", crate::store::new_id()));
         std::fs::create_dir(&d).unwrap();
@@ -1246,7 +1299,7 @@ mod security_tests {
             fake += "echo ran\r\nexit /b 255\r\n";
             std::fs::write(d.join("fake.cmd"), fake).unwrap();
             let line = format!("call {}", q("fake.cmd"));
-            let script = window_script("t", &line, "1", &q("s.stop"), &q("s.log"), &q("s.start"), Some("a notice")).unwrap();
+            let script = window_script("t", &line, "1", &q("s.stop"), &q("s.log"), &q("s.start"), Some("a notice"), true).unwrap();
             std::fs::write(d.join("t.cmd"), script).unwrap();
             let o = Command::new(crate::winsec::system32().join("cmd.exe")).arg("/d").arg("/c").arg(d.join("t.cmd")).stdin(Stdio::null()).output().unwrap();
             let t = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -1258,8 +1311,11 @@ mod security_tests {
         assert!(runs == 1 && t.contains("host key has changed"), "{t}");
         let (runs, t) = run(&["me@h: Permission denied ^(publickey,password^)."]);
         assert!(runs == 1 && t.contains("Login refused"), "{t}");
-        // A dropped link is retried; a refusal on the retry ends it.
-        let (runs, t) = run(&["ssh: connect to host h port 22: Connection timed out", "me@h: Permission denied ^(password^)."]);
+        // No answer the first time: not retried.
+        let (runs, t) = run(&["ssh: connect to host h port 22: Connection timed out"]);
+        assert!(runs == 1 && t.contains("Never got connected"), "{t}");
+        // A working session that dropped is; a refusal on the retry ends it.
+        let (runs, t) = run(&["Authenticated to h.", "me@h: Permission denied ^(password^)."]);
         assert!(runs == 2 && t.contains("Reconnecting"), "{t}");
         std::fs::write(d.join("s.stop"), b"").unwrap();
         let (runs, t) = run(&["declined"]);

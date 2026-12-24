@@ -150,10 +150,7 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
 /// logged in, a shell prompt and ssh's "connection closed" follow anything
 /// a program printed.
 fn login_refused(screen: &str) -> bool {
-    let mut last: Vec<&str> = screen.lines().rev().filter(|l| !l.trim().is_empty()).take(3).collect();
-    last.reverse();
-    // Joined, as a long message may be split over two rows.
-    let end = last.concat().trim_end().to_ascii_lowercase();
+    let end = tail(screen, 3);
     let final_refusal = end
         .rfind("permission denied (")
         .and_then(|i| end[i + "permission denied (".len()..].strip_suffix(")."))
@@ -206,7 +203,8 @@ impl Problem {
 
 /// The last `n` rows with text, joined as a long message may be split over rows.
 fn tail(screen: &str, n: usize) -> String {
-    let mut last: Vec<&str> = screen.lines().rev().filter(|l| !l.trim().is_empty()).take(n).collect();
+    let figures = |l: &str| l.starts_with("Transferred: ") || l.starts_with("Bytes per second");
+    let mut last: Vec<&str> = screen.lines().rev().filter(|l| !l.trim().is_empty() && !figures(l)).take(n).collect();
     last.reverse();
     last.concat().trim_end().to_ascii_lowercase()
 }
@@ -254,14 +252,14 @@ pub enum Next {
 }
 
 /// What to do when ssh ended. `attempt` = reconnects already made,
-/// `was_connected` = some earlier or this attempt really got through.
+/// `was_connected` = this attempt or an earlier one logged in.
 pub fn decide(code: u32, auto_reconnect: bool, attempt: u32, problem: Option<Problem>, was_connected: bool) -> Next {
     let why = || problem.map_or("connection failed or lost (ssh exit code 255)", Problem::message).to_string();
     match code {
         0 => Next::Done(None),
         255 if problem.is_some_and(Problem::is_final) => Next::Done(Some(why())),
-        // A name that never resolved is most likely mistyped.
-        255 if problem == Some(Problem::Dns) && !was_connected => Next::Done(Some(why())),
+        // Reconnecting is for a session that was working and then dropped.
+        255 if !was_connected => Next::Done(Some(why())),
         255 if auto_reconnect && attempt < MAX_ATTEMPTS => Next::Reconnect,
         255 if auto_reconnect => Next::Done(Some(format!("gave up after {MAX_ATTEMPTS} attempts: {}", why()))),
         255 => Next::Done(Some(why())),
@@ -371,6 +369,9 @@ struct Launch {
     auto_reconnect: bool,
     /// ssh.exe, its arguments and the host: to find out whose password it is.
     target: Option<(std::path::PathBuf, Vec<String>, String)>,
+    /// ssh will say when the login succeeded. If it won't, any output counts
+    /// as connected.
+    reports_login: bool,
 }
 
 /// The saved password is only typed this soon after ssh starts. Later on, a
@@ -378,20 +379,31 @@ struct Launch {
 const PASSWORD_WINDOW: Duration = Duration::from_secs(120);
 
 /// Reads the pseudo console until it closes; types the saved password once.
-/// Returns what went wrong, going by what ssh said last.
-fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -> Option<Problem> {
+/// Returns what went wrong, going by what ssh said last, and whether the login
+/// succeeded (only known with `reports_login`).
+fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -> (Option<Problem>, bool) {
     let started = Instant::now();
     let mut rd = pty.reader();
     let mut buf = [0u8; 8192];
     let mut pw_sent = cfg.password.is_empty();
     let mut first = true;
+    let mut logged_in = false;
+    let mut seen = Vec::new(); // the end of what came before, for the login line
     loop {
         let n = match rd.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
         let chunk = &buf[..n];
-        if first {
+        let now_in = cfg.reports_login && !logged_in && {
+            let mark = launch::LOGGED_IN.as_bytes();
+            seen.extend_from_slice(chunk);
+            let found = seen.windows(mark.len()).any(|w| w == mark);
+            seen.drain(..seen.len().saturating_sub(mark.len() - 1));
+            found
+        };
+        logged_in |= now_in;
+        if now_in || (first && !cfg.reports_login) {
             first = false;
             let mut st = lock(&sh.status);
             if matches!(*st, TabStatus::Connecting | TabStatus::Reconnecting(_)) {
@@ -432,7 +444,7 @@ fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -
     p.screen_mut().set_scrollback(0);
     let text = p.screen().contents();
     p.screen_mut().set_scrollback(back);
-    diagnose(&text)
+    (diagnose(&text), logged_in)
 }
 
 fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
@@ -482,16 +494,18 @@ fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
                 c
             })
         };
-        let problem = pump(&sh, &ctx, &pty, &cfg, &host);
+        let (problem, logged_in) = pump(&sh, &ctx, &pty, &cfg, &host);
         let code = waiter.join().unwrap_or(u32::MAX);
         *lock(&sh.pty) = None;
         if sh.stop.load(Ordering::SeqCst) {
             return;
         }
         sh.log(format!("ssh exited with code {code}"));
-        if started.elapsed() > UP_AFTER && !problem.is_some_and(Problem::never_got_there) {
+        let lasted = started.elapsed() > UP_AFTER && !problem.is_some_and(Problem::never_got_there);
+        let worked = if cfg.reports_login { logged_in } else { lasted };
+        was_connected |= worked;
+        if worked && started.elapsed() > UP_AFTER {
             attempt = 0; // it was up for a while: start counting afresh
-            was_connected = true;
         }
         match decide(code, cfg.auto_reconnect, attempt, problem, was_connected) {
             Next::Done(reason) => {
@@ -552,8 +566,10 @@ impl SshTab {
                 args.push(a);
             }
         }
+        let reports_login = launch::add_login_report(&mut args, s);
         let cmdline = conpty::command_line(&ssh.to_string_lossy(), &args);
         Ok(Self::launch(Launch {
+            reports_login,
             cmdline,
             password: Zeroizing::new(c.password.clone()),
             auto_reconnect: s.ssh.auto_reconnect,
@@ -564,7 +580,7 @@ impl SshTab {
     /// Runs an arbitrary command line (e.g. a local shell) in the terminal.
     #[allow(dead_code)]
     pub fn start_command(cmdline: &[&str], ctx: &egui::Context) -> Self {
-        Self::launch(Launch { cmdline: cmdline.iter().map(|a| a.to_string()).collect(), password: Zeroizing::default(), auto_reconnect: false, target: None }, ctx)
+        Self::launch(Launch { cmdline: cmdline.iter().map(|a| a.to_string()).collect(), password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false }, ctx)
     }
 
     fn launch(cfg: Launch, ctx: &egui::Context) -> Self {
@@ -1058,8 +1074,9 @@ mod tests {
         use Problem::*;
         let d = |code, auto, n, p, up| decide(code, auto, n, p, up);
         assert_eq!(d(0, true, 0, None, false), Next::Done(None));
-        for p in [None, Some(Lost), Some(Refused), Some(Timeout), Some(Unreachable)] {
-            assert_eq!(d(255, true, 0, p, false), Next::Reconnect, "{p:?}");
+        for p in [None, Some(Lost), Some(Refused), Some(Timeout), Some(Unreachable), Some(Dns)] {
+            assert_eq!(d(255, true, 0, p, true), Next::Reconnect, "{p:?}");
+            assert!(matches!(d(255, true, 0, p, false), Next::Done(Some(_))), "never connected: {p:?}");
         }
         assert_eq!(d(255, true, 29, None, true), Next::Reconnect);
         assert!(matches!(d(255, true, 30, None, true), Next::Done(Some(_))));
@@ -1067,8 +1084,6 @@ mod tests {
         for p in [Auth, HostKeyChanged, HostKeyRejected, OldAlgorithms, Settings] {
             assert_eq!(d(255, true, 0, Some(p), true), Next::Done(Some(p.message().into())), "{p:?}");
         }
-        assert!(matches!(d(255, true, 0, Some(Dns), false), Next::Done(Some(_))));
-        assert_eq!(d(255, true, 0, Some(Dns), true), Next::Reconnect, "the network is still coming back");
         assert!(matches!(d(1, true, 0, None, false), Next::Done(Some(_))));
         assert_eq!([1, 2, 3, 4, 5, 30].map(backoff), [3, 6, 12, 24, 30, 30]);
     }
@@ -1209,10 +1224,12 @@ mod tests {
             }
         };
         shows(&tab, "continue connecting"); // a new server: ssh asks
+        assert_eq!(tab.status(), TabStatus::Connecting);
         tab.user_input(b"yes\r".to_vec());
         std::thread::sleep(Duration::from_secs(1));
         tab.user_input(b"echo in$((40+2))\r".to_vec());
         shows(&tab, "in42");
+        wait_for(&tab, "the login", |s| *s == TabStatus::Connected);
         tab.apply_size(101, 31);
         tab.user_input(b"stty size\r".to_vec());
         shows(&tab, "31 101");
@@ -1220,16 +1237,56 @@ mod tests {
         wait_for(&tab, "the end", |s| matches!(s, TabStatus::Closed(None)));
     }
 
+    /// A stand-in for ssh: prints `message`, waits for Enter if asked to, and
+    /// exits with 255.
+    fn fake_ssh(message: &str, wait: bool, ctx: &egui::Context) -> SshTab {
+        let cmdline: Vec<String> = if cfg!(windows) {
+            let pause = if wait { "& set /p x=ready " } else { "" };
+            vec!["cmd.exe".into(), "/d".into(), "/c".into(), format!("echo {message}{pause}& exit 255")]
+        } else {
+            let pause = if wait { "printf 'ready '; read x; " } else { "" };
+            vec!["/bin/sh".into(), "-c".into(), format!("echo '{message}'; {pause}exit 255")]
+        };
+        SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: true, target: None, reports_login: true }, ctx)
+    }
+
+    fn shows(tab: &SshTab, want: &str) {
+        let t = Instant::now();
+        while !screen_text(tab).contains(want) {
+            assert!(t.elapsed() < Duration::from_secs(15), "no {want:?}: {}", screen_text(tab));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[test]
-    fn tab_reconnects_on_255_then_disconnects() {
-        let Some(ssh) = launch::find_ssh() else { return };
+    fn a_changed_key_or_no_answer_is_not_retried() {
         let ctx = egui::Context::default();
-        let cmdline = conpty::command_line(&ssh.to_string_lossy(), &["-o".into(), "ConnectTimeout=2".into(), "test@10.255.255.1".into()]);
-        let mut tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: true, target: None }, &ctx);
-        wait_for(&tab, "reconnecting", |s| matches!(s, TabStatus::Reconnecting(_)));
-        assert!(screen_text(&tab).contains("reconnecting in 3 s (attempt 1)"), "{}", screen_text(&tab));
+        for (message, want) in [
+            ("Host key verification failed.", Problem::HostKeyRejected),
+            ("ssh: connect to host h port 22: Connection timed out", Problem::Timeout),
+        ] {
+            let tab = fake_ssh(message, false, &ctx);
+            wait_for(&tab, "close", |s| matches!(s, TabStatus::Closed(_) | TabStatus::Reconnecting(_)));
+            assert_eq!(tab.status(), TabStatus::Closed(Some(want.message().into())), "{}", screen_text(&tab));
+        }
+    }
+
+    #[test]
+    fn connected_only_after_login_and_a_working_session_reconnects() {
+        let ctx = egui::Context::default();
+        // Output alone, before the login, is not "connected".
+        let mut tab = fake_ssh("Warning: something", true, &ctx);
+        shows(&tab, "ready");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(tab.status(), TabStatus::Connecting);
         tab.disconnect();
-        assert_eq!(tab.status(), TabStatus::Closed(None));
+
+        let tab = fake_ssh("Authenticated to h.", true, &ctx);
+        wait_for(&tab, "the login", |s| *s == TabStatus::Connected);
+        shows(&tab, "ready");
+        tab.send(b"\r".to_vec()); // the link "drops"
+        wait_for(&tab, "reconnecting", |s| matches!(s, TabStatus::Reconnecting(_)));
+        shows(&tab, "reconnecting in 3 s (attempt 1)");
     }
 
     #[test]
@@ -1237,7 +1294,7 @@ mod tests {
         let Some(ssh) = launch::find_ssh() else { return };
         let ctx = egui::Context::default();
         let cmdline = conpty::command_line(&ssh.to_string_lossy(), &["-o".into(), "ConnectTimeout=2".into(), "test@10.255.255.1".into()]);
-        let tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: false, target: None }, &ctx);
+        let tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false }, &ctx);
         wait_for(&tab, "close", |s| matches!(s, TabStatus::Closed(_)));
         assert!(matches!(tab.status(), TabStatus::Closed(Some(_))));
     }
@@ -1260,7 +1317,7 @@ mod tests {
         let ctx = egui::Context::default();
         let start = |extra: &[&str]| {
             let args = ["-F", "none"].iter().chain(extra).chain(&["--", "target"]).map(|a| a.to_string()).collect();
-            SshTab::launch(Launch { cmdline: cmdline.clone(), password: Zeroizing::new("sekret".into()), auto_reconnect: false, target: Some((ssh.clone(), args, "target".into())) }, &ctx)
+            SshTab::launch(Launch { cmdline: cmdline.clone(), password: Zeroizing::new("sekret".into()), auto_reconnect: false, target: Some((ssh.clone(), args, "target".into())), reports_login: false }, &ctx)
         };
         let shows = |tab: &SshTab, want: &str| {
             let t = Instant::now();
