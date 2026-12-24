@@ -50,6 +50,28 @@ fn as_code(typed: &str) -> Option<zeroize::Zeroizing<String>> {
     Some(s)
 }
 
+/// Is this the master password, or the code that serves as one?
+fn is_master(v: &Vault, typed: &str) -> bool {
+    v.verify(typed) || as_code(typed).is_some_and(|c| v.verify(&c))
+}
+
+/// Opens with what was typed: as it is, else read as a recovery code. With
+/// `code`, this is the way in when the passkey is required. Also returns the
+/// spelling that worked.
+fn open_typed(dir: &std::path::Path, typed: &str, code: Option<&str>) -> Result<(Vault, zeroize::Zeroizing<String>), vault::OpenError> {
+    let open = |pw: &str| match code {
+        Some(c) => Vault::open_recovery(dir, pw, c),
+        None => Vault::open(dir, pw),
+    };
+    match open(typed) {
+        Ok(v) => Ok((v, zeroize::Zeroizing::new(typed.to_string()))),
+        Err(e) => match as_code(typed).filter(|c| **c != typed) {
+            Some(c) => open(&c).map(|v| (v, c)).map_err(|_| e),
+            None => Err(e),
+        },
+    }
+}
+
 /// A recovery code that also works as a master password.
 fn new_code() -> zeroize::Zeroizing<String> {
     loop {
@@ -134,6 +156,7 @@ impl Default for VaultGate {
 impl VaultGate {
     pub fn new() -> Self {
         let dir = store::data_dir();
+        vault::drop_unlock_file(&dir, rustremote::policy::get().no_windows_unlock);
         let mode = if vault::vault_exists(&dir) { Mode::Unlock } else { Mode::Create { migrating: vault::legacy_exists(&dir) } };
         Self { methods: vault::methods(&dir), recovering: false, how: if passkey::unavailable().is_none() { Unlock::Hello } else { Unlock::Password }, code: None, code_saved: false, offered: false, locked_at: Instant::now(), dir, mode, pw: String::new(), pw2: String::new(), error: None, pending: None, auto_tried: false, focus_pending: true, last_activity: Instant::now(), show_pw: false, fails: 0, wait_until: Instant::now() }
     }
@@ -189,6 +212,8 @@ impl VaultGate {
                     self.mode = Mode::Unlocked;
                     self.code = None;
                     self.clear_inputs();
+                    // Text boxes keep undo history, which holds what was typed.
+                    ctx.data_mut(|d| d.clear());
                     self.last_activity = Instant::now();
                     return Some(store);
                 }
@@ -315,6 +340,7 @@ impl VaultGate {
                 } else {
                     "It opens the vault when Windows Hello can't, for example on a new PC. Write it down and keep it away from this computer. It is shown only now."
                 });
+                ui.label("It is also your master password. Keep it, even if you later turn on \"Require the passkey\" and get a second code.");
                 ui.add(egui::Label::new(RichText::new(code.as_str()).monospace().size(18.0)).selectable(true));
                 ui.checkbox(&mut self.code_saved, "I have saved the recovery code");
             });
@@ -410,11 +436,14 @@ impl VaultGate {
             self.status_lines(ui);
             return;
         }
-        let hint = if code_needed { "Master password" } else { "Master password or recovery code" };
+        if code_needed {
+            ui.label("You need both: your master password (if you never chose one, it is the recovery code you got when the vault was created) and the recovery code from turning on \"Require the passkey\".");
+        }
+        let hint = if code_needed { "Master password (or first recovery code)" } else { "Master password or recovery code" };
         let r = self.password_field(ui, 0, hint, self.busy().is_none());
         let mut enter = r.lost_focus();
         if code_needed {
-            enter |= self.password_field(ui, 1, "Recovery code", self.busy().is_none()).lost_focus();
+            enter |= self.password_field(ui, 1, "\"Require the passkey\" recovery code", self.busy().is_none()).lost_focus();
         }
         ui.checkbox(&mut self.show_pw, "Show password");
         let enter = enter && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -437,20 +466,16 @@ impl VaultGate {
                 let (dir, mut pw) = (self.dir.clone(), self.pw.clone());
                 let mut code = self.pw2.clone();
                 self.spawn(ctx, "Unlocking...", move || {
-                    let mut r = if code_needed { Vault::open_recovery(&dir, &pw, &code) } else { Vault::open(&dir, &pw) }.map_err(|e| e.to_string());
-                    // A recovery code used as the password, typed another way.
-                    if let (Err(_), false, Some(c)) = (&r, code_needed, as_code(&pw).filter(|c| **c != pw)) {
-                        if let Ok(v) = Vault::open(&dir, &c) {
-                            r = Ok(v);
-                        }
-                    }
+                    let r = open_typed(&dir, &pw, code_needed.then_some(code.as_str()));
                     code.zeroize();
-                    if let Ok(v) = &mut r {
-                        SHORT_PASSWORD.store(pw.chars().count() < MIN_PASSWORD_LEN, Ordering::Relaxed);
-                        if let Ok(true) = v.upgrade_kdf(&pw) {
+                    let r = r.map(|(mut v, used)| {
+                        SHORT_PASSWORD.store(used.chars().count() < MIN_PASSWORD_LEN, Ordering::Relaxed);
+                        if let Ok(true) = v.upgrade_kdf(&used) {
                             audit::log("vault.kdf_upgraded", "");
                         }
-                    }
+                        v
+                    });
+                    let r = r.map_err(|e| e.to_string());
                     pw.zeroize();
                     audit::log(if r.is_ok() { "vault.unlocked" } else { "vault.unlock_failed" }, if code_needed { "method=recovery-code" } else { "method=password" });
                     r
@@ -599,15 +624,15 @@ pub fn settings_section(ui: &mut egui::Ui) {
 
 const NO_LOCK_RISK: &str = "Anyone using this computer while you're signed in, and any program running as you, can then use your saved passwords.";
 
-/// Asks for the password or Windows Hello. True once confirmed.
-fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool) -> bool {
+/// Asks for the password or, if `allow_hello`, Windows Hello. True once confirmed.
+fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool, allow_hello: bool) -> bool {
     let mut ok = false;
-    let hello = !v.passkeys().is_empty() && passkey::unavailable().is_none();
+    let hello = allow_hello && !v.passkeys().is_empty() && passkey::unavailable().is_none();
     ui.horizontal(|ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut st.pk_pw).password(true).hint_text("Master password or recovery code").desired_width(260.0));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if ui.button("Continue").clicked() || enter {
-            ok = v.verify(&st.pk_pw) || as_code(&st.pk_pw).is_some_and(|c| v.verify(&c));
+            ok = is_master(v, &st.pk_pw);
             st.pk_pw.zeroize();
             if !ok {
                 st.pk_msg = Some(("That password is wrong.".into(), true));
@@ -669,7 +694,7 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut st.old).password(true).hint_text("Master password").desired_width(260.0));
             if ui.button("Turn on").clicked() {
-                let r = if v.verify(&st.old) || as_code(&st.old).is_some_and(|c| v.verify(&c)) { v.set_windows_unlock(true) } else { Err(anyhow::anyhow!("The master password is wrong.")) };
+                let r = if is_master(v, &st.old) { v.set_windows_unlock(true) } else { Err(anyhow::anyhow!("The master password is wrong.")) };
                 audit::log("vault.windows_unlock", if r.is_ok() { "enabled=yes" } else { "enabled=refused" });
                 st.asking = r.is_err();
                 st.old.zeroize();
@@ -750,7 +775,7 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
         ui.colored_label(AMBER, NO_LOCK_RISK);
         ui.weak("The file itself stays encrypted. Confirm that it's you, just this once:");
         let mut cancelled = false;
-        if confirm(ui, v, &mut st, &mut cancelled) {
+        if confirm(ui, v, &mut st, &mut cancelled, true) {
             st.off_ask = false;
             let r = v.set_lock_off(true);
             finish(&mut st, r, "vault.lock_off", "enabled=yes", "The vault lock is off.");
@@ -920,17 +945,24 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
             ask = Some(PasskeyChange::Require(req));
         }
         if v.passkey_required() {
-            ui.weak("Without a passkey, you need the master password and the recovery code.");
+            ui.weak("Without a passkey, you need both the master password (or first recovery code) and the recovery code made when you turned this on.");
         }
     }
     if ask.is_some() {
-        (st.pk_ask, st.pk_msg, st.off_ask) = (ask, None, false);
+        (st.pk_ask, st.pk_msg, st.off_ask, st.hello_job) = (ask, None, false, None);
         st.pk_pw.zeroize();
     }
 
     if let (Some(what), true) = (st.pk_ask, idle) {
         let mut cancelled = false;
-        let ok = confirm(ui, v, st, &mut cancelled);
+        // Without the passkey, the master password is needed again. A vault
+        // made with Windows Hello has its first recovery code as that password:
+        // make sure the user still has it, so Windows Hello won't do here.
+        let need_password = what == PasskeyChange::Require(true);
+        if need_password {
+            ui.colored_label(AMBER, "Enter your master password. If you never chose one, it is the recovery code you got when the vault was created. You will still need it afterwards.");
+        }
+        let ok = confirm(ui, v, st, &mut cancelled, !need_password);
         if cancelled {
             st.pk_ask = None;
         }
@@ -967,8 +999,8 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
             ui.label(RichText::new("Your recovery code").strong());
             ui.label("Write it down and keep it away from this computer. It is shown only now.");
             ui.add(egui::Label::new(RichText::new(code.as_str()).monospace().size(18.0)).selectable(true));
-            ui.colored_label(AMBER, "If you lose your passkeys and this code, nobody can open the vault.");
-            ui.checkbox(&mut st.code_saved, "I have saved the recovery code");
+            ui.colored_label(AMBER, "This code does NOT replace your master password or first recovery code. Keep both: without a passkey, the vault opens only with the two together. If you lose your passkeys and either one, nobody can open it.");
+            ui.checkbox(&mut st.code_saved, "I have saved this code, and I still have my master password or first recovery code");
             ui.horizontal(|ui| {
                 if ui.add_enabled(st.code_saved, egui::Button::new("Require the passkey")).clicked() {
                     st.code = None;
@@ -1035,6 +1067,23 @@ mod tests {
         assert_eq!(as_code(&loose).as_deref(), Some(&*c));
         assert!(as_code("correct horse battery staple").is_none());
         assert!(as_code("ABCDE-FGHJK").is_none());
+    }
+
+    #[test]
+    fn both_codes_can_be_typed_loosely_when_the_passkey_is_required() {
+        let dir = std::env::temp_dir().join(format!("rr-both-{}", store::new_id()));
+        let (first, second) = (new_code(), new_code());
+        let mut v = Vault::create(&dir, &first, KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap();
+        let c = v.passkey_challenge();
+        let made = passkey::Created { id: vec![1; 40], secret: zeroize::Zeroizing::new([7; 32]) };
+        v.add_passkey("One", &c, &made).unwrap();
+        v.require_passkey(Some(&second)).unwrap();
+        let loose = |s: &str| s.to_lowercase().replace('-', " ");
+        assert!(is_master(&v, &loose(&first)) && !is_master(&v, &second));
+        let (_, used) = open_typed(&dir, &loose(&first), Some(&loose(&second))).unwrap();
+        assert_eq!(&*used, &*first);
+        assert!(open_typed(&dir, &loose(&second), Some(&second)).is_err(), "the new code doesn't replace the first");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1110,7 +1159,10 @@ mod tests {
         type_text(&ctx, &mut gate, &pw);
         frame(&ctx, &mut gate, key(egui::Key::Tab));
         type_text(&ctx, &mut gate, &pw);
+        let field = ctx.memory(|m| m.focused()).expect("a password field has the focus");
+        assert!(egui::TextEdit::load_state(&ctx, field).is_some());
         assert!(submit(&ctx, &mut gate).is_some(), "create: {:?}", gate.error);
+        assert!(egui::TextEdit::load_state(&ctx, field).is_none(), "no undo history left");
         assert!(gate.is_unlocked() && vault::is_unlocked());
         assert!(gate.pw.is_empty() && gate.pw2.is_empty(), "typed passwords are wiped");
 

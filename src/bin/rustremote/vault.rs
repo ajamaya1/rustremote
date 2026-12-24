@@ -120,6 +120,16 @@ pub fn vault_exists(dir: &Path) -> bool {
 pub fn legacy_exists(dir: &Path) -> bool {
     legacy_path(dir).exists()
 }
+/// A policy against Windows unlock deletes the unlock file: ignoring it would
+/// still let any program running as the user decrypt the vault's key from it.
+pub fn drop_unlock_file(dir: &Path, forbidden: bool) {
+    let path = dpapi_path(dir);
+    if forbidden && path.exists() {
+        dpapi_forget(&path);
+        let done = fs::remove_file(&path).is_ok();
+        crate::audit::log_in(dir, "vault.windows_unlock", if done { "enabled=no reason=policy" } else { "enabled=failed reason=policy" });
+    }
+}
 pub fn windows_unlock_available(dir: &Path) -> bool {
     dpapi_path(dir).exists() && !rustremote::policy::get().no_windows_unlock
 }
@@ -479,6 +489,7 @@ impl Vault {
         let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
         let k = p.passkeys.ok_or(OpenError::Corrupt("payload is not valid"))?;
         let pw = PwKey { salt: k.password.salt()?, kdf: k.password.kdf(), public: unhex32(&k.password.wrapped).ok_or(OpenError::Corrupt("payload is not valid"))? };
+        drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
         Ok(Vault { dir: dir.to_path_buf(), key, pw, passkeys: Some(k), store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
     }
 
@@ -558,7 +569,10 @@ impl Vault {
         if let Some(c) = code {
             k.recovery = hex(&public_half(&recovery_key(c))[..]);
             // Files or keys kept from before must not open it without the passkey.
-            self.set_windows_unlock(false)?;
+            if let Err(e) = self.set_windows_unlock(false) {
+                (self.key, self.pw, self.passkeys) = before;
+                return Err(e);
+            }
         }
         self.commit(before)
     }
@@ -586,10 +600,23 @@ impl Vault {
             return Err(e);
         }
         self.renew_backup();
-        if self.windows_unlock_enabled() {
-            self.set_windows_unlock(true)?;
-        }
+        self.refresh_windows_unlock(rustremote::policy::get().no_windows_unlock);
         Ok(())
+    }
+
+    /// Brings the unlock file up to date after a saved change. The change is on
+    /// disk by now, so a failure here must not report it as failed: the file
+    /// is removed (the user is asked to unlock again) and it goes in the log.
+    fn refresh_windows_unlock(&mut self, forbidden: bool) {
+        if !self.windows_unlock_enabled() {
+            return;
+        }
+        if forbidden || self.passkey_required() {
+            drop_unlock_file(&self.dir, true);
+        } else if self.set_windows_unlock(true).is_err() {
+            let _ = self.set_windows_unlock(false);
+            crate::audit::log_in(&self.dir, "vault.windows_unlock", "enabled=failed");
+        }
     }
 
     fn renew_backup(&self) {
@@ -731,6 +758,10 @@ impl Import {
 impl Vault {
     /// What goes into an export file, not yet encrypted.
     pub fn export_plain(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
+        self.export_under(with_passwords && !rustremote::policy::get().no_saved_passwords)
+    }
+
+    fn export_under(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
         let none = BTreeMap::new();
         let store = Store { settings: Default::default(), ..self.store.clone() };
         let p = PayloadRef { store: &store, secrets: if with_passwords { &self.secrets } else { &none }, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
@@ -976,6 +1007,11 @@ impl Vault {
     /// Create a new vault (fails if one exists). With `migrate`, imports the
     /// legacy sessions.json and moves passwords out of Credential Manager.
     pub fn create(dir: &Path, password: &str, kdf: KdfParams, migrate: bool) -> Result<Vault> {
+        Self::create_under(dir, password, kdf, migrate, rustremote::policy::get().no_saved_passwords)
+    }
+
+    /// With `no_saved`, passwords stay where the earlier version put them.
+    fn create_under(dir: &Path, password: &str, kdf: KdfParams, migrate: bool, no_saved: bool) -> Result<Vault> {
         check_new_password(password)?;
         kdf.validate().map_err(|e| anyhow!("{e}"))?;
         if vault_exists(dir) {
@@ -992,14 +1028,9 @@ impl Vault {
         if migrating {
             let text = fs::read_to_string(&legacy).with_context(|| format!("reading {}", legacy.display()))?;
             v.store = serde_json::from_str(&text).with_context(|| format!("parsing {}", legacy.display()))?;
-            for s in &v.store.sessions {
-                let k = crate::secrets::session_key(&s.id);
-                if let Some(p) = crate::secrets::cm_get(&k) {
-                    v.secrets.insert(k, p);
-                }
-            }
-            for c in &v.store.credentials {
-                let k = crate::secrets::credential_key(&c.id);
+            let sessions = v.store.sessions.iter().map(|s| crate::secrets::session_key(&s.id));
+            let credentials = v.store.credentials.iter().map(|c| crate::secrets::credential_key(&c.id));
+            for k in sessions.chain(credentials).filter(|_| !no_saved) {
                 if let Some(p) = crate::secrets::cm_get(&k) {
                     v.secrets.insert(k, p);
                 }
@@ -1035,6 +1066,7 @@ impl Vault {
 
     /// Silent unlock using the DPAPI-wrapped key.
     pub fn open_windows(dir: &Path) -> Result<Vault, OpenError> {
+        drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
         if !windows_unlock_available(dir) {
             return Err(OpenError::Io("not turned on".into()));
         }
@@ -1056,6 +1088,7 @@ impl Vault {
     fn finish(dir: &Path, key: Key, pr: &Parsed) -> Result<Vault, OpenError> {
         let plain = decrypt(&key, pr)?;
         let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
+        drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
         Ok(Vault { dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
     }
 
@@ -1417,6 +1450,52 @@ mod tests {
             fs::write(vault_path(&d), &good[..i]).unwrap();
             assert!(Vault::open(&d, "correct horse battery").is_err(), "cut at {i}");
         }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn policy_against_windows_unlock_deletes_the_file() {
+        let d = tmpdir("nowin");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        fs::write(dpapi_path(&d), b"wrapped key").unwrap();
+        drop_unlock_file(&d, false);
+        assert!(dpapi_path(&d).exists());
+        drop_unlock_file(&d, true);
+        assert!(!dpapi_path(&d).exists());
+        // The same while saving a change.
+        fs::write(dpapi_path(&d), b"wrapped key").unwrap();
+        v.refresh_windows_unlock(true);
+        assert!(!dpapi_path(&d).exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// On a Mac this would write to the real keychain.
+    #[cfg(windows)]
+    #[test]
+    fn a_saved_change_is_not_reported_as_failed() {
+        let d = tmpdir("saved");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        // A folder where the unlock file should be makes writing it fail.
+        fs::create_dir(dpapi_path(&d)).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        v.change_password("correct horse battery", "another fine password").unwrap();
+        v.remove_passkey(0).unwrap();
+        assert!(Vault::open(&d, "another fine password").unwrap().passkeys().is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn policy_against_saved_passwords_covers_migration_and_export() {
+        let d = tmpdir("nosave");
+        let id = format!("zz-test-{}", crate::store::new_id());
+        fs::write(legacy_path(&d), format!(r#"{{"sessions":[{{"id":"{id}","name":"srv","host":"h"}}]}}"#)).unwrap();
+        let mut v = Vault::create_under(&d, "correct horse battery", FAST, true, true).unwrap();
+        assert!(v.secrets.is_empty() && v.store().sessions.len() == 1 && !legacy_exists(&d));
+        v.set_secret("session:a", "saved-before");
+        let text = |b: Zeroizing<Vec<u8>>| String::from_utf8(b.to_vec()).unwrap();
+        assert!(text(v.export_under(true).unwrap()).contains("saved-before"));
+        assert!(!text(v.export_under(false).unwrap()).contains("saved-before"));
         let _ = fs::remove_dir_all(&d);
     }
 

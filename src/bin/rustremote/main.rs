@@ -55,6 +55,16 @@ fn main() {
         std::process::exit(code);
     }
 
+    // Two copies would each save the whole vault from memory and undo each
+    // other's changes. Held until the program ends.
+    let _instance = match claim_data_dir(&store::data_dir(), std::time::Duration::from_secs(5)) {
+        Ok(lock) => lock,
+        Err(AlreadyRunning) => {
+            tell_already_running();
+            return;
+        }
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(concat!("RustRemote ", env!("CARGO_PKG_VERSION")))
@@ -78,6 +88,40 @@ fn main() {
     if let Err(e) = eframe::run_native("RustRemote", options, Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
         eprintln!("RustRemote failed to start: {e}");
     }
+}
+
+struct AlreadyRunning;
+
+/// Locks the data folder for this process; the system lets go when it ends,
+/// however it ends. Waits a little for a copy that is just closing. `Ok(None)`:
+/// this disk can't lock files, so run without.
+fn claim_data_dir(dir: &std::path::Path, wait: std::time::Duration) -> Result<Option<std::fs::File>, AlreadyRunning> {
+    let _ = std::fs::create_dir_all(dir);
+    let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("instance.lock")) else { return Ok(None) };
+    let start = std::time::Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(Some(f)),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() >= wait => return Err(AlreadyRunning),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(std::fs::TryLockError::Error(_)) => return Ok(None),
+        }
+    }
+}
+
+const ALREADY_RUNNING: &str = "RustRemote is already running. Switch to the window that is open.";
+
+#[cfg(windows)]
+fn tell_already_running() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND};
+    let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (t, c) = (w(ALREADY_RUNNING), w("RustRemote"));
+    unsafe { MessageBoxW(0 as _, t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND) };
+}
+#[cfg(not(windows))]
+fn tell_already_running() {
+    eprintln!("{ALREADY_RUNNING}");
+    rfd::MessageDialog::new().set_title("RustRemote").set_description(ALREADY_RUNNING).show();
 }
 
 /// SSH_ASKPASS helper. Passwords/passphrases come from the credential store
@@ -157,4 +201,21 @@ fn run_vnc_viewer(args: &[String]) -> Result<()> {
     let reconnect = session::connector(host, port, creds.username.clone(), creds.password.clone(), quality, allow_public, false);
     let sess = session::start(stream, info, Some(reconnect))?;
     viewer::run(sess, &viewer::ViewerOptions { swap, clipboard, view_only, title }, pointer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_copy_per_data_folder() {
+        let dir = std::env::temp_dir().join(format!("rr-one-{}", store::new_id()));
+        let now = std::time::Duration::ZERO;
+        let first = claim_data_dir(&dir, now);
+        assert!(matches!(first, Ok(Some(_))));
+        assert!(claim_data_dir(&dir, now).is_err());
+        drop(first);
+        assert!(matches!(claim_data_dir(&dir, now), Ok(Some(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
