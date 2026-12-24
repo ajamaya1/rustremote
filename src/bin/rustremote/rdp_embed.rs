@@ -991,6 +991,10 @@ mod user_tests {
             assert_eq!(adv.get_i32(k).unwrap(), 0, "{k}");
         }
         assert_ne!(adv.get_i32("EnableCredSspSupport").unwrap(), 0, "NLA on");
+        // Every level a session can ask for reads back, so none is refused.
+        for level in [0i32, 2, 1] {
+            require(Some(&adv), "AuthenticationLevel", VARIANT::from(level)).unwrap();
+        }
         tab.start_connect(&mut live);
         assert!(live.connect_sent);
         // The refused connection has to come back as an event.
