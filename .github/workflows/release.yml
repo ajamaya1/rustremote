@@ -4,8 +4,8 @@
 #
 # Windows is posted as soon as it is built. The Mac version is added to the
 # same release when its build finishes. GitHub's Mac machines are sometimes
-# all busy: then the next push (or "Run workflow" on the Actions page) adds
-# the Mac version to the release that's missing it.
+# all busy, and GitHub gives up after 15 minutes. So every 2 hours this looks
+# whether the newest release still lacks its Mac version, and tries again.
 #
 # SHA256SUMS.txt is signed with the RELEASE_SIGNING_KEY secret (Ed25519), by
 # deploy/sign-sums.sh. The app refuses any download whose hash isn't in a
@@ -19,6 +19,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '23 */2 * * *' # only adds a missing Mac version, see "version"
 
 permissions:
   contents: read
@@ -57,6 +59,9 @@ jobs:
             else
               echo "need_mac=true" >> "$GITHUB_OUTPUT"; echo "v$v has no Mac version yet: building it"
             fi
+          elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # New versions are posted by a push, never by the clock.
+            echo "new=false" >> "$GITHUB_OUTPUT"; echo "need_mac=false" >> "$GITHUB_OUTPUT"; echo "v$v has no release: left alone"
           else
             echo "new=true" >> "$GITHUB_OUTPUT"; echo "need_mac=false" >> "$GITHUB_OUTPUT"; echo "building v$v"
           fi
