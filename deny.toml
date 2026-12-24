@@ -1,0 +1,67 @@
+# Dependency policy, checked by .github/workflows/security.yml.
+# Run locally: cargo deny --locked check -W unmaintained
+
+# Only what is shipped. RustRemote has no Linux build, so Linux-only crates in
+# Cargo.lock are not checked here (cargo-audit still reads the whole file).
+[graph]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+
+[advisories]
+# Vulnerabilities, unsoundness and yanked crates fail. "Unmaintained" is turned
+# into a warning with `-W unmaintained` on the command line.
+unmaintained = "all"
+unsound = "all"
+yanked = "warn"
+ignore = [
+    # heapless 0.7.17, macOS only: sspi 0.24 -> winscard 0.5 -> iso7816 0.1,
+    # which requires heapless ^0.7. The fix is in 0.9.4, so no lock update can
+    # reach it. It is smart-card code; the app does not share smart cards.
+    # Drop these when ironrdp/sspi move on.
+    { id = "RUSTSEC-2026-0574", reason = "heapless 0.7 pinned by sspi/iso7816" },
+    { id = "RUSTSEC-2026-0575", reason = "heapless 0.7 pinned by sspi/iso7816" },
+    { id = "RUSTSEC-2026-0576", reason = "heapless 0.7 pinned by sspi/iso7816" },
+    { id = "RUSTSEC-2026-0577", reason = "heapless 0.7 pinned by sspi/iso7816" },
+    { id = "RUSTSEC-2026-0578", reason = "heapless 0.7 pinned by sspi/iso7816" },
+    { id = "RUSTSEC-2026-0579", reason = "heapless 0.7 pinned by sspi/iso7816" },
+    { id = "RUSTSEC-2026-0580", reason = "heapless 0.7 pinned by sspi/iso7816" },
+    { id = "RUSTSEC-2026-0581", reason = "heapless 0.7 pinned by sspi/iso7816" },
+    { id = "RUSTSEC-2026-0582", reason = "heapless 0.7 pinned by sspi/iso7816" },
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "Zlib",
+    "Unlicense",
+    "Unicode-3.0",
+    # egui's built-in fonts (epaint_default_fonts).
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+# RustRemote itself declares no license in Cargo.toml. This names that fact for
+# this one crate so the check is about dependencies. Delete both blocks once
+# Cargo.toml says what the license is (or says `publish = false`).
+exceptions = [{ crate = "rustremote", allow = ["LicenseRef-RustRemote"] }]
+
+[[licenses.clarify]]
+crate = "rustremote"
+expression = "LicenseRef-RustRemote"
+license-files = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# crates.io only. The patched crate in vendor/ is a path inside this
+# repository, which needs no entry.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

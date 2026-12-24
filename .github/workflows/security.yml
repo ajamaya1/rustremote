@@ -1,0 +1,36 @@
+# Checks Cargo.lock against the RustSec advisory database, and the dependency
+# tree against deny.toml (licenses, sources, bans). The weekly run catches
+# advisories published after the last change.
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          cargo install --locked cargo-deny --version 0.22.3
+          cargo install --locked cargo-audit --version 0.23.0
+      - name: cargo-deny
+        run: cargo deny --locked check -W unmaintained
+      # cargo-audit reads all of Cargo.lock, including Linux-only crates that
+      # are never shipped. RUSTSEC-2026-0194 and -0195 are in quick-xml 0.30,
+      # reached only through eframe's Linux accessibility support (zbus_xml 4
+      # requires 0.30; the fix is 0.41). Neither Windows nor macOS builds it.
+      - name: cargo-audit
+        if: ${{ !cancelled() }}
+        run: cargo audit --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
