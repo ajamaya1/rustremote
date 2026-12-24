@@ -1403,6 +1403,10 @@ impl App {
                 ui.checkbox(&mut s.vnc.view_only, "View only (don't send keyboard/mouse)");
                 ui.checkbox(&mut s.vnc.clipboard, "Share clipboard (both ways)");
                 ui.checkbox(&mut s.vnc.allow_public, "Allow unencrypted VNC over the internet (not recommended)");
+                if !(cfg!(windows) && s.vnc.live) {
+                    ui.checkbox(&mut s.vnc.allow_old_login, "Allow the old Mac login (can't check that it's really your Mac)")
+                        .on_hover_text("Only for a Mac that is refused without it. Someone who answers in its place could then get your password.");
+                }
                 ui.weak("VNC doesn't encrypt the screen or your keystrokes. Away from your own network, use a VPN or an SSH port forward.");
             }
             Protocol::Ssh => {
@@ -2055,7 +2059,7 @@ impl eframe::App for App {
         }
         for t in &mut self.tabs {
             let now = match t.inner.status() {
-                // For SSH we only know that ssh.exe is running, not that the login worked.
+                // For SSH: logged in, or running if ssh was told not to say so.
                 TabStatus::Connected if t.session.protocol == Protocol::Ssh => "session.ssh_running",
                 TabStatus::Connected => "session.connected",
                 TabStatus::Reconnecting(_) => "session.link_lost",

@@ -19,7 +19,7 @@ fn main() {
 fn run() -> Result<()> {
     let (mut host, mut user, mut swap, mut view_only) = (None, None, true, false);
     let mut quality = Quality::Auto;
-    let (mut clipboard, mut allow_public) = (true, false);
+    let (mut clipboard, mut allow_public, mut allow_old_login) = (true, false, false);
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -28,6 +28,7 @@ fn run() -> Result<()> {
             "--view-only" => view_only = true,
             "--no-clipboard" => clipboard = false,
             "--allow-public" => allow_public = true,
+            "--allow-old-login" => allow_old_login = true,
             "-q" | "--quality" => {
                 let v = it.next().context("--quality needs a value")?;
                 quality = Quality::parse(&v).context("quality must be auto, lan, broadband, cellular or slow")?;
@@ -42,6 +43,7 @@ fn run() -> Result<()> {
                      --view-only       watch only, send no input\n  \
                      --no-clipboard    don't share the clipboard\n  \
                      --allow-public    allow unencrypted VNC to a public internet address\n  \
+                     --allow-old-login  allow a Mac login that can't check it's really your Mac\n  \
                      -q, --quality Q   auto (default) | lan | broadband | cellular | slow\n"
                 );
                 return Ok(());
@@ -63,7 +65,7 @@ fn run() -> Result<()> {
     let clipboard = clipboard && !rustremote::policy::get().no_clipboard;
     viewer::check_peer(&stream, allow_public)?;
     let mut creds = RecordingCredentials { inner: ConsoleCredentials { user_hint: user }, username: String::new(), password: String::new() };
-    let info = rfb::handshake(&mut stream, &mut creds, quality)?;
+    let info = rfb::handshake_with(&mut stream, &mut creds, quality, allow_old_login)?;
     println!("Connected to \"{}\" ({}x{})", info.name, info.width, info.height);
     if swap {
         println!("Keyboard: Ctrl = Command, Windows key = Control, Alt = Option (use --no-swap to change)");
@@ -71,7 +73,7 @@ fn run() -> Result<()> {
     println!("Connection: {}", session::describe(&info));
     let title = info.name.clone();
     let pointer = info.tuning.pointer_interval;
-    let reconnect = session::connector(host, port, creds.username, creds.password, quality, allow_public, false);
+    let reconnect = session::connector_with(host, port, creds.username, creds.password, quality, allow_public, false, allow_old_login);
     let sess = session::start(stream, info, Some(reconnect))?;
     viewer::run(sess, &viewer::ViewerOptions { swap, clipboard, view_only, title }, pointer)
 }

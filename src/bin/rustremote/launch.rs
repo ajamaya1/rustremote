@@ -224,8 +224,8 @@ fn spawn(mut cmd: Command, stdin_data: Zeroizing<String>, s: &Session) -> Result
 }
 
 pub fn launch_vnc(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
-    // The separate window only knows the older Mac login, which can't check
-    // that it really is your Mac. Never use it instead of the one asked for.
+    // The separate window only has the standard mode, which doesn't encrypt the
+    // screen. Never use it instead of the one asked for.
     if cfg!(windows) && s.vnc.live {
         bail!("Live video only works in tabs, so nothing was sent. Turn on opening sessions in tabs (Settings), or turn Live video off for this session.");
     }
@@ -249,6 +249,9 @@ pub fn launch_vnc(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
     }
     if s.vnc.allow_public {
         cmd.arg("--allow-public");
+    }
+    if s.vnc.allow_old_login {
+        cmd.arg("--allow-old-login");
     }
     cmd.args(["--quality", s.vnc.quality.as_str()]);
     spawn(cmd, Zeroizing::new(format!("{}\n", c.password)), s)

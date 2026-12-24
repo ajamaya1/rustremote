@@ -171,7 +171,7 @@ fn confirm_dialog(_: &str, _: &str) -> bool {
 fn run_vnc_viewer(args: &[String]) -> Result<()> {
     let (mut host, mut port, mut user, mut title) = (None, 5900u16, String::new(), None);
     let (mut swap, mut view_only) = (true, false);
-    let (mut clipboard, mut allow_public) = (true, false);
+    let (mut clipboard, mut allow_public, mut allow_old_login) = (true, false, false);
     let mut quality = Quality::Auto;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -183,6 +183,7 @@ fn run_vnc_viewer(args: &[String]) -> Result<()> {
             "--no-swap" => swap = false,
             "--no-clipboard" => clipboard = false,
             "--allow-public" => allow_public = true,
+            "--allow-old-login" => allow_old_login = true,
             "--view-only" => view_only = true,
             "--quality" => quality = it.next().and_then(|q| Quality::parse(q)).context("bad --quality")?,
             other => bail!("unknown viewer option {other}"),
@@ -200,11 +201,11 @@ fn run_vnc_viewer(args: &[String]) -> Result<()> {
     let clipboard = clipboard && !rustremote::policy::get().no_clipboard;
     viewer::check_peer(&stream, allow_public)?;
     let creds = FixedCredentials { username: user, password };
-    let info = rfb::handshake(&mut stream, &mut creds.clone(), quality)?;
+    let info = rfb::handshake_with(&mut stream, &mut creds.clone(), quality, allow_old_login)?;
     eprintln!("Connected to \"{}\" ({}x{}): {}", info.name, info.width, info.height, session::describe(&info));
     let title = title.unwrap_or_else(|| info.name.clone());
     let pointer = info.tuning.pointer_interval;
-    let reconnect = session::connector(host, port, creds.username.clone(), creds.password.clone(), quality, allow_public, false);
+    let reconnect = session::connector_with(host, port, creds.username.clone(), creds.password.clone(), quality, allow_public, false, allow_old_login);
     let sess = session::start(stream, info, Some(reconnect))?;
     viewer::run(sess, &viewer::ViewerOptions { swap, clipboard, view_only, title }, pointer)
 }

@@ -45,6 +45,9 @@ pub struct VncOptions {
     pub clipboard: bool,
     /// VNC is not encrypted: refuse public internet addresses unless set.
     pub allow_public: bool,
+    /// Older Macs and other servers: a Mac account login that can't check that
+    /// it really is the user's Mac.
+    pub allow_old_login: bool,
     pub quality: Quality,
     /// Try live video first (Macs with Apple silicon).
     pub live: bool,
@@ -52,7 +55,7 @@ pub struct VncOptions {
 
 impl Default for VncOptions {
     fn default() -> Self {
-        Self { no_swap: false, view_only: false, clipboard: true, allow_public: false, quality: Quality::Auto, live: true }
+        Self { no_swap: false, view_only: false, clipboard: true, allow_public: false, allow_old_login: false, quality: Quality::Auto, live: true }
     }
 }
 

@@ -242,7 +242,9 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+// Too much for a build without optimization; the release scripts run it with.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "needs --release")]
 fn a_live_session_works_and_survives_a_loss() {
     let Some(mac) = mac(true) else { return eprintln!("skipped: no second loopback address") };
     let real = decoder().is_ok();

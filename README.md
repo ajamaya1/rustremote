@@ -152,7 +152,7 @@ RustRemote before 0.4.1 can't open a vault that contains a Windows 365 session. 
 | Engine | Notes |
 |---|---|
 | **Windows Remote Desktop** (default) | Always available. The password goes into the Windows credential store as `TERMSRV/<host>` for the session only. It's removed when the connection ends, unless you already had your own saved entry for that host. An entry for a different user is left alone, and you're told. |
-| **FreeRDP 3** | Optional; install it yourself. RustRemote looks in Settings, `PATH`, `C:\Program Files\FreeRDP\`, and next to `rustremote.exe`. Options are passed through stdin, so the password stays off the command line; with that turned off, FreeRDP asks for the password itself. FreeRDP also offers H.264 graphics, which needs a build with H.264 support. |
+| **FreeRDP 3** | Optional; install it yourself. RustRemote looks in Settings, `PATH`, and `C:\Program Files\FreeRDP\`. Options are passed through stdin, so the password stays off the command line; with that turned off, FreeRDP asks for the password itself. FreeRDP also offers H.264 graphics, which needs a build with H.264 support. |
 
 ## SSH sessions
 
@@ -176,7 +176,7 @@ Options:
 
 Logging in:
 
-- **Password:** RustRemote types a saved password into ssh's password prompt once per connection attempt, and only at that host's own prompt (a jump host's password is yours to type). It's never on a command line, in an environment variable or in a file. If the server rejects it, RustRemote stops retrying automatically.
+- **Password:** RustRemote types a saved password into ssh's password prompt once per connection attempt, and only at that host's own prompt (through a jump host or proxy, you type every password yourself). It's never on a command line, in an environment variable or in a file. If the server rejects it, RustRemote stops retrying automatically.
 - **Old devices:** SHA-1 based algorithms are off. If an old router or switch reports "no matching key exchange method" or similar, turn on **Allow old, weak algorithms** for that session.
 - **New host key:** when connecting to a host for the first time, answer ssh's "yes/no" question in the terminal.
 - **Key file or ssh-agent:** if a session uses a key file, you won't be asked for a password. Leave the password blank to type it in the terminal instead.

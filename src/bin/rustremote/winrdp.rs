@@ -166,6 +166,11 @@ pub fn store_credential(target: &str, user: &str, password: &str) -> Result<bool
     }
 
     let mut cred: CREDENTIALW = unsafe { std::mem::zeroed() };
+    // Ours, so that one left behind by a crash can be recognised and removed.
+    let mut mark = wide("RustRemote");
+    if existing.is_none() {
+        cred.Comment = mark.as_mut_ptr();
+    }
     cred.Type = CRED_TYPE_DOMAIN_PASSWORD;
     cred.TargetName = target_mut.as_mut_ptr();
     cred.UserName = user_w.as_mut_ptr();

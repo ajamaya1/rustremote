@@ -1,6 +1,6 @@
 [package]
 name = "rustremote"
-version = "0.6.8"
+version = "0.6.9"
 edition = "2021"
 publish = false
 description = "Remote connection manager: RDP, VNC (macOS Screen Sharing) and SSH"
@@ -86,6 +86,3 @@ ironrdp-rdpsnd-native = { path = "vendor/ironrdp-rdpsnd-native" }
 
 [target.'cfg(windows)'.dev-dependencies]
 winit = { version = "0.30", default-features = false }
-
-[dev-dependencies]
-proptest = { version = "1", default-features = false, features = ["std"] }

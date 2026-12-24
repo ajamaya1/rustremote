@@ -678,6 +678,7 @@ impl VncTab {
             c.password.clone(),
             s.vnc.quality,
             s.vnc.allow_public,
+            s.vnc.allow_old_login,
             live,
             ctx.clone(),
             tx,
@@ -974,13 +975,14 @@ fn spawn_connect(
     password: String,
     quality: rustremote::tuning::Quality,
     allow_public: bool,
+    allow_old_login: bool,
     live: bool,
     ctx: Context,
     tx: Sender<Msg>,
     cancel: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
-        let conn = session::connector(host, port, user, password, quality, allow_public, live);
+        let conn = session::connector_with(host, port, user, password, quality, allow_public, live, allow_old_login);
         let (stream, info) = match conn() {
             Ok(v) => v,
             Err(e) => {

@@ -23,7 +23,7 @@
       <string id="DisableExport">Block exporting sessions and passwords</string>
       <string id="DisableExport_Help">If you enable this policy, users cannot export their sessions and passwords to a file in RustRemote. They can still copy the encrypted vault file itself. Changes apply the next time RustRemote starts.</string>
       <string id="BlockLegacySsh">Block old SSH algorithms</string>
-      <string id="BlockLegacySsh_Help">If you enable this policy, SSH sessions cannot use old SHA-1 based algorithms. Extra ssh arguments are refused too, because they could turn them back on. Changes apply the next time RustRemote starts.</string>
+      <string id="BlockLegacySsh_Help">If you enable this policy, SSH sessions cannot use old SHA-1 based algorithms. Extra ssh arguments and jump hosts are refused too, because they could turn them back on. Changes apply the next time RustRemote starts.</string>
     </stringTable>
     <presentationTable>
       <presentation id="MaxAutoLockMinutes"><decimalTextBox refId="Minutes" defaultValue="15">Minutes:</decimalTextBox></presentation>
