@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, RichText};
 use zeroize::Zeroize;
@@ -30,6 +30,12 @@ static NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn take_notice() -> Option<String> {
     NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// How long nobody used the app: the longer of the two clocks. A calendar clock
+/// that was set back says nothing.
+fn idle_time(running: Duration, last_seen: SystemTime, now: SystemTime) -> Duration {
+    running.max(now.duration_since(last_seen).unwrap_or_default())
 }
 
 /// A recovery code as it was shown, from however it was typed: case and
@@ -132,6 +138,9 @@ pub struct VaultGate {
     auto_tried: bool,
     focus_pending: bool,
     last_activity: Instant,
+    /// The same moment on the calendar clock: the other one can stand still
+    /// while a Mac sleeps.
+    last_seen: SystemTime,
     show_pw: bool,
     fails: u32,
     wait_until: Instant,
@@ -158,7 +167,7 @@ impl VaultGate {
         let dir = store::data_dir();
         vault::drop_unlock_file(&dir, rustremote::policy::get().no_windows_unlock);
         let mode = if vault::vault_exists(&dir) { Mode::Unlock } else { Mode::Create { migrating: vault::legacy_exists(&dir) } };
-        Self { methods: vault::methods(&dir), recovering: false, how: if passkey::unavailable().is_none() { Unlock::Hello } else { Unlock::Password }, code: None, code_saved: false, offered: false, locked_at: Instant::now(), dir, mode, pw: String::new(), pw2: String::new(), error: None, pending: None, auto_tried: false, focus_pending: true, last_activity: Instant::now(), show_pw: false, fails: 0, wait_until: Instant::now() }
+        Self { methods: vault::methods(&dir), recovering: false, how: if passkey::unavailable().is_none() { Unlock::Hello } else { Unlock::Password }, code: None, code_saved: false, offered: false, locked_at: Instant::now(), dir, mode, pw: String::new(), pw2: String::new(), error: None, pending: None, auto_tried: false, focus_pending: true, last_activity: Instant::now(), last_seen: SystemTime::now(), show_pw: false, fails: 0, wait_until: Instant::now() }
     }
 
     #[cfg(all(test, windows))]
@@ -214,7 +223,7 @@ impl VaultGate {
                     self.clear_inputs();
                     // Text boxes keep undo history, which holds what was typed.
                     ctx.data_mut(|d| d.clear());
-                    self.last_activity = Instant::now();
+                    self.active_ago(Duration::ZERO);
                     return Some(store);
                 }
                 Ok(Err(e)) => {
@@ -521,15 +530,15 @@ impl VaultGate {
             return true;
         }
         if ctx.input(|i| !i.events.is_empty() || i.pointer.any_down()) {
-            self.last_activity = Instant::now();
+            self.active_ago(Duration::ZERO);
         }
         // Typing in an embedded RDP session never reaches egui.
-        if let Some(t) = winsec::idle_while_in_front().and_then(|d| Instant::now().checked_sub(d)) {
-            self.last_activity = self.last_activity.max(t);
+        if let Some(d) = winsec::idle_while_in_front() {
+            self.active_ago(d);
         }
         let minutes = vault::with(|v| v.auto_lock_minutes()).unwrap_or(0);
         if minutes > 0 {
-            if self.last_activity.elapsed() >= Duration::from_secs(minutes as u64 * 60) {
+            if idle_time(self.last_activity.elapsed(), self.last_seen, SystemTime::now()) >= Duration::from_secs(minutes as u64 * 60) {
                 vault::lock();
                 audit::log("vault.locked", "reason=idle");
                 self.go_locked();
@@ -538,6 +547,14 @@ impl VaultGate {
             ctx.request_repaint_after(Duration::from_secs(10));
         }
         false
+    }
+
+    /// Somebody used the app this long ago.
+    fn active_ago(&mut self, ago: Duration) {
+        if let Some(t) = Instant::now().checked_sub(ago).filter(|t| *t >= self.last_activity) {
+            self.last_activity = t;
+            self.last_seen = SystemTime::now().checked_sub(ago).unwrap_or(self.last_seen);
+        }
     }
 
     /// Lock immediately (e.g. from a menu).
@@ -1261,6 +1278,13 @@ mod tests {
             v.add_passkey("Key", &c, &passkey::Created { id: vec![i; 40], secret: zeroize::Zeroizing::new([7; 32]) }).unwrap();
         }
         (dir, v)
+    }
+
+    #[test]
+    fn sleep_counts_as_idle_time() {
+        let (then, hour, minute) = (SystemTime::now(), Duration::from_secs(3600), Duration::from_secs(60));
+        assert_eq!(idle_time(minute, then, then + hour), hour, "asleep for an hour");
+        assert_eq!(idle_time(minute, then, then - hour), minute, "the clock was set back");
     }
 
     #[test]

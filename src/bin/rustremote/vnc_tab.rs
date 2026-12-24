@@ -639,6 +639,8 @@ pub struct VncTab {
     shared: Option<Arc<Shared>>,
     pointer_interval: Duration,
     view_only: bool,
+    /// Live video, which is encrypted. Otherwise the standard mode.
+    live: bool,
     clipboard: bool,
     input: Input,
     tex: Option<(TextureHandle, [usize; 2])>,
@@ -667,6 +669,7 @@ impl VncTab {
     pub fn start(s: &StoredSession, c: &ResolvedCreds, ctx: &Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
+        let live = s.vnc.live && cfg!(windows);
         let log = Arc::new(Mutex::new(vec![format!("Connecting to {}:{} ...", s.host, s.port)]));
         spawn_connect(
             s.host.clone(),
@@ -675,7 +678,7 @@ impl VncTab {
             c.password.clone(),
             s.vnc.quality,
             s.vnc.allow_public,
-            s.vnc.live && cfg!(windows),
+            live,
             ctx.clone(),
             tx,
             cancel.clone(),
@@ -690,6 +693,7 @@ impl VncTab {
             shared: None,
             pointer_interval: Duration::from_millis(16),
             view_only: s.vnc.view_only,
+            live,
             clipboard: s.vnc.clipboard,
             input: Input::new(!s.vnc.no_swap && !cfg!(target_os = "macos")),
             tex: None,
@@ -772,8 +776,9 @@ impl VncTab {
                 });
                 ui.separator();
                 if ui
-                    .button("⌨ Type clipboard text")
-                    .on_hover_text("Types your PC's clipboard as keystrokes, for places where paste doesn't work (login window, password prompts, recovery).")
+                    .add_enabled(!rustremote::policy::get().no_clipboard, egui::Button::new("⌨ Type clipboard text"))
+                    .on_hover_text("Types this computer's clipboard as keystrokes, for places where paste doesn't work (login window, password prompts, recovery). Works even if \"Share clipboard\" is off.")
+                    .on_disabled_hover_text("Your organization's policy doesn't allow this.")
                     .clicked()
                 {
                     let text = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();
@@ -1046,6 +1051,9 @@ impl TabSession for VncTab {
             ui.weak(st);
             if let (Some(sh), TabStatus::Connected) = (&self.shared, &self.status) {
                 ui.weak(self.speed.show(sh, ui.ctx())).on_hover_text("Pictures per second (only counts changes) and round-trip time");
+                if !self.live {
+                    ui.weak("Standard VNC").on_hover_text("This mode doesn't encrypt the screen or what you type. That is fine on your own network, and over Tailscale or a VPN, which encrypt everything.");
+                }
             }
         });
 

@@ -78,11 +78,13 @@ Add one under Settings → Storage:
 
 At first the passkey is a second way in, next to the master password. Turn on **Require the passkey** to make it real two-factor protection: a stolen vault file and your master password are then not enough to open it. You get a **recovery code** once, when you turn this on. Write it down. With every passkey lost, only the master password and that code together open the vault; without the code, nobody can.
 
+Lost your master password or first recovery code, but the passkey still works? **New recovery code...** gives you a new one after you confirm with the passkey. The old one then stops working.
+
 The vault opens only where one of its passkeys works, so a Windows vault copied to a Mac needs the recovery code. To move your sessions, use Export instead.
 
 #### Backup and moving to another computer
 
-**Export...** writes your sessions and saved logins to one `.rrexport` file, encrypted with a password you choose for it. **Import...** on the other computer (Windows or Mac) shows what is in the file and what is already there before it changes anything. A copied `vault.rrv` can be imported too, unless it requires a passkey. Passkeys, "Unlock with Windows" and the trusted RDP certificates don't travel with the file.
+**Export...** writes your sessions and saved logins to one `.rrexport` file, encrypted with a password you choose for it. **Import...** on the other computer (Windows or Mac) shows what is in the file and what is already there before it changes anything. A copied `vault.rrv` can be imported too; one that requires a passkey asks for both its master password and its recovery code. Passkeys, "Unlock with Windows" and the trusted RDP certificates don't travel with the file.
 
 ## High latency and dropped connections (cellular, hotspot, travel Wi-Fi)
 

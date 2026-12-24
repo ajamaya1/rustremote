@@ -1192,6 +1192,9 @@ impl Vault {
     pub fn get_secret(&self, key: &str) -> Option<String> {
         self.secrets.get(key).cloned()
     }
+    pub fn has_secret(&self, key: &str) -> bool {
+        self.secrets.contains_key(key)
+    }
     /// Updates memory only; call `save()` to persist.
     pub fn set_secret(&mut self, key: &str, value: &str) {
         if let Some(old) = self.secrets.insert(key.to_string(), value.to_string()) {
@@ -1816,6 +1819,7 @@ mod tests {
         let v = res.unwrap();
         assert!(after.0.is_none() && after.1.is_none(), "CM entries should be deleted");
         assert_eq!(v.get_secret(&sk).as_deref(), Some("sess-pass"));
+        assert!(v.has_secret(&sk) && !v.has_secret("session:none"));
         assert_eq!(v.get_secret(&ck).as_deref(), Some("cred-pass"));
         assert_eq!(v.store().sessions[0].name, "srv");
         assert!(!legacy_exists(&d));

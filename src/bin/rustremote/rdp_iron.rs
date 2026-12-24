@@ -932,8 +932,8 @@ impl RdpTab {
                 user,
                 domain,
                 password: Zeroizing::new(c.password.clone()),
+                allow_no_nla: o.allow_no_nla,
                 opts: o,
-                allow_no_nla: false, // the session's setting, once it has one
                 known: crate::store::data_dir().join("rdp-known-pcs.txt"),
             }),
             sh: None,

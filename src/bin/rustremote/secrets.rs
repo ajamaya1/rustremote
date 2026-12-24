@@ -58,6 +58,15 @@ pub fn get(key: &str) -> Option<String> {
     }
 }
 
+/// Is there one to use? Makes no copy of it.
+pub fn has(key: &str) -> bool {
+    if in_vault(key) {
+        usable(key, rustremote::policy::get().no_saved_passwords) && crate::vault::with(|v| v.has_secret(key)).unwrap_or(false)
+    } else {
+        get(key).is_some()
+    }
+}
+
 pub fn set(key: &str, password: &str) -> Result<()> {
     if in_vault(key) {
         if rustremote::policy::get().no_saved_passwords {

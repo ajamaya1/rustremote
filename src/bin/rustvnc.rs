@@ -8,6 +8,7 @@ use rustremote::tuning::Quality;
 use rustremote::{prompt, session, viewer};
 
 fn main() {
+    rustremote::harden::harden_process();
     if let Err(e) = run() {
         eprintln!("\nError: {e:#}");
         let _ = prompt::line("\nPress Enter to exit...");

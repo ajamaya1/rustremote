@@ -162,6 +162,9 @@ pub struct RdpOptions {
     pub ignore_cert: bool,
     /// Refuse the connection unless the certificate checks out.
     pub strict_cert: bool,
+    /// Mac only: also connect without Network Level Authentication, where the
+    /// PC gets the password before anyone has proved who they are.
+    pub allow_no_nla: bool,
     pub gateway: String,
     pub extra_args: String,
     pub network: RdpNetwork,
@@ -184,6 +187,7 @@ impl Default for RdpOptions {
             admin: false,
             ignore_cert: false,
             strict_cert: false,
+            allow_no_nla: false,
             gateway: String::new(),
             extra_args: String::new(),
             network: RdpNetwork::Auto,

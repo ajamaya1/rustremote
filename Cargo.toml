@@ -2,6 +2,7 @@
 name = "rustremote"
 version = "0.6.8"
 edition = "2021"
+publish = false
 description = "Remote connection manager: RDP, VNC (macOS Screen Sharing) and SSH"
 
 [lib]

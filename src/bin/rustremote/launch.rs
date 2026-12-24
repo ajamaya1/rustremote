@@ -81,6 +81,7 @@ pub fn enforce(p: &Policies, s: &mut Session) -> Result<()> {
             if p.valid_rdp_certificate {
                 s.rdp.strict_cert = true;
                 s.rdp.ignore_cert = false;
+                s.rdp.allow_no_nla = false;
             }
             s.rdp.clipboard &= !p.no_clipboard;
             if (p.valid_rdp_certificate || p.no_clipboard) && !s.rdp.extra_args.trim().is_empty() {

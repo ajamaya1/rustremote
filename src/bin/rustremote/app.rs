@@ -24,6 +24,15 @@ enum Selection {
     Settings,
 }
 
+/// The shortcut key's name on this system.
+const MOD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+
+/// Sessions that only work in a tab. The separate VNC window has no live video:
+/// it would quietly use the standard mode, which doesn't encrypt the screen.
+fn needs_tab(s: &Session) -> bool {
+    !cfg!(windows) || s.protocol == Protocol::CloudPc || (s.protocol == Protocol::Vnc && s.vnc.live)
+}
+
 /// Asks for whatever is missing (username/password) right before connecting.
 struct LoginPrompt {
     session: Session,
@@ -218,7 +227,7 @@ impl App {
     }
 
     fn has_password(&mut self, key: &str) -> bool {
-        *self.pw_cache.entry(key.to_string()).or_insert_with(|| secrets::get(key).is_some())
+        *self.pw_cache.entry(key.to_string()).or_insert_with(|| secrets::has(key))
     }
 
     fn save_store(&mut self) -> bool {
@@ -376,7 +385,7 @@ impl App {
             return;
         }
         audit::log("session.opened", &what);
-        if self.store.settings.open_in_tabs || !cfg!(windows) || s.protocol == Protocol::CloudPc {
+        if needs_tab(s) || self.store.settings.open_in_tabs {
             match self.open_tab(s, &creds) {
                 Ok(inner) => {
                     let tab = OpenTab { session: s.clone(), inner, logged: "", saved_host };
@@ -812,7 +821,7 @@ impl App {
     fn side_panel(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         egui::SidePanel::left("tree").resizable(true).default_width(260.0).show(ctx, |ui| {
             ui.add_space(6.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut self.search).id(egui::Id::new("session-search")).hint_text("🔍 Search (Ctrl+F, Enter connects)").desired_width(f32::INFINITY));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.search).id(egui::Id::new("session-search")).hint_text(format!("🔍 Search ({MOD}+F, Enter connects)")).desired_width(f32::INFINITY));
             // Enter connects the first session found, like a launcher.
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.search.trim().is_empty() {
                 let q = self.search.to_lowercase();
@@ -1132,7 +1141,7 @@ impl App {
             }
             if is_saved && changed {
                 ui.add_space(12.0);
-                ui.colored_label(Color32::from_rgb(230, 170, 60), "● Not saved yet").on_hover_text("Saved by itself when you pick something else, or press Ctrl+S");
+                ui.colored_label(Color32::from_rgb(230, 170, 60), "● Not saved yet").on_hover_text(format!("Saved by itself when you pick something else, or press {MOD}+S"));
             }
         });
         if tab.is_some() && changed {
@@ -1288,6 +1297,9 @@ impl App {
                     ui.checkbox(&mut s.vnc.live, "Live video (Macs with Apple silicon; needs your Mac user name)")
                         .on_hover_text("Needs a Mac account login and an NVIDIA graphics card in this PC.\nUntick to use the standard VNC mode.");
                 }
+                if cfg!(target_os = "macos") && s.vnc.live {
+                    ui.weak("Live video, which is encrypted, is only in the Windows version so far. This Mac uses the standard mode.");
+                }
                 if !cfg!(target_os = "macos") {
                     let mut swap = !s.vnc.no_swap;
                     ui.checkbox(&mut swap, "Use Ctrl as Command (Windows key becomes Control)");
@@ -1369,6 +1381,10 @@ impl App {
                     r.ignore_cert = false;
                 }
                 ui.add_enabled(!r.strict_cert, egui::Checkbox::new(&mut r.ignore_cert, "Ignore certificate errors (not recommended)"));
+                if cfg!(target_os = "macos") {
+                    ui.checkbox(&mut r.allow_no_nla, "Allow PCs without Network Level Authentication (not recommended)")
+                        .on_hover_text("Such a PC gets your password before it has proved that it is the right one.");
+                }
                 ui.horizontal(|ui| {
                     ui.label("RD Gateway");
                     ui.add(egui::TextEdit::singleline(&mut r.gateway).hint_text("optional, e.g. gw.example.com").desired_width(240.0));
@@ -1628,6 +1644,7 @@ impl App {
         ui.separator();
         ui.radio_value(&mut self.edit_settings.open_in_tabs, true, "Tabs inside RustRemote (RDP, VNC and SSH)");
         ui.radio_value(&mut self.edit_settings.open_in_tabs, false, "Separate windows (the RDP engine below, VNC viewer window, SSH console)");
+        ui.weak("Live video and Windows 365 always open in a tab.");
         ui.add_space(12.0);
         ui.strong("RDP engine for separate windows");
         ui.separator();
@@ -2020,6 +2037,13 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_video_never_opens_in_the_unencrypted_window() {
+        let vnc = |live| Session { protocol: Protocol::Vnc, vnc: store::VncOptions { live, ..Default::default() }, ..Session::default() };
+        assert!(needs_tab(&vnc(true)));
+        assert_eq!(needs_tab(&vnc(false)), !cfg!(windows));
+    }
     use crate::vault::{self, KdfParams, Vault};
 
     const CHILD: &str = "RUSTREMOTE_APP_TEST";

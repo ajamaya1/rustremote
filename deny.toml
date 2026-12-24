@@ -44,15 +44,8 @@ allow = [
     "OFL-1.1",
     "Ubuntu-font-1.0",
 ]
-# RustRemote itself declares no license in Cargo.toml. This names that fact for
-# this one crate so the check is about dependencies. Delete both blocks once
-# Cargo.toml says what the license is (or says `publish = false`).
-exceptions = [{ crate = "rustremote", allow = ["LicenseRef-RustRemote"] }]
-
-[[licenses.clarify]]
-crate = "rustremote"
-expression = "LicenseRef-RustRemote"
-license-files = []
+# RustRemote itself (publish = false) is left out: this is about dependencies.
+private = { ignore = true }
 
 [bans]
 multiple-versions = "warn"
