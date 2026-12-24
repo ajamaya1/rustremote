@@ -2,14 +2,14 @@
 
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
-use crate::decode::{check_rect, check_size, decode_cursor, decode_hextile, decode_raw, Cursor, Framebuffer, Pix, Zrle};
+use crate::decode::{check_rect, check_screen, decode_cursor, decode_hextile, decode_raw, Cursor, Framebuffer, Pix, Zrle};
 use crate::pace::{Pace, Pacer};
 use crate::rfb::{self, read_i32, read_u16, read_u32, read_u8, skip};
 use crate::tuning::Tuning;
@@ -20,6 +20,26 @@ pub enum Out {
     Classic(Vec<u8>),
     /// Already in the form this connection uses.
     Exact(Vec<u8>),
+}
+
+impl Out {
+    /// What it takes while waiting, counting the upkeep of a tiny message.
+    fn cost(&self) -> usize {
+        match self {
+            Out::Classic(m) | Out::Exact(m) => m.len().saturating_add(64),
+        }
+    }
+}
+
+/// Most that may wait to be sent. Keys and mouse moves never come near this: a
+/// server has to stop reading while it keeps us replying.
+const MAX_BACKLOG: usize = 16 << 20;
+const STALLED: &str = "the server stopped accepting data while still asking for replies, so the session was ended";
+
+/// The way to the writer thread, and what is waiting on it.
+struct Writer {
+    tx: Sender<Out>,
+    backlog: Arc<AtomicUsize>,
 }
 
 pub enum NetEvent {
@@ -55,7 +75,9 @@ pub struct Shared {
     pub cursor_changed: AtomicBool,
     /// Messages go to a writer thread, so a stalled network never blocks
     /// the window (or the reader).
-    writer: Mutex<Option<Sender<Out>>>,
+    writer: Mutex<Option<Writer>>,
+    /// The session was closed because too much was waiting to be sent.
+    stalled: AtomicBool,
     outbox: Mutex<Vec<u8>>,
     /// Called when the picture or cursor changed (lets a GUI sleep until needed).
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -108,6 +130,7 @@ impl Shared {
             cursor: Mutex::new(None),
             cursor_changed: AtomicBool::new(false),
             writer: Mutex::new(None),
+            stalled: AtomicBool::new(false),
             outbox: Mutex::new(Vec::new()),
             wake: Mutex::new(None),
             closed: AtomicBool::new(false),
@@ -135,15 +158,20 @@ impl Shared {
     pub fn attach_with(&self, stream: TcpStream, live: bool, mut wire: impl FnMut(Out) -> Vec<u8> + Send + 'static) {
         *self.sock.lock().unwrap() = stream.try_clone().ok();
         let (tx, rx) = mpsc::channel::<Out>();
+        let backlog = Arc::new(AtomicUsize::new(0));
+        let waiting = backlog.clone();
         std::thread::spawn(move || {
             let mut stream = stream;
             for msg in rx {
+                // The one being sent no longer counts, so that one large
+                // clipboard doesn't use up the allowance.
+                waiting.fetch_sub(msg.cost(), Ordering::AcqRel);
                 if stream.write_all(&wire(msg)).is_err() {
                     break;
                 }
             }
         });
-        *self.writer.lock().unwrap() = Some(tx);
+        *self.writer.lock().unwrap() = Some(Writer { tx, backlog });
         self.live.store(live, Ordering::Release);
         // Closed in the meantime: `close` didn't see this connection.
         if self.is_closed() {
@@ -153,16 +181,33 @@ impl Shared {
 
     /// Send a message (asynchronously, in order).
     pub fn send(&self, msg: &[u8]) {
-        if let Some(tx) = self.writer.lock().unwrap().as_ref() {
-            let _ = tx.send(Out::Classic(msg.to_vec()));
-        }
+        self.post(Out::Classic(msg.to_vec()));
     }
 
     /// Send a message that only this kind of connection understands.
     pub fn send_exact(&self, msg: &[u8]) {
-        if let Some(tx) = self.writer.lock().unwrap().as_ref() {
-            let _ = tx.send(Out::Exact(msg.to_vec()));
+        self.post(Out::Exact(msg.to_vec()));
+    }
+
+    /// Hands a message to the writer. Nothing is dropped or reordered: if too
+    /// much is already waiting, the whole session ends.
+    fn post(&self, msg: Out) {
+        {
+            let writer = self.writer.lock().unwrap();
+            let Some(w) = writer.as_ref() else { return };
+            if w.backlog.load(Ordering::Acquire) <= MAX_BACKLOG {
+                w.backlog.fetch_add(msg.cost(), Ordering::AcqRel);
+                let _ = w.tx.send(msg);
+                return;
+            }
         }
+        self.stalled.store(true, Ordering::Release);
+        self.close();
+    }
+
+    /// Why the session was closed, if it wasn't the user's doing.
+    pub fn close_reason(&self) -> Option<String> {
+        self.stalled.load(Ordering::Acquire).then(|| STALLED.to_string())
     }
 
     pub fn is_live(&self) -> bool {
@@ -294,17 +339,64 @@ impl Shared {
 
 /// Largest clipboard text accepted from the server.
 const MAX_CLIPBOARD: u64 = 8 << 20;
+/// Events are queued until the window takes them, so a server that floods
+/// them must not be able to fill memory. Per `FLOOD_WINDOW`:
+const FLOOD_WINDOW: Duration = Duration::from_secs(1);
+const MAX_BELLS: u32 = 10;
+const MAX_CLIPS: u32 = 20;
+const MAX_CLIP_BYTES: u64 = 2 * MAX_CLIPBOARD;
+
+/// What has been passed on in the current window of time.
+struct Flood {
+    since: Instant,
+    bells: u32,
+    clips: u32,
+    clip_bytes: u64,
+}
+
+impl Flood {
+    fn new() -> Self {
+        Self { since: Instant::now(), bells: 0, clips: 0, clip_bytes: 0 }
+    }
+
+    fn renew(&mut self) {
+        if self.since.elapsed() >= FLOOD_WINDOW {
+            *self = Self::new();
+        }
+    }
+
+    fn bell(&mut self) -> bool {
+        self.renew();
+        self.bells = self.bells.saturating_add(1);
+        self.bells <= MAX_BELLS
+    }
+
+    fn clipboard(&mut self, len: u64) -> bool {
+        self.renew();
+        self.clips = self.clips.saturating_add(1);
+        self.clip_bytes = self.clip_bytes.saturating_add(len);
+        self.clips <= MAX_CLIPS && self.clip_bytes <= MAX_CLIP_BYTES
+    }
+}
 
 pub fn spawn_reader(stream: TcpStream, shared: Arc<Shared>, tx: Sender<NetEvent>, tuning: Tuning, rtt: Duration) {
     std::thread::spawn(move || {
         let link = stream.try_clone().ok();
         let mut r = BufReader::with_capacity(1 << 17, Counted(stream, shared.clone()));
-        let res = reader_loop(&mut r, &shared, &tx, &tuning, rtt, link);
-        if let Some(p) = shared.pacer.lock().unwrap().take() {
-            p.stop();
-        }
+        let res = read_to_end(&mut r, &shared, &tx, &tuning, rtt, link);
         let _ = tx.send(NetEvent::Closed(res.err().map(|e| format!("{e:#}"))));
     });
+}
+
+/// Handles server messages until the stream fails or ends. Public so it can be
+/// tested with made-up data.
+#[doc(hidden)]
+pub fn read_to_end<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, tuning: &Tuning, rtt: Duration, link: Option<TcpStream>) -> Result<()> {
+    let res = reader_loop(r, shared, tx, tuning, rtt, link);
+    if let Some(p) = shared.pacer.lock().unwrap().take() {
+        p.stop();
+    }
+    res
 }
 
 fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, tuning: &Tuning, rtt: Duration, link: Option<TcpStream>) -> Result<()> {
@@ -321,6 +413,7 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
     let pacer = Pacer::start(Pace::new(tuning.min_frame, rtt, Instant::now()), (fbw, fbh), shared.clone(), link);
     *shared.pacer.lock().unwrap() = Some(pacer.clone());
     let mut areas = Vec::new();
+    let mut flood = Flood::new();
 
     loop {
         let quiet = Instant::now();
@@ -334,12 +427,16 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
                 let mut full_refresh = false;
                 let mut shown = started;
                 for _ in 0..n {
+                    // Stop working through a long update nobody wants.
+                    if shared.is_closed() {
+                        bail!("closed");
+                    }
                     let x = read_u16(r)? as usize;
                     let y = read_u16(r)? as usize;
                     let w = read_u16(r)? as usize;
                     let h = read_u16(r)? as usize;
                     let enc = read_i32(r)?;
-                    if matches!(enc, rfb::ENC_RAW | rfb::ENC_HEXTILE | rfb::ENC_ZRLE) {
+                    if matches!(enc, rfb::ENC_RAW | rfb::ENC_HEXTILE | rfb::ENC_ZRLE | rfb::ENC_COPYRECT) {
                         check_rect(x, y, w, h, fbw as usize, fbh as usize)?;
                     }
                     let mut damaged = true;
@@ -350,6 +447,7 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
                         rfb::ENC_COPYRECT => {
                             let sx = read_u16(r)? as usize;
                             let sy = read_u16(r)? as usize;
+                            check_rect(sx, sy, w, h, fbw as usize, fbh as usize)?;
                             shared.fb.lock().unwrap().copy_rect(sx, sy, x, y, w, h);
                             None
                         }
@@ -360,7 +458,7 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
                             continue;
                         }
                         rfb::ENC_DESKTOP_SIZE => {
-                            check_size(w, h)?;
+                            check_screen(w, h)?;
                             areas.clear();
                             shared.fb.lock().unwrap().resize(w, h);
                             fbw = w as u16;
@@ -403,12 +501,14 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
                 skip(r, count as u64 * 6)?;
             }
             2 => {
-                let _ = tx.send(NetEvent::Bell);
+                if flood.bell() {
+                    let _ = tx.send(NetEvent::Bell);
+                }
             }
             3 => {
                 skip(r, 3)?;
                 let len = read_u32(r)? as u64;
-                if len > MAX_CLIPBOARD {
+                if len > MAX_CLIPBOARD || !flood.clipboard(len) {
                     skip(r, len)?; // ignore it, keep the session
                     continue;
                 }
@@ -423,5 +523,51 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
             }
             other => bail!("unknown server message type {other}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod backlog_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn pair() -> (Shared, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        (Shared::new(4, 4, ours), l.accept().unwrap().0)
+    }
+
+    #[test]
+    fn a_server_that_never_reads_cannot_grow_the_queue_without_end() {
+        let (shared, _theirs) = pair();
+        let msg = [0u8; 1024];
+        // Far more than the allowance and any socket buffer together.
+        for _ in 0..(8 * MAX_BACKLOG / msg.len()) {
+            shared.send(&msg);
+            if shared.is_closed() {
+                break;
+            }
+        }
+        assert!(shared.is_closed());
+        assert_eq!(shared.close_reason().as_deref(), Some(STALLED));
+    }
+
+    #[test]
+    fn a_slow_server_still_gets_everything_in_order() {
+        let (shared, mut theirs) = pair();
+        // One paste larger than the allowance, then input behind it.
+        let paste = vec![7u8; MAX_BACKLOG + 1];
+        shared.send(&paste);
+        std::thread::sleep(Duration::from_millis(100));
+        for i in 0..10_000u32 {
+            shared.send(&i.to_be_bytes());
+        }
+        let mut got = vec![0; paste.len() + 40_000];
+        theirs.read_exact(&mut got).unwrap();
+        assert!(got[..paste.len()] == paste[..]);
+        for (i, m) in got[paste.len()..].as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*m, (i as u32).to_be_bytes());
+        }
+        assert!(!shared.is_closed() && shared.close_reason().is_none());
     }
 }

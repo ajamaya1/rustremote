@@ -11,14 +11,15 @@ use rand::RngCore;
 
 use zeroize::Zeroize;
 
-use crate::decode::check_size;
+use crate::decode::check_screen;
 use crate::prompt;
 use crate::tuning::{Quality, Tuning};
 
 // Security types
 const SEC_NONE: u8 = 1;
 const SEC_VNC: u8 = 2;
-const SEC_ARD: u8 = 30; // Apple Remote Desktop (Diffie-Hellman + AES), used by macOS
+const SEC_ARD: u8 = 30; // Apple Remote Desktop (Diffie-Hellman + AES): never proves who the server is
+const SEC_SRP: u8 = crate::hp::SECURITY_TYPE; // macOS account login in which the Mac proves it knows the account
 
 // Encodings we advertise, in order of preference.
 pub const ENC_RAW: i32 = 0;
@@ -204,6 +205,23 @@ fn parse_version(ver: &[u8; 12]) -> Result<(u32, u32)> {
 /// Runs the full RFB handshake up to and including ServerInit, then sets the
 /// pixel format and encodings. Prompts on the console for credentials.
 pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Quality) -> Result<ServerInfo> {
+    handshake_with(s, creds, quality, false)
+}
+
+/// `handshake`, where `allow_old_login` permits a Mac account login that
+/// can't check that the server really is the user's Mac (type 30).
+pub fn handshake_with(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Quality, allow_old_login: bool) -> Result<ServerInfo> {
+    let info = handshake_io(s, creds, quality, allow_old_login)?;
+    // `viewer::connect` sets timeouts so a stalling server can't hang the
+    // handshake; an idle desktop afterwards is normal.
+    s.set_read_timeout(None)?;
+    s.set_write_timeout(None)?;
+    Ok(info)
+}
+
+/// The handshake over any stream, so it can be tested with made-up servers.
+#[doc(hidden)]
+pub fn handshake_io<S: Read + Write>(s: &mut S, creds: &mut dyn Credentials, quality: Quality, allow_old_login: bool) -> Result<ServerInfo> {
     let mut ver = [0u8; 12];
     s.read_exact(&mut ver).context("reading server protocol version")?;
     let (major, minor) = parse_version(&ver)?;
@@ -225,8 +243,11 @@ pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Qualit
             bail!("server refused the connection: {reason}");
         }
         let types = read_vec(s, n as usize)?;
-        let (chosen, user) = choose_security(&types, creds)?;
-        s.write_all(&[chosen])?;
+        let (chosen, user) = choose_security(&types, creds, allow_old_login)?;
+        // The type 33 login starts with the choice itself.
+        if chosen != SEC_SRP {
+            s.write_all(&[chosen])?;
+        }
         (chosen, user)
     } else {
         let t = read_u32(s)?;
@@ -236,17 +257,21 @@ pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Qualit
         }
         // Old protocol versions let the server dictate the type: apply the
         // same downgrade rules as below.
-        choose_security(&[u8::try_from(t).unwrap_or(0)], creds)?
+        // Type 33 needs a newer protocol than this.
+        let t = u8::try_from(t).ok().filter(|&t| t != SEC_SRP).unwrap_or(0);
+        choose_security(&[t], creds, allow_old_login)?
     };
 
     match sec {
         SEC_NONE => eprintln!("No authentication required."),
         SEC_VNC => vnc_auth(s, creds)?,
         SEC_ARD => ard_auth(s, username.as_deref().unwrap_or_default(), creds)?,
+        SEC_SRP => srp_auth(s, username.as_deref().unwrap_or_default(), creds)?,
         other => bail!("server requires unsupported security type {other}"),
     }
 
-    if sec != SEC_NONE || minor_used >= 8 {
+    // (The type 33 login reads its own result.)
+    if sec != SEC_SRP && (sec != SEC_NONE || minor_used >= 8) {
         let result = read_u32(s).context("reading authentication result")?;
         if result != 0 {
             let reason = if minor_used >= 8 {
@@ -274,7 +299,7 @@ pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Qualit
     let height = read_u16(s)?;
     let _server_pf = read_vec(s, 16)?;
     let name = read_string(s)?;
-    check_size(width as usize, height as usize)?;
+    check_screen(width as usize, height as usize)?;
 
     // SetPixelFormat
     let mut msg = vec![0u8, 0, 0, 0];
@@ -290,19 +315,20 @@ pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Qualit
     }
     s.write_all(&msg)?;
 
-    // `viewer::connect` sets timeouts so a stalling server can't hang the
-    // handshake; an idle desktop afterwards is normal.
-    s.set_read_timeout(None)?;
-    s.set_write_timeout(None)?;
-
     Ok(ServerInfo { width, height, name, rtt, quality, tuning, live: false, note: None })
 }
 
-fn choose_security(types: &[u8], creds: &mut dyn Credentials) -> Result<(u8, Option<String>)> {
+fn choose_security(types: &[u8], creds: &mut dyn Credentials, allow_old_login: bool) -> Result<(u8, Option<String>)> {
     let has = |t: u8| types.contains(&t);
-    if has(SEC_ARD) {
+    if has(SEC_SRP) || has(SEC_ARD) {
         if let Some(u) = creds.mac_username(has(SEC_VNC))? {
-            return Ok((SEC_ARD, Some(u)));
+            if has(SEC_SRP) {
+                return Ok((SEC_SRP, Some(u)));
+            }
+            if allow_old_login {
+                return Ok((SEC_ARD, Some(u)));
+            }
+            bail!("security check: this computer can't prove it is your Mac. Your password was not sent.");
         }
     }
     if creds.expects_account() && (has(SEC_VNC) || has(SEC_NONE)) {
@@ -333,7 +359,7 @@ fn choose_security(types: &[u8], creds: &mut dyn Credentials) -> Result<(u8, Opt
 
 /// Classic VNC authentication: DES-encrypt the 16-byte challenge with the
 /// (bit-reversed) password as key. Passwords are limited to 8 characters.
-fn vnc_auth(s: &mut TcpStream, creds: &mut dyn Credentials) -> Result<()> {
+fn vnc_auth<S: Read + Write>(s: &mut S, creds: &mut dyn Credentials) -> Result<()> {
     use des::Des;
     let challenge = read_vec(s, 16)?;
     let password = zeroize::Zeroizing::new(creds.password("VNC password: ")?);
@@ -354,10 +380,19 @@ fn vnc_auth(s: &mut TcpStream, creds: &mut dyn Credentials) -> Result<()> {
     Ok(())
 }
 
+/// macOS account login through SRP (security type 33), as for live video. The
+/// password is never sent, and the Mac has to prove that it knows the account.
+fn srp_auth<S: Read + Write>(s: &mut S, user: &str, creds: &mut dyn Credentials) -> Result<()> {
+    let password = zeroize::Zeroizing::new(creds.password(&format!("Password for {user}: "))?);
+    // The key is only for encryption, which the standard mode doesn't use.
+    crate::hp::login(s, user, &password)?;
+    Ok(())
+}
+
 /// Apple Remote Desktop authentication (security type 30), which lets you log
 /// in with a normal macOS user account. Diffie-Hellman key agreement; the MD5
 /// of the shared secret is an AES-128 key used to encrypt the credentials.
-fn ard_auth(s: &mut TcpStream, user: &str, creds: &mut dyn Credentials) -> Result<()> {
+fn ard_auth<S: Read + Write>(s: &mut S, user: &str, creds: &mut dyn Credentials) -> Result<()> {
     let generator = read_u16(s)?;
     let key_len = read_u16(s)? as usize;
     if key_len == 0 || key_len > 1024 {
@@ -466,12 +501,141 @@ mod security_tests {
 
     #[test]
     fn account_password_is_never_downgraded() {
-        assert!(choose_security(&[SEC_VNC], &mut fixed("me", "pw")).is_err());
-        assert!(choose_security(&[SEC_NONE], &mut fixed("me", "pw")).is_err());
-        assert_eq!(choose_security(&[SEC_VNC, SEC_ARD], &mut fixed("me", "pw")).unwrap().0, SEC_ARD);
-        assert_eq!(choose_security(&[SEC_VNC], &mut fixed("", "pw")).unwrap().0, SEC_VNC);
-        assert!(choose_security(&[SEC_NONE], &mut fixed("", "pw")).is_err());
-        assert_eq!(choose_security(&[SEC_NONE], &mut fixed("", "")).unwrap().0, SEC_NONE);
+        let choose = |types: &[u8], u: &str, p: &str| choose_security(types, &mut fixed(u, p), false);
+        assert!(choose(&[SEC_VNC], "me", "pw").is_err());
+        assert!(choose(&[SEC_NONE], "me", "pw").is_err());
+        assert_eq!(choose(&[SEC_VNC, SEC_ARD, SEC_SRP], "me", "pw").unwrap().0, SEC_SRP);
+        assert!(choose(&[SEC_VNC, SEC_ARD], "me", "pw").unwrap_err().to_string().contains("security check"));
+        assert_eq!(choose(&[SEC_VNC], "", "pw").unwrap().0, SEC_VNC);
+        assert_eq!(choose(&[SEC_VNC, SEC_ARD, SEC_SRP], "", "pw").unwrap().0, SEC_VNC);
+        assert!(choose(&[SEC_NONE], "", "pw").is_err());
+        assert_eq!(choose(&[SEC_NONE], "", "").unwrap().0, SEC_NONE);
+        let old = |types: &[u8]| choose_security(types, &mut fixed("me", "pw"), true).unwrap().0;
+        assert_eq!(old(&[SEC_VNC, SEC_ARD]), SEC_ARD);
+        assert_eq!(old(&[SEC_ARD, SEC_SRP]), SEC_SRP);
+    }
+
+    /// A made-up server: says `says`, and remembers what it is told.
+    struct Fake {
+        says: io::Cursor<Vec<u8>>,
+        told: Vec<u8>,
+    }
+
+    impl Read for Fake {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            self.says.read(b)
+        }
+    }
+
+    impl Write for Fake {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.told.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn login(says: &[&[u8]], allow_old_login: bool) -> (Result<ServerInfo>, Vec<u8>) {
+        let mut s = Fake { says: io::Cursor::new(says.concat()), told: Vec::new() };
+        let r = handshake_io(&mut s, &mut fixed("me", "secret"), Quality::Lan, allow_old_login);
+        (r, s.told)
+    }
+
+    #[test]
+    fn without_proof_of_the_mac_nothing_is_sent() {
+        for types in [&[1u8, 30][..], &[2, 30, 2], &[1, 2], &[1, 1]] {
+            let (r, told) = login(&[b"RFB 003.889
+", types], false);
+            assert!(r.err().unwrap().to_string().contains("security check"), "{types:?}");
+            assert_eq!(told, b"RFB 003.008\n", "{types:?}");
+        }
+        // Protocol 3.3, where the server dictates the type.
+        for t in [30u32, 33] {
+            let (r, told) = login(&[b"RFB 003.003
+", &t.to_be_bytes()], false);
+            assert!(r.is_err());
+            assert_eq!(told, b"RFB 003.003\n", "{t}");
+        }
+    }
+
+    #[test]
+    fn the_old_login_works_when_allowed() {
+        let mut init = vec![3, 32, 2, 88];
+        init.extend([0; 16]);
+        init.extend([0; 4]);
+        let says: &[&[u8]] = &[b"RFB 003.889
+", &[1, 30], &[0, 2, 0, 128], &[0xff; 128], &[0x55; 128], &[0; 4], &init];
+        let (r, told) = login(says, true);
+        assert_eq!(r.unwrap().width, 800);
+        assert_eq!(told[12], SEC_ARD);
+    }
+
+    /// A Mac offering types 30 and 33. `spoil`: its proof is wrong.
+    fn mac(spoil: bool) -> (Result<ServerInfo>, u8) {
+        use std::net::TcpListener;
+
+        struct Mac(TcpStream, bool, u8);
+        impl Read for Mac {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+                let n = self.0.read(b)?;
+                if self.2 == 0 && n > 0 {
+                    self.2 = b[0]; // the type the viewer chose
+                }
+                Ok(n)
+            }
+        }
+        impl Write for Mac {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                let mut m = b.to_vec();
+                // The message that carries the Mac's proof.
+                if self.1 && m.len() == 102 {
+                    m[20] ^= 1;
+                }
+                self.0.write_all(&m)?;
+                Ok(m.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut s = l.accept().unwrap().0;
+            s.write_all(b"RFB 003.889
+").unwrap();
+            s.read_exact(&mut [0; 12]).unwrap();
+            s.write_all(&[2, 30, 33]).unwrap();
+            let mut mac = Mac(s, spoil, 0);
+            let ok = crate::hp::login_server::accept(&mut mac, "secret").is_ok();
+            if ok && mac.0.read_exact(&mut [0; 1]).is_ok() {
+                let mut init = vec![3, 32, 2, 88];
+                init.extend([0; 20]);
+                let _ = mac.0.write_all(&init);
+                let _ = io::copy(&mut mac.0, &mut io::sink());
+            }
+            mac.2
+        });
+        let mut s = TcpStream::connect(addr).unwrap();
+        let r = handshake(&mut s, &mut fixed("me", "secret"), Quality::Lan);
+        drop(s);
+        (r, server.join().unwrap())
+    }
+
+    #[test]
+    fn a_mac_that_offers_the_new_login_gets_it() {
+        let (r, chosen) = mac(false);
+        assert_eq!(r.unwrap().width, 800);
+        assert_eq!(chosen, SEC_SRP);
+    }
+
+    #[test]
+    fn a_mac_with_a_wrong_proof_is_refused() {
+        let e = mac(true).0.err().unwrap().to_string();
+        assert!(e.contains("security check") && e.contains("couldn't prove"), "{e}");
     }
 
     #[test]

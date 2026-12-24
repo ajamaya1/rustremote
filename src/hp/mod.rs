@@ -27,6 +27,10 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Result;
 
 pub use auth::REJECTED;
+/// Also the login of the standard mode, when the Mac offers it.
+pub(crate) use auth::{login, SECURITY_TYPE};
+#[cfg(test)]
+pub(crate) use auth::server as login_server;
 pub use link::{connect, scroll, set_clipboard, Connection};
 
 use crate::net::{NetEvent, Shared};
