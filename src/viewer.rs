@@ -84,8 +84,26 @@ pub fn connect(host: &str, port: u16) -> Result<TcpStream> {
 /// user opted in for this session. Checked on the address actually reached,
 /// before any login is sent.
 pub fn check_peer(stream: &TcpStream, allow_public: bool) -> Result<()> {
-    let ip = stream.peer_addr()?.ip();
-    if allow_public || is_private(ip) || same_ipv6_network(ip, stream.local_addr()?.ip()) {
+    check_addresses(stream.peer_addr()?.ip(), stream.local_addr()?.ip(), allow_public)
+}
+
+fn check_addresses(ip: std::net::IpAddr, local: std::net::IpAddr, allow_public: bool) -> Result<()> {
+    if allow_public {
+        return Ok(());
+    }
+    // Internet and mobile providers use these numbers too. They only mean
+    // Tailscale when the connection actually leaves from a Tailscale address.
+    if let Some(range) = tailscale_range(ip) {
+        if tailscale_range(local) != Some(range) {
+            return Err(anyhow!(
+                "security check: Tailscale is off. {ip} is a Tailscale address, but this connection would go over \
+                 the ordinary network, where someone else can answer for it. Turn Tailscale on. To override, turn \
+                 on \"Allow unencrypted VNC over the internet\" for this session"
+            ));
+        }
+        return Ok(());
+    }
+    if is_private(ip) || same_ipv6_network(ip, local) {
         return Ok(());
     }
     Err(anyhow!(
@@ -93,6 +111,18 @@ pub fn check_peer(stream: &TcpStream, allow_public: bool) -> Result<()> {
          Connect through a VPN such as Tailscale, or an SSH session with a port forward. To override, turn on \
          \"Allow unencrypted VNC over the internet\" for this session"
     ))
+}
+
+/// Which of Tailscale's two ranges an address is in: 100.64.0.0/10 or
+/// fd7a:115c:a1e0::/48.
+fn tailscale_range(ip: std::net::IpAddr) -> Option<u8> {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(a) => {
+            let [first, second, ..] = a.octets();
+            (first == 100 && (64..128).contains(&second)).then_some(4)
+        }
+        std::net::IpAddr::V6(a) => (a.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0]).then_some(6),
+    }
 }
 
 /// IPv6 hands out public addresses on home networks, so a Mac in the same
@@ -119,6 +149,20 @@ pub fn is_private(ip: std::net::IpAddr) -> bool {
 
 #[cfg(test)]
 mod peer_tests {
+    #[test]
+    fn tailscale_addresses_need_tailscale() {
+        let check = |peer: &str, local: &str, allow: bool| super::check_addresses(peer.parse().unwrap(), local.parse().unwrap(), allow);
+        for (peer, local) in [("100.64.0.5", "192.168.1.9"), ("100.127.255.254", "10.0.0.2"), ("::ffff:100.64.0.5", "192.168.1.9"), ("fd7a:115c:a1e0::5", "fd00::9"), ("fd7a:115c:a1e0:ab12::5", "fd7a:115c:a1e1::9")] {
+            let e = check(peer, local, false).unwrap_err().to_string();
+            assert!(e.starts_with("security check: Tailscale is off"), "{peer} from {local}: {e}");
+            assert!(check(peer, local, true).is_ok());
+        }
+        for (peer, local) in [("100.64.0.5", "100.64.0.2"), ("::ffff:100.64.0.5", "100.100.1.1"), ("fd7a:115c:a1e0:ab12::5", "fd7a:115c:a1e0::9"), ("192.168.1.5", "192.168.1.9"), ("127.0.0.1", "127.0.0.1")] {
+            assert!(check(peer, local, false).is_ok(), "{peer} from {local}");
+        }
+        assert!(check("8.8.8.8", "192.168.1.9", false).is_err());
+    }
+
     #[test]
     fn only_private_addresses_count_as_private() {
         let p = |s: &str| super::is_private(s.parse().unwrap());
