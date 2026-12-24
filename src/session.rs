@@ -127,7 +127,7 @@ fn supervise(link: Link, info: ServerInfo, shared: Arc<Shared>, tx: Sender<Event
             }
         };
         if shared.is_closed() {
-            let _ = tx.send(Event::Closed(None));
+            let _ = tx.send(Event::Closed(shared.close_reason()));
             return;
         }
         let Some(conn) = reconnect.as_ref() else {
@@ -194,5 +194,35 @@ fn retry(conn: &Connector, shared: &Shared) -> Result<(Link, ServerInfo)> {
                 delay = (delay * 2).min(Duration::from_secs(5));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_server_that_asks_for_replies_and_never_reads_ends_the_session() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut theirs = l.accept().unwrap().0;
+        let server = std::thread::spawn(move || {
+            // Each of these desktop-size notices is answered with a request.
+            let notice = [0u8, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 4, 0xff, 0xff, 0xff, 0x21];
+            let many = notice.repeat(4096);
+            while theirs.write_all(&many).is_ok() {}
+            theirs
+        });
+        let (quality, tuning) = Quality::Lan.resolve(Duration::from_millis(1));
+        let info = ServerInfo { width: 4, height: 4, name: String::new(), rtt: Duration::from_millis(1), quality, tuning, live: false, note: None };
+        let never: Connector = Arc::new(|| panic!("must not reconnect"));
+        let session = start(ours, info, Some(never)).unwrap();
+        match session.events.recv_timeout(Duration::from_secs(60)) {
+            Ok(Event::Closed(Some(why))) => assert!(why.contains("stopped accepting data"), "{why}"),
+            _ => panic!("the session didn't end with the reason"),
+        }
+        drop(server);
     }
 }
