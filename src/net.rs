@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
-use crate::decode::{check_size, decode_cursor, decode_hextile, decode_raw, Cursor, Framebuffer, Pix, Zrle};
+use crate::decode::{check_rect, check_size, decode_cursor, decode_hextile, decode_raw, Cursor, Framebuffer, Pix, Zrle};
 use crate::pace::{Pace, Pacer};
 use crate::rfb::{self, read_i32, read_u16, read_u32, read_u8, skip};
 use crate::tuning::Tuning;
@@ -339,6 +339,9 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
                     let w = read_u16(r)? as usize;
                     let h = read_u16(r)? as usize;
                     let enc = read_i32(r)?;
+                    if matches!(enc, rfb::ENC_RAW | rfb::ENC_HEXTILE | rfb::ENC_ZRLE) {
+                        check_rect(x, y, w, h, fbw as usize, fbh as usize)?;
+                    }
                     let mut damaged = true;
                     let px = match enc {
                         rfb::ENC_RAW => Some(decode_raw(r, w, h, &pix)?),
