@@ -150,6 +150,27 @@ fn json(s: &Session) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
+/// "host", "host:port" or "[v6 address]:port", as typed in Quick connect.
+/// A bare IPv6 address has no port.
+fn host_port(text: &str, default: u16) -> (String, u16) {
+    let text = text.trim();
+    if let Some((host, rest)) = text.strip_prefix('[').and_then(|t| t.split_once(']')) {
+        let port = rest.strip_prefix(':').and_then(|p| p.parse().ok()).filter(|p| *p != 0);
+        if rest.is_empty() || port.is_some() {
+            return (host.to_string(), port.unwrap_or(default));
+        }
+    }
+    match text.rsplit_once(':').and_then(|(h, p)| Some((h, p.parse::<u16>().ok().filter(|p| *p != 0)?))) {
+        Some((h, p)) if !h.contains(':') => (h.to_string(), p),
+        _ => (text.to_string(), default),
+    }
+}
+
+/// An address Tailscale gives out (100.64.0.0/10).
+fn is_tailscale(host: &str) -> bool {
+    host.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64)
+}
+
 /// Win32 handle of the main window, for hosting native controls (RDP).
 fn main_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -167,7 +188,11 @@ impl App {
         vault_ui::watch_windows_lock(cc.egui_ctx.clone());
         // Real data arrives when the vault is unlocked (see VaultGate).
         crate::passkey::WINDOW.store(main_hwnd(cc), std::sync::atomic::Ordering::Relaxed);
-        Self::with_window(cc.egui_ctx.clone(), main_hwnd(cc))
+        let mut app = Self::with_window(cc.egui_ctx.clone(), main_hwnd(cc));
+        if let Some(v) = crate::update::not_installed() {
+            app.error(format!("The update to {v} was not installed. Use \"Check for updates\" to try again."));
+        }
+        app
     }
 
     fn with_window(ctx: egui::Context, parent_hwnd: isize) -> Self {
@@ -232,7 +257,7 @@ impl App {
     }
 
     fn select(&mut self, sel: Selection) {
-        if sel == self.selection && (self.edit_session.is_some() || self.edit_cred.is_some()) {
+        if sel == self.selection && (self.edit_session.is_some() || self.edit_cred.is_some() || sel == Selection::Settings) {
             return; // keep what is being typed
         }
         self.autosave();
@@ -305,7 +330,64 @@ impl App {
         now
     }
 
+    /// The vault's contents were changed from outside the editor (an import):
+    /// an editor without edits of its own shows the new ones, or autosave
+    /// would put the old ones back.
+    fn reload(&mut self, store: Store) {
+        if let Some(e) = self.edit_session.as_mut() {
+            if self.store.sessions.iter().any(|s| s.id == e.id && json(s) == json(e)) {
+                if let Some(new) = store.sessions.iter().find(|s| s.id == e.id) {
+                    *e = new.clone();
+                }
+            }
+        }
+        if let Some(e) = self.edit_cred.as_mut() {
+            if self.store.credential(&e.id).is_some_and(|c| (&c.name, &c.username, &c.domain) == (&e.name, &e.username, &e.domain)) {
+                if let Some(new) = store.credential(&e.id) {
+                    *e = new.clone();
+                }
+            }
+        }
+        self.store = store;
+        self.pw_cache.clear();
+    }
+
+    /// Everything decrypted goes; open tabs keep running.
+    fn wipe(&mut self) {
+        self.store = Store::default();
+        self.edit_settings = self.store.settings.clone();
+        self.edit_session = None;
+        self.edit_cred = None;
+        self.pw_buffer.zeroize();
+        self.pw_cache.clear();
+        self.prompt = None;
+        // "Connect all" must not carry on after the next unlock.
+        self.queue.clear();
+        self.folder_dialog = None;
+        self.transfer = Transfer::default();
+        self.selection = Selection::None;
+    }
+
     // ---------- connecting ----------
+
+    /// The saved settings of an earlier copy of a session (which may have been
+    /// opened over Tailscale: that address is kept).
+    fn fresh(&self, old: Session) -> Session {
+        let Some(mut now) = self.store.sessions.iter().find(|s| s.id == old.id).cloned() else { return old };
+        if is_tailscale(&old.host) {
+            now.host = old.host;
+        }
+        now
+    }
+
+    /// The next of "Connect all", as saved now; deleted ones are left out.
+    fn connect_queued(&mut self) -> bool {
+        let Some(s) = self.queue.pop_front() else { return false };
+        if let Some(now) = self.store.sessions.iter().find(|x| x.id == s.id).cloned() {
+            self.connect(now);
+        }
+        true
+    }
 
     /// An open session comes to the front instead of opening twice.
     fn connect(&mut self, session: Session) {
@@ -601,6 +683,7 @@ impl App {
         });
         self.tab_menu_open = menu_flag;
         if let Some(sel) = select {
+            self.autosave();
             self.active_tab = sel;
         }
         if toggle_focus {
@@ -675,16 +758,9 @@ impl App {
             }
             State::Ready(v) => {
                 let hint = if cfg!(windows) { "Windows asks for permission, installs it and starts the new version. Open sessions are closed." } else { "Replaces the app and starts the new version. Open sessions are closed." };
-                if ui.small_button(RichText::new(format!("⟳ Restart to install {v}")).strong()).on_hover_text(hint).clicked() {
-                    match self.updater.install() {
-                        Ok(()) => {
-                            if self.gate.is_unlocked() {
-                                self.autosave();
-                            }
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        Err(e) => self.error(format!("Update failed: {e:#}")),
-                    }
+                let other = if crate::update::other_copy() { "\nThis copy isn't the installed one: the update goes into Program Files, and that one starts." } else { "" };
+                if ui.small_button(RichText::new(format!("⟳ Restart to install {v}")).strong()).on_hover_text(format!("{hint}{other}")).clicked() {
+                    self.install_update();
                 }
             }
             State::Failed(e) => {
@@ -692,6 +768,28 @@ impl App {
                     self.updater.check(ctx);
                 }
             }
+        }
+    }
+
+    /// Saves the editor, then starts the installer and closes. Nothing is
+    /// started if either can't be done.
+    fn install_update(&mut self) {
+        // They run from the program files that are about to be replaced.
+        self.poll_connections();
+        if self.connections.iter().any(|c| c.protocol == Protocol::Vnc && matches!(c.status, Status::Running)) {
+            self.error("Close the separate VNC windows first, then install the update.");
+            return;
+        }
+        if crate::vault::is_unlocked() {
+            self.status = Default::default();
+            self.autosave();
+            if self.status.1 {
+                return; // the message says what couldn't be saved
+            }
+        }
+        match self.updater.install() {
+            Ok(()) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.error(format!("Update failed: {e:#}")),
         }
     }
 
@@ -729,11 +827,7 @@ impl App {
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui.button("Connect").clicked() || enter {
                     let mut s = Session { protocol: self.quick_proto, ..Session::default() };
-                    let text = self.quick_host.trim();
-                    let (host, port) = match text.rsplit_once(':') {
-                        Some((h, p)) if !h.contains(':') && p.parse::<u16>().is_ok() => (h.to_string(), p.parse().unwrap()),
-                        _ => (text.to_string(), s.protocol.default_port()),
-                    };
+                    let (host, port) = host_port(&self.quick_host, s.protocol.default_port());
                     s.name = host.clone();
                     s.host = host;
                     s.port = port;
@@ -1038,6 +1132,7 @@ impl App {
                 self.log_view = None;
             }
             if let Some(s) = reconnect {
+                let s = self.fresh(s);
                 self.connect(s);
             }
         });
@@ -1576,6 +1671,10 @@ impl App {
                     }
                 } else if ui.button(RichText::new("Click again to delete").color(Color32::from_rgb(255, 120, 110))).clicked() {
                     secrets::delete(&key);
+                    // Or "Remember password" would save it for a credential that is gone.
+                    if self.prompt.as_ref().is_some_and(|p| p.remember_key.as_deref() == Some(&key)) {
+                        self.prompt = None;
+                    }
                     audit::log("credential.deleted", &format!("credential={}", c.id));
                     self.pw_cache.remove(&key);
                     self.store.credentials.retain(|x| x.id != c.id);
@@ -1815,7 +1914,8 @@ impl App {
                 self.queue.extend(list);
             }
             Action::DisconnectAll(group) => {
-                while let Some(i) = self.tabs.iter().position(|t| t.session.group == group && self.store.sessions.iter().any(|s| s.id == t.session.id)) {
+                // By the folder the session is in now, not when it was opened.
+                while let Some(i) = self.tabs.iter().position(|t| self.store.sessions.iter().any(|s| s.id == t.session.id && s.group == group)) {
                     self.close_tab(i);
                 }
             }
@@ -1849,6 +1949,7 @@ impl App {
                 self.confirm_delete = false;
             }
             Action::Duplicate(id) => {
+                self.autosave(); // copy what is in the editor
                 if let Some(orig) = self.store.sessions.iter().find(|s| s.id == id).cloned() {
                     let copy = Session { id: store::new_id(), name: format!("{} (copy)", orig.name), ..orig };
                     self.store.sessions.push(copy.clone());
@@ -1866,6 +1967,9 @@ impl App {
                 crate::cloudpc::forget(&id);
                 audit::log("session.deleted", &format!("session={id}"));
                 self.pw_cache.remove(&key);
+                if self.prompt.as_ref().is_some_and(|p| p.session.id == id) {
+                    self.prompt = None; // or it would still connect
+                }
                 self.store.sessions.retain(|s| s.id != id);
                 self.edit_session = None; // nothing left to save
                 self.save_store();
@@ -1915,23 +2019,14 @@ impl eframe::App for App {
             self.last_frame = std::time::Instant::now();
         }
         if self.gate.tick(ctx) {
-            // Locked: drop all decrypted UI state. Open tabs keep running.
-            self.store = Store::default();
-            self.edit_settings = self.store.settings.clone();
-            self.edit_session = None;
-            self.edit_cred = None;
-            self.pw_buffer.zeroize();
-            self.pw_cache.clear();
-            self.prompt = None;
-            self.transfer = Transfer::default();
-            self.selection = Selection::None;
+            self.wipe();
             // Text boxes keep undo history, which may hold passwords.
             ctx.data_mut(|d| d.clear());
         }
         if let Some(s) = self.gate.show(ctx) {
             self.edit_settings = s.settings.clone();
             self.store = s;
-            self.pw_cache.clear();            self.pw_cache.clear();
+            self.pw_cache.clear();
             if let Some(n) = crate::vault_ui::take_notice() {
                 self.error(n);
             }
@@ -1991,9 +2086,8 @@ impl eframe::App for App {
         self.tab_log_window(ctx);
         if let Some(msg) = self.transfer.show(ctx, frame) {
             if let Some(s) = crate::vault::with(|v| v.store().clone()) {
-                self.store = s;
+                self.reload(s);
             }
-            self.pw_cache.clear();
             self.info(msg);
         }
 
@@ -2002,11 +2096,8 @@ impl eframe::App for App {
         }
 
         // "Connect all": the next one once no login prompt is waiting.
-        if self.prompt.is_none() {
-            if let Some(s) = self.queue.pop_front() {
-                self.connect(s);
-                ctx.request_repaint();
-            }
+        if self.prompt.is_none() && self.connect_queued() {
+            ctx.request_repaint();
         }
         self.folder_window(ctx);
 
@@ -2056,6 +2147,22 @@ mod tests {
     fn open_fake_tab(app: &mut App, s: &Session, host: &str) {
         let session = Session { host: host.into(), ..s.clone() };
         app.tabs.push(OpenTab { session, inner: Box::new(FakeTab), logged: "", saved_host: s.host.clone() });
+    }
+
+    #[test]
+    fn quick_connect_addresses() {
+        for (text, host, port) in [
+            (" pc ", "pc", 22),
+            ("pc:2022", "pc", 2022),
+            ("fe80::1", "fe80::1", 22),
+            ("[fe80::1]", "fe80::1", 22),
+            ("[fe80::1]:2022", "fe80::1", 2022),
+            ("pc:0", "pc:0", 22),
+        ] {
+            assert_eq!(host_port(text, 22), (host.to_string(), port), "{text}");
+        }
+        assert!(is_tailscale("100.64.0.1") && is_tailscale("100.127.9.9"));
+        assert!(!is_tailscale("100.128.0.1") && !is_tailscale("10.0.0.1") && !is_tailscale("pc"));
     }
 
     #[test]
@@ -2129,9 +2236,73 @@ mod tests {
         assert_eq!(app.store.credentials[0].domain, "corp");
         assert_eq!(secrets::get(&secrets::credential_key(&cred)).as_deref(), Some("secret"));
 
+        // Duplicating copies what is in the editor.
+        edit(&mut app, &|e| e.notes = "typed".into());
+        app.apply(Action::Duplicate(id.clone()));
+        assert_eq!(app.store.sessions.last().unwrap().notes, "typed");
+        let copy = app.store.sessions.pop().unwrap().id;
+        assert_ne!(copy, id);
+        app.edit_session = None;
+        app.selection = Selection::None;
+
+        app.close_tab(0);
+
+        // "Connect all" uses the saved settings and skips deleted sessions.
+        let stale = Session { host: "stale".into(), ..saved(&app, &id).clone() };
+        app.queue.extend([Session { name: "gone".into(), host: "x".into(), ..Session::default() }, stale.clone()]);
+        assert!(app.connect_queued() && app.prompt.is_none());
+        assert!(app.connect_queued());
+        assert_eq!(app.prompt.take().unwrap().session.host, saved(&app, &id).host);
+        assert!(!app.connect_queued());
+
+        // Reconnecting a separate window takes the saved settings too.
+        assert_eq!(app.fresh(stale.clone()).host, saved(&app, &id).host);
+        assert_eq!(app.fresh(Session { host: "100.100.1.2".into(), ..stale.clone() }).host, "100.100.1.2");
+
+        // "Disconnect all" goes by the folder the session is in now.
+        let now = saved(&app, &id).clone();
+        open_fake_tab(&mut app, &now, "h");
+        app.move_session(&id, "work");
+        app.tabs[0].session.group = "old".into();
+        app.apply(Action::DisconnectAll("work".into()));
+        assert!(app.tabs.is_empty());
+
+        // Clicking Settings again keeps what was changed there.
+        app.select(Selection::Settings);
+        app.edit_settings.freerdp_path = "p".into();
+        app.select(Selection::Settings);
+        assert_eq!(app.edit_settings.freerdp_path, "p");
+
+        // An import replaces what an untouched editor shows.
+        app.select(Selection::Session(id.clone()));
+        let mut imported = app.store.clone();
+        imported.sessions[0].notes = "imported".into();
+        app.reload(imported);
+        app.select(Selection::None);
+        assert_eq!(saved(&app, &id).notes, "imported");
+
+        // An update saves the editor first; with nothing downloaded it says so.
+        edit(&mut app, &|e| e.notes = "before update".into());
+        app.install_update();
+        assert_eq!(saved(&app, &id).notes, "before update");
+        assert!(app.status.1 && app.status.0.contains("nothing downloaded"), "{}", app.status.0);
+
+        // Locking forgets the queue.
+        app.queue.push_back(stale);
+        let store = app.store.clone();
+        app.wipe();
+        assert!(app.queue.is_empty() && app.store.sessions.is_empty());
+        app.store = store;
+
+        // Deleting a session closes its login prompt.
+        app.connect(saved(&app, &id).clone());
+        assert!(app.prompt.is_some());
+        let now = saved(&app, &id).clone();
+        open_fake_tab(&mut app, &now, "h");
+
         // Deleting a session closes its tab.
         app.apply(Action::DeleteSession(id.clone()));
-        assert!(app.tabs.is_empty() && app.store.sessions.is_empty());
+        assert!(app.tabs.is_empty() && app.store.sessions.is_empty() && app.prompt.is_none());
         vault::lock();
     }
 }
