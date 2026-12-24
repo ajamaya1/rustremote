@@ -12,6 +12,7 @@ use rand::RngCore;
 use zeroize::Zeroize;
 
 use crate::decode::check_screen;
+#[cfg(not(target_os = "ios"))]
 use crate::prompt;
 use crate::tuning::{Quality, Tuning};
 
@@ -64,10 +65,12 @@ pub trait Credentials {
 }
 
 /// Prompts on the console.
+#[cfg(not(target_os = "ios"))]
 pub struct ConsoleCredentials {
     pub user_hint: Option<String>,
 }
 
+#[cfg(not(target_os = "ios"))]
 impl Credentials for ConsoleCredentials {
     fn mac_username(&mut self, vnc_offered: bool) -> Result<Option<String>> {
         if let Some(u) = self.user_hint.clone().filter(|u| !u.is_empty()) {

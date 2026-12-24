@@ -23,6 +23,7 @@ pub fn line_nonempty(msg: &str) -> Result<String> {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn password(msg: &str) -> Result<String> {
     Ok(rpassword::prompt_password(msg)?)
 }

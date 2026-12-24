@@ -19,30 +19,34 @@ path = "src/bin/rustremote/main.rs"
 
 [dependencies]
 anyhow = "1"
-minifb = "0.27"
 flate2 = "1"
 des = "0.8"
 aes = "0.8"
 md-5 = "0.10"
 num-bigint = "0.4"
 rand = "0.8"
-rpassword = "7"
-arboard = { version = "3", default-features = false }
-eframe = "0.31"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = { version = "0.5", features = ["all"] }
-raw-window-handle = "0.6"
 argon2 = "0.5"
 aes-gcm = "0.10"
 x25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 zeroize = "1"
 blake2 = "0.10"
-vt100 = "0.18.1"
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
 ed25519-dalek = { version = "3", default-features = false }
+
+# The desktop programs' windows, clipboard and terminal. The iPad app has its own
+# screens (ios/) and only uses the library.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+minifb = "0.27"
+rpassword = "7"
+arboard = { version = "3", default-features = false }
+eframe = "0.31"
+raw-window-handle = "0.6"
+vt100 = "0.18.1"
 
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }
@@ -55,10 +59,12 @@ webview2-com = "0.33"
 rfd = { version = "0.15", default-features = false }
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_WinRT", "Win32_Networking_WindowsWebServices", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 
-# Outside Windows, RDP uses IronRDP (pure Rust). Only what the app uses is
-# compiled in: no drive, printer, smart card, camera or microphone sharing.
 [target.'cfg(not(windows))'.dependencies]
 libc = "0.2"
+
+# Outside Windows, RDP uses IronRDP (pure Rust). Only what the app uses is
+# compiled in: no drive, printer, smart card, camera or microphone sharing.
+[target.'cfg(not(any(windows, target_os = "ios")))'.dependencies]
 tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
 ironrdp = { version = "0.19", features = ["client", "rustls", "client-sound", "client-clipboard", "client-gateway", "connector", "input", "cliprdr", "graphics", "session", "pdu"] }
 ironrdp-cliprdr-native = "0.10"
@@ -70,7 +76,7 @@ rfd = { version = "0.15", default-features = false }
 # Random-input tests of the protocol parsers (tests/fuzz_*.rs).
 proptest = { version = "1", default-features = false, features = ["std"] }
 
-[target.'cfg(not(windows))'.dev-dependencies]
+[target.'cfg(not(any(windows, target_os = "ios")))'.dev-dependencies]
 ironrdp = { version = "0.19", features = ["server"] }
 async-trait = "0.1"
 
