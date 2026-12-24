@@ -134,7 +134,7 @@ impl Write for Server {
 fn handshake(data: Vec<u8>, user: &str, password: &str) -> anyhow::Result<rfb::ServerInfo> {
     let mut server = Server { says: Cursor::new(data) };
     let mut creds = FixedCredentials { username: user.into(), password: password.into() };
-    bounded(SMALL, || rfb::handshake_io(&mut server, &mut creds, Quality::Auto))
+    bounded(SMALL, || rfb::handshake_io(&mut server, &mut creds, Quality::Auto, true))
 }
 
 fn server_init(w: u16, h: u16) -> Vec<u8> {
@@ -173,7 +173,7 @@ fn undamaged_handshakes_succeed() {
         let (m, user, password) = greeting(kind);
         let mut server = Server { says: Cursor::new(m) };
         let mut creds = FixedCredentials { username: user.into(), password: password.into() };
-        let info = rfb::handshake_io(&mut server, &mut creds, Quality::Auto).unwrap();
+        let info = rfb::handshake_io(&mut server, &mut creds, Quality::Auto, true).unwrap();
         assert_eq!((info.width, info.height, info.name.as_str()), (800, 600, "test"), "kind {kind}");
     }
 }
@@ -205,6 +205,15 @@ proptest! {
     #[test]
     fn random_handshake(version in prop_oneof![Just(&b"RFB 003.008\n"[..]), Just(&b"RFB 003.003\n"[..])], tail in bytes(300), user in prop_oneof![Just(""), Just("me")]) {
         let _ = handshake([version, &tail].concat(), user, "pw");
+    }
+
+    /// Random messages in the type 33 login.
+    #[test]
+    fn random_proving_login(first in bytes(600), rest in bytes(100)) {
+        let mut m = [&b"RFB 003.889\n"[..], &[1, 33], &(first.len() as u32).to_be_bytes()].concat();
+        m.extend(first);
+        m.extend(rest);
+        prop_assert!(handshake(m, "me", "pw").is_err());
     }
 }
 

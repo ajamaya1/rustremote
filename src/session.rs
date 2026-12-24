@@ -55,6 +55,13 @@ pub const RETRY_FOR: Duration = Duration::from_secs(600);
 /// A connector that reconnects with fixed credentials. `live`: only live
 /// video (Macs with Apple silicon), never the classic mode.
 pub fn connector(host: String, port: u16, username: String, password: String, quality: Quality, allow_public: bool, live: bool) -> Connector {
+    connector_with(host, port, username, password, quality, allow_public, live, false)
+}
+
+/// `connector`, where `allow_old_login` is passed on to `rfb::handshake_with`.
+/// Live video always uses the login that proves the Mac.
+#[allow(clippy::too_many_arguments)]
+pub fn connector_with(host: String, port: u16, username: String, password: String, quality: Quality, allow_public: bool, live: bool, allow_old_login: bool) -> Connector {
     let password = zeroize::Zeroizing::new(password);
     Arc::new(move || {
         let s = viewer::connect(&host, port)?;
@@ -69,7 +76,7 @@ pub fn connector(host: String, port: u16, username: String, password: String, qu
         }
         let mut s = s;
         let mut creds = FixedCredentials { username: username.clone(), password: password.to_string() };
-        let info = rfb::handshake(&mut s, &mut creds, quality)?;
+        let info = rfb::handshake_with(&mut s, &mut creds, quality, allow_old_login)?;
         Ok((s.into(), info))
     })
 }
