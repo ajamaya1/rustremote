@@ -370,6 +370,16 @@ mod sys {
         if unavailable().is_some() {
             return;
         }
+        // The keys only exist while the Mac is unlocked, so a locked one (a
+        // build over SSH) refuses. Asks the system itself, as an SSH login
+        // can't see the screen's session.
+        if make(false).is_err() {
+            let io = std::process::Command::new("/usr/sbin/ioreg").args(["-n", "Root", "-d1", "-a"]).output().unwrap();
+            let io: String = String::from_utf8_lossy(&io.stdout).split_whitespace().collect();
+            assert!(io.contains("<key>CGSSessionScreenIsLocked</key><true/>"), "the Secure Enclave made no key on an unlocked Mac");
+            eprintln!("NOT TESTED: the Secure Enclave needs an unlocked screen");
+            return;
+        }
         let (a, b) = (make(false).unwrap(), make(false).unwrap());
         let s = |salt: u8, ids: &[&[u8]]| super::open(&[salt; 32], ids).unwrap();
         assert_eq!(s(1, &[&a]).1, s(1, &[&a]).1);

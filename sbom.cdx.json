@@ -5,10 +5,10 @@
   "metadata": {
     "component": {
       "type": "application",
-      "name": "rustremote",
-      "version": "0.6.5"
+      "version": "0.6.9",
+      "name": "rustremote"
     },
-    "timestamp": "2026-12-23T03:49:09Z"
+    "timestamp": "2026-12-24T23:30:51Z"
   },
   "components": [
     {
@@ -222,6 +222,17 @@
     },
     {
       "type": "library",
+      "name": "block-buffer",
+      "version": "0.12.3",
+      "purl": "pkg:cargo/block-buffer@0.12.3",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "bytemuck",
       "version": "1.25.2",
       "purl": "pkg:cargo/bytemuck@1.25.2",
@@ -343,6 +354,17 @@
     },
     {
       "type": "library",
+      "name": "crypto-common",
+      "version": "0.2.2",
+      "purl": "pkg:cargo/crypto-common@0.2.2",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "ctr",
       "version": "0.9.2",
       "purl": "pkg:cargo/ctr@0.9.2",
@@ -409,6 +431,17 @@
     },
     {
       "type": "library",
+      "name": "digest",
+      "version": "0.11.3",
+      "purl": "pkg:cargo/digest@0.11.3",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "displaydoc",
       "version": "0.2.7",
       "purl": "pkg:cargo/displaydoc@0.2.7",
@@ -448,6 +481,28 @@
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ed25519",
+      "version": "3.0.0",
+      "purl": "pkg:cargo/ed25519@3.0.0",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "ed25519-dalek",
+      "version": "3.0.0",
+      "purl": "pkg:cargo/ed25519-dalek@3.0.0",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
         }
       ]
     },
@@ -687,6 +742,17 @@
       "name": "hmac",
       "version": "0.12.1",
       "purl": "pkg:cargo/hmac@0.12.1",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "hybrid-array",
+      "version": "0.4.16",
+      "purl": "pkg:cargo/hybrid-array@0.4.16",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -1312,8 +1378,8 @@
     {
       "type": "library",
       "name": "serde",
-      "version": "1.0.229",
-      "purl": "pkg:cargo/serde@1.0.229",
+      "version": "1.0.230",
+      "purl": "pkg:cargo/serde@1.0.230",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -1323,8 +1389,8 @@
     {
       "type": "library",
       "name": "serde_core",
-      "version": "1.0.229",
-      "purl": "pkg:cargo/serde_core@1.0.229",
+      "version": "1.0.230",
+      "purl": "pkg:cargo/serde_core@1.0.230",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -1334,8 +1400,8 @@
     {
       "type": "library",
       "name": "serde_derive",
-      "version": "1.0.229",
-      "purl": "pkg:cargo/serde_derive@1.0.229",
+      "version": "1.0.230",
+      "purl": "pkg:cargo/serde_derive@1.0.230",
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
@@ -1372,6 +1438,28 @@
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "sha2",
+      "version": "0.11.3",
+      "purl": "pkg:cargo/sha2@0.11.3",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "signature",
+      "version": "3.0.0",
+      "purl": "pkg:cargo/signature@3.0.0",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR MIT"
         }
       ]
     },
