@@ -48,6 +48,9 @@ struct OpenTab {
     inner: Box<dyn TabSession>,
     /// Last state written to the security log.
     logged: &'static str,
+    /// The host of the saved session when this was opened (empty if it wasn't
+    /// saved). `session.host` differs from it when opened over Tailscale.
+    saved_host: String,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -59,6 +62,7 @@ enum Action {
     /// Show the session's settings, also when a connection is in front.
     Edit(String),
     NewSession(Option<String>),
+    NewCredential,
     /// Open the editor with this new, not yet saved session.
     EditNew(Session),
     /// Connect, or end the connection if it is open (double-click).
@@ -113,8 +117,6 @@ pub struct App {
     tabs: Vec<OpenTab>,
     /// None = the Home (connection manager) tab.
     active_tab: Option<usize>,
-    /// When reconnecting a tab, the new connection replaces this slot.
-    replace_tab: Option<usize>,
     /// Hide the manager panels and go full screen around the active tab.
     focus_mode: bool,
     show_tree: bool,
@@ -165,6 +167,10 @@ impl App {
         vault_ui::watch_windows_lock(cc.egui_ctx.clone());
         // Real data arrives when the vault is unlocked (see VaultGate).
         crate::passkey::WINDOW.store(main_hwnd(cc), std::sync::atomic::Ordering::Relaxed);
+        Self::with_window(cc.egui_ctx.clone(), main_hwnd(cc))
+    }
+
+    fn with_window(ctx: egui::Context, parent_hwnd: isize) -> Self {
         let store = Store::default();
         let status = (String::new(), false);
         let edit_settings = store.settings.clone();
@@ -190,10 +196,9 @@ impl App {
             freerdp_cache: None,
             tabs: Vec::new(),
             active_tab: None,
-            replace_tab: None,
             focus_mode: false,
             show_tree: true,
-            parent_hwnd: main_hwnd(cc),
+            parent_hwnd,
             tab_log: None,
             updater: Default::default(),
             tab_menu_open: false,
@@ -201,7 +206,7 @@ impl App {
             tailscale: Default::default(),
             #[cfg(windows)]
             last_frame: std::time::Instant::now(),
-            ctx: cc.egui_ctx.clone(),
+            ctx,
         }
     }
 
@@ -227,7 +232,7 @@ impl App {
     }
 
     fn select(&mut self, sel: Selection) {
-        if sel == self.selection && self.edit_session.is_some() {
+        if sel == self.selection && (self.edit_session.is_some() || self.edit_cred.is_some()) {
             return; // keep what is being typed
         }
         self.autosave();
@@ -251,13 +256,18 @@ impl App {
         self.tabs.iter().position(|t| t.session.id == id)
     }
 
-    /// Unsaved edits of a saved session, or a new one worth keeping, are
-    /// saved before the editor shows something else.
+    /// Unsaved edits of a saved session or credential, or a new one worth
+    /// keeping, are saved before the editor shows something else.
     fn autosave(&mut self) {
-        let Some(s) = self.edit_session.clone() else { return };
-        if !matches!(self.selection, Selection::Session(_)) {
-            return;
+        match self.selection {
+            Selection::Session(_) => self.autosave_session(),
+            Selection::Credential(_) => self.autosave_credential(),
+            _ => {}
         }
+    }
+
+    fn autosave_session(&mut self) {
+        let Some(s) = self.edit_session.clone() else { return };
         let saved = self.store.sessions.iter().find(|x| x.id == s.id).map(json);
         let worth = match &saved {
             Some(old) => *old != json(&s) || !self.pw_buffer.is_empty(),
@@ -266,6 +276,33 @@ impl App {
         if worth {
             self.save_session(&s);
         }
+    }
+
+    fn autosave_credential(&mut self) {
+        let Some(c) = self.edit_cred.clone() else { return };
+        let typed = !self.pw_buffer.is_empty();
+        let worth = match self.store.credential(&c.id) {
+            Some(old) => typed || (&old.name, &old.username, &old.domain) != (&c.name, &c.username, &c.domain),
+            None => typed || !c.username.trim().is_empty() || !c.domain.trim().is_empty() || c.name != Credential::default().name,
+        };
+        if worth {
+            self.save_credential(&c);
+        }
+    }
+
+    /// The session as it is now: unsaved edits of it are saved first. A host
+    /// that differs from the saved one (Tailscale) is kept.
+    fn current(&mut self, session: Session) -> Session {
+        if self.edit_session.as_ref().is_none_or(|e| e.id != session.id) {
+            return session;
+        }
+        let before = self.store.sessions.iter().find(|s| s.id == session.id).map(|s| s.host.clone());
+        self.autosave();
+        let Some(mut now) = self.store.sessions.iter().find(|s| s.id == session.id).cloned() else { return session };
+        if before.is_some_and(|h| h != session.host) {
+            now.host = session.host;
+        }
+        now
     }
 
     // ---------- connecting ----------
@@ -285,7 +322,8 @@ impl App {
 
     /// `force_prompt`: ask for the login even if a password is saved
     /// ("Reconnect as…", e.g. after a rejected password).
-    fn connect_with(&mut self, mut session: Session, force_prompt: bool) {
+    fn connect_with(&mut self, session: Session, force_prompt: bool) {
+        let mut session = self.current(session);
         session.host = session.host.trim().to_string();
         if session.protocol == Protocol::CloudPc {
             // Microsoft's own page asks for the login.
@@ -324,7 +362,10 @@ impl App {
     }
 
     fn launch(&mut self, s: &Session, creds: ResolvedCreds) {
-        let slot = self.replace_tab.take();
+        // One tab per session: reconnecting replaces the old one. Looked up
+        // now, as tabs may have closed while the login prompt was open.
+        let slot = self.tab_of(&s.id);
+        let saved_host = self.store.sessions.iter().find(|x| x.id == s.id).map(|x| x.host.clone()).unwrap_or_default();
         let what = format!("session={} protocol={}", s.id, s.protocol.label());
         let mut managed = s.clone();
         let allowed = launch::enforce(rustremote::policy::get(), &mut managed);
@@ -338,13 +379,13 @@ impl App {
         if self.store.settings.open_in_tabs || !cfg!(windows) || s.protocol == Protocol::CloudPc {
             match self.open_tab(s, &creds) {
                 Ok(inner) => {
-                    let tab = OpenTab { session: s.clone(), inner, logged: "" };
+                    let tab = OpenTab { session: s.clone(), inner, logged: "", saved_host };
                     let i = match slot {
-                        Some(i) if i < self.tabs.len() => {
+                        Some(i) => {
                             self.tabs[i] = tab;
                             i
                         }
-                        _ => {
+                        None => {
                             self.tabs.push(tab);
                             self.tabs.len() - 1
                         }
@@ -411,14 +452,18 @@ impl App {
     fn reconnect_tab(&mut self, i: usize, ask_login: bool) {
         let Some(t) = self.tabs.get_mut(i) else { return };
         t.inner.disconnect();
-        let s = t.session.clone();
-        self.replace_tab = Some(i);
+        // The saved settings may have changed since the tab was opened.
+        let s = match self.store.sessions.iter().find(|x| x.id == t.session.id) {
+            Some(saved) => {
+                let mut s = saved.clone();
+                if s.host == t.saved_host {
+                    s.host = t.session.host.clone(); // opened over Tailscale
+                }
+                s
+            }
+            None => t.session.clone(),
+        };
         self.connect_with(s, ask_login);
-        // If connect() asked for a password, the prompt keeps replace_tab;
-        // if it failed outright, forget it.
-        if self.prompt.is_none() && self.replace_tab == Some(i) {
-            self.replace_tab = None;
-        }
     }
 
     fn set_focus_mode(&mut self, on: bool) {
@@ -663,12 +708,8 @@ impl App {
                     actions.push(Action::NewSession(None));
                 }
                 if ui.button("🔑 New credential").clicked() {
-                    let c = Credential::default();
                     self.active_tab = None;
-                    self.selection = Selection::Credential(c.id.clone());
-                    self.edit_cred = Some(c);
-                    self.edit_session = None;
-                    self.pw_buffer.zeroize();
+                    actions.push(Action::NewCredential);
                 }
                 if ui.button("⚙ Settings").clicked() {
                     self.active_tab = None;
@@ -951,7 +992,6 @@ impl App {
                 }
                 egui::Grid::new("conn_grid").num_columns(5).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
                     for (i, c) in self.connections.iter_mut().enumerate() {
-                        c.poll();
                         ui.label(format!("{}  {}", c.protocol.label(), c.name));
                         ui.weak(&c.target);
                         match c.status {
@@ -1024,6 +1064,7 @@ impl App {
                 || self.log_view.is_some()
                 || self.tab_menu_open
                 || self.transfer.is_open()
+                || self.folder_dialog.is_some()
                 || ctx.memory(|m| m.any_popup_open());
             if let Some(i) = active {
                 if let Some(t) = self.tabs.get_mut(i) {
@@ -1440,22 +1481,45 @@ impl App {
         }
     }
 
-    fn save_session(&mut self, s: &Session) {
-        if !self.pw_buffer.is_empty() && s.credential_id.is_none() {
-            let key = secrets::session_key(&s.id);
-            if let Err(e) = secrets::set(&key, &self.pw_buffer) {
-                self.error(format!("{e:#}"));
-                return;
-            }
-            self.pw_cache.insert(key, true);
-            self.pw_buffer.zeroize();
+    /// Saves the typed password, if any. On failure says why, so that the
+    /// other fields can still be saved.
+    fn save_password(&mut self, key: String) -> Option<String> {
+        if self.pw_buffer.is_empty() {
+            return None;
         }
+        if let Err(e) = secrets::set(&key, &self.pw_buffer) {
+            return Some(format!("Password not saved: {e:#}"));
+        }
+        self.pw_cache.insert(key, true);
+        self.pw_buffer.zeroize();
+        None
+    }
+
+    fn save_session(&mut self, s: &Session) {
+        let failed = if s.credential_id.is_none() { self.save_password(secrets::session_key(&s.id)) } else { None };
         match self.store.sessions.iter_mut().find(|x| x.id == s.id) {
             Some(existing) => *existing = s.clone(),
             None => self.store.sessions.push(s.clone()),
         }
         if self.save_store() {
-            self.info(format!("Saved \"{}\"", s.name));
+            match failed {
+                Some(e) => self.error(e),
+                None => self.info(format!("Saved \"{}\"", s.name)),
+            }
+        }
+    }
+
+    fn save_credential(&mut self, c: &Credential) {
+        let failed = self.save_password(secrets::credential_key(&c.id));
+        match self.store.credentials.iter_mut().find(|x| x.id == c.id) {
+            Some(existing) => *existing = c.clone(),
+            None => self.store.credentials.push(c.clone()),
+        }
+        if self.save_store() {
+            match failed {
+                Some(e) => self.error(e),
+                None => self.info(format!("Saved credential \"{}\"", c.name)),
+            }
         }
     }
 
@@ -1499,24 +1563,10 @@ impl App {
             ui.weak(format!("Used by: {}", users.join(", ")));
         }
         ui.add_space(12.0);
+        let mut deleted = false;
         ui.horizontal(|ui| {
             if ui.add(egui::Button::new(RichText::new("💾 Save").strong())).clicked() {
-                if !self.pw_buffer.is_empty() {
-                    match secrets::set(&key, &self.pw_buffer) {
-                        Ok(()) => {
-                            self.pw_cache.insert(key.clone(), true);
-                            self.pw_buffer.zeroize();
-                        }
-                        Err(e) => self.error(format!("{e:#}")),
-                    }
-                }
-                match self.store.credentials.iter_mut().find(|x| x.id == c.id) {
-                    Some(existing) => *existing = c.clone(),
-                    None => self.store.credentials.push(c.clone()),
-                }
-                if self.save_store() {
-                    self.info(format!("Saved credential \"{}\"", c.name));
-                }
+                self.save_credential(&c);
             }
             if is_saved {
                 ui.add_space(20.0);
@@ -1537,10 +1587,15 @@ impl App {
                     self.save_store();
                     self.info(format!("Deleted credential \"{}\"", c.name));
                     actions.push(Action::Select(Selection::None));
+                    deleted = true;
                 }
             }
         });
-        self.edit_cred = Some(c);
+        if deleted {
+            self.pw_buffer.zeroize(); // nothing left to save
+        } else {
+            self.edit_cred = Some(c);
+        }
     }
 
     fn settings_editor(&mut self, ui: &mut egui::Ui) {
@@ -1668,7 +1723,6 @@ impl App {
             });
         if cancel {
             self.prompt = None;
-            self.replace_tab = None;
         } else if go {
             let mut p = self.prompt.take().unwrap();
             if p.remember {
@@ -1681,13 +1735,8 @@ impl App {
                     }
                 }
             }
-            // Keep a typed username for next time on saved, non-shared sessions.
             if p.session.credential_id.is_none() && p.username != p.session.username {
-                if let Some(s) = self.store.sessions.iter_mut().find(|s| s.id == p.session.id) {
-                    s.username = p.username.clone();
-                    s.domain = p.domain.clone();
-                    self.save_store();
-                }
+                self.remember_username(&p.session.id, &p.username, &p.domain);
             }
             let creds = ResolvedCreds {
                 username: std::mem::take(&mut p.username),
@@ -1695,6 +1744,134 @@ impl App {
                 password: std::mem::take(&mut p.password),
             };
             self.launch(&p.session, creds);
+        }
+    }
+
+    /// Keeps a typed username for next time on saved, non-shared sessions.
+    fn remember_username(&mut self, id: &str, username: &str, domain: &str) {
+        let Some(s) = self.store.sessions.iter_mut().find(|s| s.id == id) else { return };
+        s.username = username.to_string();
+        s.domain = domain.to_string();
+        // Or the open editor would save the old name back.
+        if let Some(e) = self.edit_session.as_mut().filter(|e| e.id == id) {
+            e.username = username.to_string();
+            e.domain = domain.to_string();
+        }
+        self.save_store();
+    }
+
+    /// Ends the separate-window connections that have finished and removes
+    /// their temporary passwords and files.
+    fn poll_connections(&mut self) {
+        for c in &mut self.connections {
+            c.poll();
+        }
+    }
+
+    /// On exit: also remove the temporary passwords of connections still open.
+    fn cleanup_connections(&mut self) {
+        self.poll_connections();
+        launch::APP_EXITING.store(true, std::sync::atomic::Ordering::Relaxed);
+        for c in &mut self.connections {
+            if let Some(f) = c.on_exit.take() {
+                f();
+            }
+        }
+    }
+
+    fn apply(&mut self, a: Action) {
+        match a {
+            Action::Select(sel) => self.select(sel),
+            Action::Edit(id) => {
+                self.active_tab = None;
+                self.select(Selection::Session(id));
+            }
+            Action::Connect(s) => self.connect(s),
+            Action::Toggle(s) => match self.tab_of(&s.id) {
+                // A tab that ended starts again; a live one ends.
+                Some(i) if matches!(self.tabs[i].inner.status(), TabStatus::Closed(_)) => self.reconnect_tab(i, false),
+                Some(i) => self.close_tab(i),
+                None => self.connect(s),
+            },
+            Action::Disconnect(id) => {
+                if let Some(i) = self.tab_of(&id) {
+                    self.close_tab(i);
+                }
+            }
+            Action::Reconnect(id) => {
+                if let Some(i) = self.tab_of(&id) {
+                    self.reconnect_tab(i, false);
+                }
+            }
+            Action::ConnectAs(s) => self.connect_with(s, true),
+            Action::Show(id) => {
+                self.autosave();
+                self.active_tab = self.tab_of(&id);
+            }
+            Action::Move(id, group) => self.move_session(&id, &group),
+            Action::ConnectAll(group) => {
+                let mut list: Vec<Session> = self.store.sessions.iter().filter(|s| s.group == group && self.tab_of(&s.id).is_none()).cloned().collect();
+                list.sort_by_key(|s| s.name.to_lowercase());
+                self.queue.extend(list);
+            }
+            Action::DisconnectAll(group) => {
+                while let Some(i) = self.tabs.iter().position(|t| t.session.group == group && self.store.sessions.iter().any(|s| s.id == t.session.id)) {
+                    self.close_tab(i);
+                }
+            }
+            Action::FolderName(session, old) => self.folder_dialog = Some(FolderDialog { session, name: old.clone(), old }),
+            Action::AskDelete(id) => {
+                self.active_tab = None;
+                self.select(Selection::Session(id));
+                self.confirm_delete = true;
+            }
+            Action::NewSession(_) | Action::EditNew(_) => {
+                self.autosave();
+                let s = match a {
+                    Action::EditNew(s) => s,
+                    Action::NewSession(group) => Session { group: group.unwrap_or_default(), ..Session::default() },
+                    _ => unreachable!(),
+                };
+                self.active_tab = None;
+                self.selection = Selection::Session(s.id.clone());
+                self.edit_session = Some(s);
+                self.edit_cred = None;
+                self.pw_buffer.zeroize();
+                self.confirm_delete = false;
+            }
+            Action::NewCredential => {
+                self.autosave();
+                let c = Credential::default();
+                self.selection = Selection::Credential(c.id.clone());
+                self.edit_cred = Some(c);
+                self.edit_session = None;
+                self.pw_buffer.zeroize();
+                self.confirm_delete = false;
+            }
+            Action::Duplicate(id) => {
+                if let Some(orig) = self.store.sessions.iter().find(|s| s.id == id).cloned() {
+                    let copy = Session { id: store::new_id(), name: format!("{} (copy)", orig.name), ..orig };
+                    self.store.sessions.push(copy.clone());
+                    self.save_store();
+                    self.select(Selection::Session(copy.id));
+                }
+            }
+            Action::DeleteSession(id) => {
+                if let Some(i) = self.tab_of(&id) {
+                    self.close_tab(i);
+                }
+                let key = secrets::session_key(&id);
+                secrets::delete(&key);
+                #[cfg(windows)]
+                crate::cloudpc::forget(&id);
+                audit::log("session.deleted", &format!("session={id}"));
+                self.pw_cache.remove(&key);
+                self.store.sessions.retain(|s| s.id != id);
+                self.edit_session = None; // nothing left to save
+                self.save_store();
+                self.info("Session deleted.");
+                self.select(Selection::None);
+            }
         }
     }
 
@@ -1727,6 +1904,7 @@ impl eframe::App for App {
         if self.gate.is_unlocked() {
             self.autosave();
         }
+        self.cleanup_connections();
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -1757,6 +1935,11 @@ impl eframe::App for App {
             if let Some(n) = crate::vault_ui::take_notice() {
                 self.error(n);
             }
+        }
+        // Every frame, also when locked or the list isn't on screen.
+        self.poll_connections();
+        if self.connections.iter().any(|c| matches!(c.status, Status::Running)) {
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
         for t in &mut self.tabs {
             let now = match t.inner.status() {
@@ -1815,87 +1998,7 @@ impl eframe::App for App {
         }
 
         for a in actions {
-            match a {
-                Action::Select(sel) => self.select(sel),
-                Action::Edit(id) => {
-                    self.active_tab = None;
-                    self.select(Selection::Session(id));
-                }
-                Action::Connect(s) => self.connect(s),
-                Action::Toggle(s) => match self.tab_of(&s.id) {
-                    // A tab that ended starts again; a live one ends.
-                    Some(i) if matches!(self.tabs[i].inner.status(), TabStatus::Closed(_)) => self.reconnect_tab(i, false),
-                    Some(i) => self.close_tab(i),
-                    None => self.connect(s),
-                },
-                Action::Disconnect(id) => {
-                    if let Some(i) = self.tab_of(&id) {
-                        self.close_tab(i);
-                    }
-                }
-                Action::Reconnect(id) => {
-                    if let Some(i) = self.tab_of(&id) {
-                        self.reconnect_tab(i, false);
-                    }
-                }
-                Action::ConnectAs(s) => self.connect_with(s, true),
-                Action::Show(id) => {
-                    self.autosave();
-                    self.active_tab = self.tab_of(&id);
-                }
-                Action::Move(id, group) => self.move_session(&id, &group),
-                Action::ConnectAll(group) => {
-                    let mut list: Vec<Session> = self.store.sessions.iter().filter(|s| s.group == group && self.tab_of(&s.id).is_none()).cloned().collect();
-                    list.sort_by_key(|s| s.name.to_lowercase());
-                    self.queue.extend(list);
-                }
-                Action::DisconnectAll(group) => {
-                    while let Some(i) = self.tabs.iter().position(|t| t.session.group == group && self.store.sessions.iter().any(|s| s.id == t.session.id)) {
-                        self.close_tab(i);
-                    }
-                }
-                Action::FolderName(session, old) => self.folder_dialog = Some(FolderDialog { session, name: old.clone(), old }),
-                Action::AskDelete(id) => {
-                    self.active_tab = None;
-                    self.select(Selection::Session(id));
-                    self.confirm_delete = true;
-                }
-                Action::NewSession(_) | Action::EditNew(_) => {
-                    self.autosave();
-                    let s = match a {
-                        Action::EditNew(s) => s,
-                        Action::NewSession(group) => Session { group: group.unwrap_or_default(), ..Session::default() },
-                        _ => unreachable!(),
-                    };
-                    self.active_tab = None;
-                    self.selection = Selection::Session(s.id.clone());
-                    self.edit_session = Some(s);
-                    self.edit_cred = None;
-                    self.pw_buffer.zeroize();
-                    self.confirm_delete = false;
-                }
-                Action::Duplicate(id) => {
-                    if let Some(orig) = self.store.sessions.iter().find(|s| s.id == id).cloned() {
-                        let copy = Session { id: store::new_id(), name: format!("{} (copy)", orig.name), ..orig };
-                        self.store.sessions.push(copy.clone());
-                        self.save_store();
-                        self.select(Selection::Session(copy.id));
-                    }
-                }
-                Action::DeleteSession(id) => {
-                    let key = secrets::session_key(&id);
-                    secrets::delete(&key);
-                    #[cfg(windows)]
-                    crate::cloudpc::forget(&id);
-                    audit::log("session.deleted", &format!("session={id}"));
-                    self.pw_cache.remove(&key);
-                    self.store.sessions.retain(|s| s.id != id);
-                    self.edit_session = None; // nothing left to save
-                    self.save_store();
-                    self.info("Session deleted.");
-                    self.select(Selection::None);
-                }
-            }
+            self.apply(a);
         }
 
         // "Connect all": the next one once no login prompt is waiting.
@@ -1911,6 +2014,125 @@ impl eframe::App for App {
         if !self.connections.is_empty() || !self.tabs.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::{self, KdfParams, Vault};
+
+    const CHILD: &str = "RUSTREMOTE_APP_TEST";
+
+    struct FakeTab;
+    impl TabSession for FakeTab {
+        fn ui(&mut self, _: &mut egui::Ui, _: &TabHost) {}
+        fn status(&self) -> TabStatus {
+            TabStatus::Closed(None)
+        }
+        fn disconnect(&mut self) {}
+    }
+
+    /// The vault and the data folder are global to the process, so these
+    /// scenarios run in one of their own, away from the other tests.
+    #[test]
+    fn editor_and_tabs() {
+        let dir = std::env::temp_dir().join(format!("rr-app-{}", store::new_id()));
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "app::tests::scenarios", "--ignored", "--nocapture"])
+            .env("RUSTREMOTE_DATA_DIR", &dir)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn saved<'a>(app: &'a App, id: &str) -> &'a Session {
+        app.store.sessions.iter().find(|s| s.id == id).unwrap()
+    }
+
+    fn open_fake_tab(app: &mut App, s: &Session, host: &str) {
+        let session = Session { host: host.into(), ..s.clone() };
+        app.tabs.push(OpenTab { session, inner: Box::new(FakeTab), logged: "", saved_host: s.host.clone() });
+    }
+
+    #[test]
+    #[ignore]
+    fn scenarios() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let dir = store::data_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        vault::install(Vault::create(&dir, &store::new_id().repeat(2), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap());
+        let mut app = App::with_window(egui::Context::default(), 0);
+        let s = Session { name: "a".into(), host: "old-host".into(), ..Session::default() };
+        let id = s.id.clone();
+        app.store.sessions.push(s.clone());
+        assert!(app.save_store());
+        let edit = |app: &mut App, f: &dyn Fn(&mut Session)| {
+            app.select(Selection::Session(id.clone()));
+            f(app.edit_session.as_mut().unwrap());
+        };
+
+        // Connecting uses what is in the editor, and saves it.
+        edit(&mut app, &|e| e.host = "new-host".into());
+        app.connect(s.clone());
+        assert_eq!(app.prompt.take().unwrap().session.host, "new-host");
+        assert_eq!(saved(&app, &id).host, "new-host");
+
+        // A Tailscale address is kept.
+        edit(&mut app, &|e| e.notes = "n".into());
+        app.connect(Session { host: "100.64.0.1".into(), ..saved(&app, &id).clone() });
+        let p = app.prompt.take().unwrap();
+        assert_eq!((p.session.host.as_str(), p.session.notes.as_str()), ("100.64.0.1", "n"));
+
+        // Reconnecting a tab takes the saved settings, not the tab's old copy.
+        app.select(Selection::None);
+        let before = saved(&app, &id).clone();
+        open_fake_tab(&mut app, &before, "new-host");
+        app.store.sessions[0].username = "bob".into();
+        app.store.sessions[0].host = "third-host".into();
+        app.reconnect_tab(0, false);
+        let p = app.prompt.take().unwrap();
+        assert_eq!((p.session.host.as_str(), p.session.username.as_str()), ("third-host", "bob"));
+        app.close_tab(0);
+        let before = saved(&app, &id).clone();
+        open_fake_tab(&mut app, &before, "100.64.0.1");
+        app.reconnect_tab(0, false);
+        assert_eq!(app.prompt.take().unwrap().session.host, "100.64.0.1");
+
+        // A username typed at the login prompt survives the open editor.
+        edit(&mut app, &|_| {});
+        app.remember_username(&id, "carol", "corp");
+        app.select(Selection::None);
+        assert_eq!(saved(&app, &id).username, "carol");
+
+        // "New credential" keeps unsaved session edits.
+        edit(&mut app, &|e| e.notes = "kept".into());
+        app.apply(Action::NewCredential);
+        assert_eq!(saved(&app, &id).notes, "kept");
+
+        // An untouched new credential isn't saved; edits are.
+        app.select(Selection::None);
+        assert!(app.store.credentials.is_empty());
+        app.apply(Action::NewCredential);
+        app.edit_cred.as_mut().unwrap().username = "dan".into();
+        app.select(Selection::None);
+        let cred = app.store.credentials[0].id.clone();
+        app.select(Selection::Credential(cred.clone()));
+        app.edit_cred.as_mut().unwrap().domain = "corp".into();
+        app.pw_buffer = "secret".into();
+        app.apply(Action::NewSession(None));
+        assert_eq!(app.store.credentials[0].domain, "corp");
+        assert_eq!(secrets::get(&secrets::credential_key(&cred)).as_deref(), Some("secret"));
+
+        // Deleting a session closes its tab.
+        app.apply(Action::DeleteSession(id.clone()));
+        assert!(app.tabs.is_empty() && app.store.sessions.is_empty());
+        vault::lock();
     }
 }
 

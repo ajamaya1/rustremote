@@ -6,6 +6,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -105,6 +106,10 @@ pub enum Status {
     Running,
     Exited(Option<i32>),
 }
+
+/// Set when the app closes while connections are still running: their
+/// temporary passwords are removed, but cmd still needs its script.
+pub static APP_EXITING: AtomicBool = AtomicBool::new(false);
 
 pub struct Connection {
     pub name: String,
@@ -619,7 +624,9 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
             if let Some(k) = temp_key {
                 crate::secrets::delete(&k);
             }
-            let _ = std::fs::remove_file(&batch);
+            if !APP_EXITING.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_file(&batch);
+            }
         })),
     })
 }
