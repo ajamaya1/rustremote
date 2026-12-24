@@ -1,0 +1,11 @@
+# Security flags for every Windows build.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-Ccontrol-flow-guard=yes",
+    # No separate vcruntime DLL to plant or forget to update.
+    "-Ctarget-feature=+crt-static",
+    # Libraries linked into the exe load from System32 only.
+    "-Clink-arg=/DEPENDENTLOADFLAG:0x800",
+    # Hardware shadow stack, where the CPU has one.
+    "-Clink-arg=/CETCOMPAT",
+]

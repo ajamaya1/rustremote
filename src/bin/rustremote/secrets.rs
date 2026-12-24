@@ -1,0 +1,80 @@
+//! Password access. `session:` / `credential:` secrets live in the encrypted,
+//! unlocked vault (see vault.rs). `temp:` secrets (used by the SSH_ASKPASS
+//! helper, which is a separate process) stay in Windows Credential Manager.
+
+use anyhow::{anyhow, Result};
+use keyring::Entry;
+
+const SERVICE: &str = "RustRemote";
+
+pub fn session_key(id: &str) -> String {
+    format!("session:{id}")
+}
+
+pub fn credential_key(id: &str) -> String {
+    format!("credential:{id}")
+}
+
+/// "session:ab12" -> "session=ab12".
+fn audit_key(key: &str) -> String {
+    key.replacen(':', "=", 1)
+}
+
+fn in_vault(key: &str) -> bool {
+    key.starts_with("session:") || key.starts_with("credential:")
+}
+
+fn entry(key: &str) -> Result<Entry> {
+    Entry::new(SERVICE, key).map_err(|e| anyhow!("credential store: {e}"))
+}
+
+// Raw Credential Manager access (temp: keys and migration).
+pub fn cm_get(key: &str) -> Option<String> {
+    entry(key).ok()?.get_password().ok()
+}
+
+pub fn cm_set(key: &str, password: &str) -> Result<()> {
+    entry(key)?.set_password(password).map_err(|e| anyhow!("could not save password: {e}"))
+}
+
+pub fn cm_delete(key: &str) {
+    if let Ok(e) = entry(key) {
+        let _ = e.delete_credential();
+    }
+}
+
+pub fn get(key: &str) -> Option<String> {
+    if in_vault(key) {
+        crate::vault::with(|v| v.get_secret(key)).flatten()
+    } else {
+        cm_get(key)
+    }
+}
+
+pub fn set(key: &str, password: &str) -> Result<()> {
+    if in_vault(key) {
+        if rustremote::policy::get().no_saved_passwords {
+            return Err(anyhow!("Your organization's policy doesn't allow saving passwords."));
+        }
+        crate::vault::with(|v| {
+            v.set_secret(key, password);
+            crate::audit::log("password.saved", &audit_key(key));
+            v.save()
+        })
+        .ok_or_else(|| anyhow!("the vault is locked"))?
+    } else {
+        cm_set(key, password)
+    }
+}
+
+pub fn delete(key: &str) {
+    if in_vault(key) {
+        crate::vault::with(|v| {
+            v.delete_secret(key);
+            crate::audit::log("password.deleted", &audit_key(key));
+            let _ = v.save();
+        });
+    } else {
+        cm_delete(key);
+    }
+}

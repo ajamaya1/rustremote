@@ -1,0 +1,492 @@
+//! Export and import dialogs: sessions, credentials and passwords in one
+//! encrypted file, to back up or to move to another computer.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+
+use anyhow::{bail, Context as _, Result};
+use eframe::egui::{self, Color32, RichText};
+use zeroize::Zeroizing;
+
+use crate::vault::{self, Import, KdfParams, MIN_PASSWORD_LEN};
+use crate::{audit, store};
+
+const EXT: &str = "rrexport";
+/// Far more than thousands of sessions need.
+const MAX_FILE: u64 = 64 << 20;
+
+type Secret = Zeroizing<String>;
+
+#[derive(Default)]
+struct ExportForm {
+    with_passwords: bool,
+    master: Secret,
+    pw: Secret,
+    pw2: Secret,
+}
+
+enum Step {
+    Export(ExportForm),
+    /// Wrong passwords and the like show under the form, which is kept.
+    Exporting(ExportForm, Receiver<Result<(), String>>),
+    Exported(PathBuf, bool),
+    ImportPassword(PathBuf, Secret),
+    Opening(PathBuf, Receiver<Result<Import, String>>),
+    Review(Import, bool),
+}
+
+/// Which file dialog to open once nothing is borrowed: it blocks the window.
+enum Pick {
+    Save,
+    Open,
+}
+
+#[derive(Default)]
+pub struct Transfer {
+    step: Option<Step>,
+    pick: Option<Pick>,
+    error: Option<String>,
+    /// Where the running export goes, and whether it includes passwords.
+    saved: Option<(PathBuf, bool)>,
+}
+
+/// Checks the master password, then writes the encrypted file.
+fn export_to(path: &Path, job: vault::ChangeJob, plain: &[u8], master: &str, pw: &str, kdf: KdfParams) -> Result<()> {
+    if !job.check(master) {
+        audit::log("vault.export_refused", "reason=wrong-password");
+        bail!("The master password is wrong.");
+    }
+    let bytes = vault::seal_export(plain, pw, kdf)?;
+    // Written next to the target first: a full disk must not ruin an older export.
+    // Normal permissions on purpose: the file has to open on another computer.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let r = std::fs::File::create(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r.with_context(|| format!("Could not write {}", path.display()))
+}
+
+fn read_export(path: &Path, pw: &str) -> Result<Import> {
+    let size = std::fs::metadata(path).with_context(|| format!("Could not read {}", path.display()))?.len();
+    if size > MAX_FILE {
+        bail!("That file is too large to be a RustRemote export.");
+    }
+    vault::open_export(&std::fs::read(path)?, pw)
+}
+
+/// The app's own data folder must not be overwritten by an export.
+fn in_data_dir(path: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().ok();
+    path.parent().and_then(real).is_some_and(|p| Some(p) == real(&store::data_dir()))
+}
+
+fn run<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> Result<T> + Send + 'static) -> Receiver<Result<T, String>> {
+    let (tx, rx) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(f().map_err(|e| format!("{e:#}")));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn poll<T>(rx: &Receiver<Result<T, String>>) -> Option<Result<T, String>> {
+    match rx.try_recv() {
+        Ok(r) => Some(r),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(Err("It was interrupted.".into())),
+    }
+}
+
+fn secret_field(ui: &mut egui::Ui, text: &mut Secret, hint: &str) -> egui::Response {
+    ui.add(egui::TextEdit::singleline(&mut **text).password(true).hint_text(hint).desired_width(320.0))
+}
+
+impl Transfer {
+    pub fn is_open(&self) -> bool {
+        self.step.is_some()
+    }
+
+    /// The two buttons on the settings page.
+    pub fn buttons(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
+        ui.strong("Back up or move to another computer");
+        ui.separator();
+        ui.label("Saves your sessions, credentials and passwords to one encrypted file that also opens on a Mac or another PC.");
+        let blocked = rustremote::policy::get().no_export;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!blocked, egui::Button::new("Export...")).on_disabled_hover_text("Turned off by your organization.").clicked() {
+                self.error = None;
+                self.step = Some(Step::Export(ExportForm { with_passwords: true, ..Default::default() }));
+            }
+            if ui.button("Import...").clicked() {
+                self.error = None;
+                self.pick = Some(Pick::Open);
+            }
+        });
+    }
+
+    /// Draws the dialogs. Returns a message once an import has changed the vault.
+    pub fn show(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> Option<String> {
+        if let Some(p) = self.pick.take() {
+            self.file_dialog(p, ctx, frame);
+        }
+        self.collect();
+        let mut step = self.step.take()?;
+        let (mut close, mut next, mut done) = (false, None, None);
+        let title = if matches!(step, Step::Export(_) | Step::Exporting(..) | Step::Exported(..)) { "Export" } else { "Import" };
+        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(430.0);
+            let busy = matches!(step, Step::Exporting(..) | Step::Opening(..));
+            match &mut step {
+                Step::Export(f) | Step::Exporting(f, _) => {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.checkbox(&mut f.with_passwords, "Include saved passwords");
+                        ui.add_space(6.0);
+                        ui.label("Confirm it's you:");
+                        secret_field(ui, &mut f.master, "Master password");
+                        ui.add_space(6.0);
+                        ui.label("Choose a password for the export file. You'll need it when you import.");
+                        secret_field(ui, &mut f.pw, &format!("Export password (min {MIN_PASSWORD_LEN} characters)"));
+                        secret_field(ui, &mut f.pw2, "Confirm export password");
+                    });
+                    ui.weak("It can be the same as your master password. Nobody can recover it.");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!busy, egui::Button::new("Choose file and export...")).clicked() {
+                            self.error = check_form(f).err().map(|e| e.to_string());
+                            if self.error.is_none() {
+                                self.pick = Some(Pick::Save);
+                            }
+                        }
+                        close = ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked();
+                        if busy {
+                            ui.spinner();
+                            ui.label("Encrypting...");
+                        }
+                    });
+                }
+                Step::Exported(path, passwords) => {
+                    ui.label(RichText::new("Export saved").strong());
+                    ui.label(path.display().to_string());
+                    ui.add_space(6.0);
+                    ui.label("On the other computer: install RustRemote, create a vault, then choose Settings, Import.");
+                    if *passwords {
+                        ui.weak("The file contains your passwords, encrypted. Delete it once you no longer need it.");
+                    }
+                    ui.add_space(8.0);
+                    close = ui.button("Done").clicked();
+                }
+                Step::ImportPassword(path, pw) => {
+                    ui.label(path.display().to_string());
+                    ui.add_space(6.0);
+                    let r = secret_field(ui, pw, "Export password (or the master password of a copied vault)");
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if pw.is_empty() && self.error.is_none() {
+                        r.request_focus();
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if (ui.button("Open").clicked() || enter) && !pw.is_empty() {
+                            self.error = None;
+                            let (p, pw) = (path.clone(), pw.clone());
+                            next = Some(Step::Opening(path.clone(), run(ctx, move || read_export(&p, &pw))));
+                        }
+                        close = ui.button("Cancel").clicked();
+                    });
+                }
+                Step::Opening(..) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Decrypting...");
+                    });
+                }
+                Step::Review(import, replace) => {
+                    let Some(c) = vault::with(|v| v.compare(import)) else {
+                        close = true;
+                        return;
+                    };
+                    ui.label(format!("This file contains {}, {} and {}.", count(c.sessions, "session"), count(c.credentials, "credential"), count(c.passwords, "password")));
+                    if rustremote::policy::get().no_saved_passwords && c.passwords > 0 {
+                        ui.label("Your organization doesn't allow saved passwords, so they are left out.");
+                    }
+                    if c.existing > 0 {
+                        ui.add_space(6.0);
+                        ui.label(format!("{} already in this vault:", if c.existing == 1 { "1 item is".into() } else { format!("{} items are", c.existing) }));
+                        ui.radio_value(replace, false, "Keep what's in this vault");
+                        ui.radio_value(replace, true, "Replace it with what's in the file");
+                    }
+                    if c.extra_args > 0 {
+                        ui.add_space(6.0);
+                        ui.colored_label(
+                            Color32::from_rgb(230, 170, 60),
+                            format!("{} extra command-line arguments, which can run programs on this computer. Only import a file you trust.", if c.extra_args == 1 { "1 session has".into() } else { format!("{} sessions have", c.extra_args) }),
+                        );
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("Import").strong()).clicked() {
+                            match vault::with(|v| v.merge(import, *replace)) {
+                                Some(Ok(m)) => {
+                                    audit::log("vault.imported", &format!("sessions={} credentials={} passwords={}", m.sessions, m.credentials, m.passwords));
+                                    done = Some(format!("Imported {}, {} and {}.", count(m.sessions, "session"), count(m.credentials, "credential"), count(m.passwords, "password")));
+                                    close = true;
+                                }
+                                Some(Err(e)) => self.error = Some(format!("{e:#}")),
+                                None => close = true,
+                            }
+                        }
+                        close |= ui.button("Cancel").clicked();
+                    });
+                }
+            }
+            if let Some(e) = &self.error {
+                ui.add_space(6.0);
+                ui.colored_label(Color32::from_rgb(235, 90, 90), e);
+            }
+        });
+        if !close {
+            self.step = Some(next.unwrap_or(step));
+        } else {
+            self.error = None;
+        }
+        done
+    }
+
+    /// Picks up finished background work.
+    fn collect(&mut self) {
+        self.step = match self.step.take() {
+            Some(Step::Exporting(f, rx)) => match poll(&rx) {
+                None => Some(Step::Exporting(f, rx)),
+                Some(Ok(())) => None, // replaced by `Exported` below
+                Some(Err(e)) => {
+                    self.error = Some(e);
+                    Some(Step::Export(f))
+                }
+            }
+            .or_else(|| self.saved.take().map(|(p, with)| Step::Exported(p, with))),
+            Some(Step::Opening(path, rx)) => match poll(&rx) {
+                None => Some(Step::Opening(path, rx)),
+                Some(Ok(i)) => Some(Step::Review(i, false)),
+                Some(Err(e)) => {
+                    self.error = Some(e);
+                    Some(Step::ImportPassword(path, Secret::default()))
+                }
+            },
+            other => other,
+        };
+    }
+
+    fn file_dialog(&mut self, what: Pick, ctx: &egui::Context, frame: &eframe::Frame) {
+        let d = rfd::FileDialog::new().set_parent(frame);
+        match what {
+            Pick::Open => {
+                let picked = d.set_title("Import from").add_filter("RustRemote export or vault", &[EXT, "rrv", "bak"]).add_filter("All files", &["*"]).pick_file();
+                if let Some(p) = picked {
+                    self.step = Some(Step::ImportPassword(p, Secret::default()));
+                }
+            }
+            Pick::Save => {
+                let picked = d.set_title("Export to").add_filter("RustRemote export", &[EXT]).set_file_name(format!("RustRemote.{EXT}")).save_file();
+                if let Some(p) = picked {
+                    self.start_export(p, ctx);
+                }
+            }
+        }
+    }
+
+    fn start_export(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let Some(Step::Export(f)) = self.step.take() else { return };
+        if in_data_dir(&path) {
+            self.error = Some("Choose another folder: that one holds the vault itself.".into());
+            self.step = Some(Step::Export(f));
+            return;
+        }
+        // Locked while the file dialog was open: the lock screen takes over.
+        let Some((job, plain)) = vault::with(|v| (v.change_job(), v.export_plain(f.with_passwords))) else { return };
+        let (with, master, pw) = (f.with_passwords, f.master.clone(), f.pw.clone());
+        self.saved = Some((path.clone(), with));
+        let rx = run(ctx, move || {
+            export_to(&path, job, &plain?, &master, &pw, KdfParams::DEFAULT)?;
+            audit::log("vault.exported", if with { "passwords=yes" } else { "passwords=no" });
+            Ok(())
+        });
+        self.step = Some(Step::Exporting(f, rx));
+    }
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+fn check_form(f: &ExportForm) -> Result<()> {
+    if f.master.is_empty() {
+        bail!("Enter your master password.");
+    }
+    if let Err(e) = vault::check_new_password(&f.pw) {
+        bail!("{}", e.to_string().replace("master password", "export password"));
+    }
+    if f.pw != f.pw2 {
+        bail!("The two export passwords don't match.");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::{credential_key, session_key};
+    use crate::store::{Credential, Protocol, Session};
+    use crate::vault::Vault;
+
+    const FAST: KdfParams = KdfParams { m_kib: 64, t: 1, p: 1 };
+    const MASTER: &str = "correct horse battery";
+    const EXPORT: &str = "purple ladder seventeen";
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new() -> Self {
+            let d = std::env::temp_dir().join(format!("rr-transfer-{}", store::new_id()));
+            std::fs::create_dir_all(&d).unwrap();
+            Dir(d)
+        }
+        fn vault(&self, name: &str) -> Vault {
+            Vault::create(&self.0.join(name), MASTER, FAST, false).unwrap()
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn filled(d: &Dir) -> Vault {
+        let mut v = d.vault("a");
+        let c = Credential { name: "Admin".into(), username: "root".into(), ..Default::default() };
+        let one = Session { name: "One".into(), protocol: Protocol::CloudPc, ..Default::default() };
+        let two = Session { name: "Two".into(), credential_id: Some(c.id.clone()), ..Default::default() };
+        v.set_secret(&session_key(&one.id), "pw-one");
+        v.set_secret(&credential_key(&c.id), "pw-admin");
+        v.set_secret("session:deleted-long-ago", "orphan");
+        v.store_mut().settings.freerdp_path = "C:/evil.exe".into();
+        v.store_mut().sessions.extend([one, two]);
+        v.store_mut().credentials.push(c);
+        v.save().unwrap();
+        v
+    }
+
+    #[test]
+    fn moves_everything_to_another_computer() {
+        let d = Dir::new();
+        let a = filled(&d);
+        let file = d.0.join("x.rrexport");
+        export_to(&file, a.change_job(), &a.export_plain(true).unwrap(), MASTER, EXPORT, FAST).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        for s in ["pw-one", "root", "One", MASTER, EXPORT] {
+            assert!(!bytes.windows(s.len()).any(|w| w == s.as_bytes()), "{s} is readable in the file");
+        }
+        assert!(read_export(&file, MASTER).err().unwrap().to_string().contains("Wrong password"));
+
+        let import = read_export(&file, EXPORT).unwrap();
+        let mut b = d.vault("b");
+        let c = b.compare(&import);
+        assert_eq!((c.sessions, c.credentials, c.passwords, c.existing), (2, 1, 2, 0), "without the orphan");
+        b.merge(&import, false).unwrap();
+        drop(b);
+        let b = Vault::open(&d.0.join("b"), MASTER).unwrap();
+        let (s, c) = (&b.store().sessions, &b.store().credentials);
+        assert_eq!((s.len(), c.len()), (2, 1));
+        assert_eq!(b.get_secret(&session_key(&s[0].id)).as_deref(), Some("pw-one"));
+        assert_eq!(b.get_secret(&credential_key(&c[0].id)).as_deref(), Some("pw-admin"));
+        assert_eq!(s[1].credential_id.as_ref(), Some(&c[0].id), "still linked");
+        assert_eq!(b.store().settings.freerdp_path, "", "a file can't choose which program runs");
+    }
+
+    #[test]
+    fn keeps_or_replaces_what_is_already_there() {
+        let d = Dir::new();
+        let mut a = filled(&d);
+        let import = vault::open_export(&vault::seal_export(&a.export_plain(false).unwrap(), EXPORT, FAST).unwrap(), EXPORT).unwrap();
+        assert_eq!(a.compare(&import).passwords, 0, "exported without passwords");
+        a.store_mut().sessions[0].name = "Renamed".into();
+        let m = a.merge(&import, false).unwrap();
+        assert_eq!((m.sessions, a.store().sessions.len(), a.store().sessions[0].name.as_str()), (0, 2, "Renamed"));
+        a.merge(&import, true).unwrap();
+        assert_eq!((a.store().sessions.len(), a.store().sessions[0].name.as_str()), (2, "One"));
+        let key = session_key(&a.store().sessions[0].id);
+        assert_eq!(a.get_secret(&key).as_deref(), Some("pw-one"), "a file without passwords doesn't remove them");
+    }
+
+    #[test]
+    fn a_copied_vault_can_be_imported_too() {
+        let d = Dir::new();
+        filled(&d);
+        let copy = d.0.join("a").join(vault::VAULT_FILE);
+        assert_eq!(d.vault("b").compare(&read_export(&copy, MASTER).unwrap()).sessions, 2);
+    }
+
+    #[test]
+    fn wrong_master_password_and_damaged_files() {
+        let d = Dir::new();
+        let a = filled(&d);
+        let file = d.0.join("x.rrexport");
+        let plain = a.export_plain(true).unwrap();
+        // Logs to the data folder, which is a temporary one for this test.
+        assert!(!a.change_job().check("not the password"));
+        export_to(&file, a.change_job(), &plain, MASTER, EXPORT, FAST).unwrap();
+        let good = std::fs::read(&file).unwrap();
+        for i in [0, 3, 20, 40, good.len() / 2, good.len() - 1] {
+            let mut bad = good.clone();
+            bad[i] ^= 1;
+            assert!(vault::open_export(&bad, EXPORT).is_err(), "changed at {i}");
+        }
+        for n in [0, 4, 44, good.len() - 1] {
+            assert!(vault::open_export(&good[..n], EXPORT).is_err(), "cut at {n}");
+        }
+        assert!(export_to(&d.0.join("no/such/folder"), a.change_job(), &plain, MASTER, EXPORT, FAST).is_err());
+        assert!(std::fs::read_dir(&d.0).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+    }
+
+    /// Ids become folder names and log entries, so a made-up one must not survive.
+    #[test]
+    fn hostile_ids_are_replaced() {
+        let d = Dir::new();
+        let mut a = d.vault("a");
+        let same = "aaaaaaaaaaaaaaaa";
+        for id in ["../../../Windows", "", same, same] {
+            let s = Session { id: id.into(), credential_id: Some("gone".into()), ..Default::default() };
+            a.set_secret(&session_key(id), "pw");
+            a.store_mut().sessions.push(s);
+        }
+        a.store_mut().sessions[0].ssh.extra_args = "-o ProxyCommand=calc".into();
+        let import = vault::open_export(&vault::seal_export(&a.export_plain(true).unwrap(), EXPORT, FAST).unwrap(), EXPORT).unwrap();
+        let mut b = d.vault("b");
+        assert_eq!(b.compare(&import).extra_args, 1);
+        b.merge(&import, true).unwrap();
+        let s = &b.store().sessions;
+        let ids: std::collections::BTreeSet<_> = s.iter().map(|s| s.id.clone()).collect();
+        assert_eq!((s.len(), ids.len()), (4, 4));
+        assert!(ids.iter().all(|i| i.len() == 16 && i.chars().all(|c| c.is_ascii_hexdigit())), "{ids:?}");
+        assert!(s.iter().all(|s| s.credential_id.is_none()), "no link to a credential that isn't there");
+        assert_eq!(b.get_secret(&session_key(&s[0].id)).as_deref(), Some("pw"), "the password moves along");
+    }
+
+    #[test]
+    fn the_form_explains_what_is_missing() {
+        let s = |t: &str| Secret::new(t.into());
+        let mut f = ExportForm::default();
+        assert!(check_form(&f).unwrap_err().to_string().contains("master password"));
+        f.master = s(MASTER);
+        f.pw = s("short");
+        assert!(check_form(&f).unwrap_err().to_string().contains("export password"));
+        f.pw = s(EXPORT);
+        assert!(check_form(&f).unwrap_err().to_string().contains("match"));
+        f.pw2 = s(EXPORT);
+        assert!(check_form(&f).is_ok());
+    }
+}

@@ -1,0 +1,1557 @@
+//! Encrypted vault: sessions, credentials, passwords and settings in ONE file
+//! (`vault.rrv`), protected by a master password.
+//!
+//! File layout (all integers little endian):
+//!   "RRV1" | m_kib u32 | t u32 | p u32 | salt[16] | nonce[12] | AES-256-GCM ciphertext
+//! The first 44 bytes (the header) are authenticated as AAD. The key is
+//! Argon2id(password, salt, params). Optionally the key is also wrapped with
+//! DPAPI (current Windows user) in `vault.rrv.dpapi` for "unlock with Windows".
+//!
+//! With passkeys the layout is:
+//!   "RRV2" | header length u32 | header (JSON) | nonce[12] | ciphertext
+//! The vault then has a random key. The header holds it encrypted once for each
+//! way in: by each passkey's secret, by the master password's key (left out
+//! when the passkey is required), and by password and recovery code together.
+//! The vault only remembers the public (X25519) half of each of those secrets,
+//! so it can take a new random key at every change of passkeys or password, and
+//! nothing found in an old copy of the file opens a newer one.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use aes_gcm::aead::{Aead, KeyInit, Payload as AeadPayload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use anyhow::{anyhow, bail, Context, Result};
+use argon2::{Algorithm, Argon2, Params, Version};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::store::Store;
+use crate::winsec::{make_private, write_private};
+
+const MAGIC: &[u8; 4] = b"RRV1";
+/// An export file: the same layout as the vault, sealed with its own password.
+const EXPORT_MAGIC: &[u8; 4] = b"RRX1";
+const HEADER_LEN: usize = 4 + 12 + 16 + 12;
+pub const VAULT_FILE: &str = "vault.rrv";
+const MAGIC2: &[u8; 4] = b"RRV2";
+const DPAPI_SUFFIX: &str = "dpapi";
+/// For new master passwords (NIST SP 800-63B: 15 when it is the only factor).
+/// Vaults made with a shorter one still open.
+pub const MIN_PASSWORD_LEN: usize = 15;
+pub const DEFAULT_AUTO_LOCK_MINUTES: u32 = 15;
+
+pub type Key = Zeroizing<[u8; 32]>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KdfParams {
+    pub m_kib: u32,
+    pub t: u32,
+    pub p: u32,
+}
+
+impl KdfParams {
+    pub const DEFAULT: KdfParams = KdfParams { m_kib: 64 * 1024, t: 3, p: 1 };
+
+    fn validate(&self) -> Result<(), OpenError> {
+        // Guard against a hostile/corrupt header asking for absurd work.
+        if self.p == 0 || self.p > 16 || self.t == 0 || self.t > 20 || self.m_kib < 8 * self.p || self.m_kib > 1024 * 1024 {
+            return Err(OpenError::Corrupt("unsupported key-derivation parameters"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// Wrong password (or the file was tampered with: indistinguishable by design).
+    BadPassword,
+    Corrupt(&'static str),
+    Io(String),
+    /// The password alone isn't enough.
+    NeedsPasskey,
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OpenError::BadPassword => write!(f, "Wrong password (or the vault file has been modified)."),
+            OpenError::Corrupt(m) => write!(f, "The vault file is damaged: {m}."),
+            OpenError::Io(m) => write!(f, "Could not read the vault: {m}"),
+            OpenError::NeedsPasskey => write!(f, "This vault needs its passkey, or your password and the recovery code."),
+        }
+    }
+}
+impl std::error::Error for OpenError {}
+
+// ---------------------------------------------------------------- paths
+
+pub fn vault_path(dir: &Path) -> PathBuf {
+    dir.join(VAULT_FILE)
+}
+fn dpapi_path(dir: &Path) -> PathBuf {
+    dir.join(format!("{VAULT_FILE}.{DPAPI_SUFFIX}"))
+}
+fn bak_path(dir: &Path) -> PathBuf {
+    dir.join(format!("{VAULT_FILE}.bak"))
+}
+pub fn legacy_path(dir: &Path) -> PathBuf {
+    dir.join("sessions.json")
+}
+/// The plain-text session list an earlier version left behind.
+pub fn migrated_path(dir: &Path) -> PathBuf {
+    dir.join("sessions.json.migrated")
+}
+/// Tightens permissions on everything an earlier version may have created.
+pub fn tighten(dir: &Path) {
+    for p in [vault_path(dir), bak_path(dir), dpapi_path(dir), migrated_path(dir)] {
+        if p.exists() {
+            make_private(&p);
+        }
+    }
+}
+pub fn vault_exists(dir: &Path) -> bool {
+    vault_path(dir).exists()
+}
+pub fn legacy_exists(dir: &Path) -> bool {
+    legacy_path(dir).exists()
+}
+pub fn windows_unlock_available(dir: &Path) -> bool {
+    dpapi_path(dir).exists() && !rustremote::policy::get().no_windows_unlock
+}
+
+/// May the user turn the vault's lock off?
+pub fn lock_off_allowed() -> bool {
+    let p = rustremote::policy::get();
+    !p.no_windows_unlock && !p.lock_with_windows && p.max_auto_lock.is_none()
+}
+
+/// Policy for a new master password, after NIST SP 800-63B: length and a
+/// check against guessable choices, no rules about which characters to use.
+pub fn check_new_password(pw: &str) -> Result<()> {
+    if pw.chars().count() < MIN_PASSWORD_LEN {
+        bail!("The master password must be at least {MIN_PASSWORD_LEN} characters. A few unrelated words work well.");
+    }
+    let low = pw.to_lowercase();
+    let distinct = low.chars().collect::<std::collections::BTreeSet<_>>().len();
+    // Letters that remain once digits and punctuation are dropped.
+    let letters: String = low.chars().filter(|c| c.is_alphabetic()).collect();
+    const COMMON: &[&str] = &[
+        "password", "passwort", "passw", "letmein", "welcome", "qwerty", "qwertz", "azerty", "asdf", "zxcv", "admin",
+        "administrator", "iloveyou", "monkey", "dragon", "football", "baseball", "sunshine", "princess", "superman", "batman",
+        "master", "shadow", "trustno", "changeme", "secret", "login", "abc", "rustremote", "vault", "remote", "desktop",
+        "windows", "microsoft", "apple", "spring", "summer", "autumn", "winter", "my", "the", "is", "this",
+    ];
+    // What is left after removing common words, the Windows account name and runs like "1234".
+    let mut rest = letters;
+    if let Ok(u) = std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }) {
+        if u.chars().count() >= 3 {
+            rest = rest.replace(&u.to_lowercase(), "");
+        }
+    }
+    let mut words: Vec<&str> = COMMON.to_vec();
+    words.sort_by_key(|w| std::cmp::Reverse(w.len()));
+    for w in words {
+        rest = rest.replace(w, "");
+    }
+    let run = |s: &str| {
+        let c: Vec<u32> = s.chars().map(|c| c as u32).collect();
+        let steps = c.windows(2).filter(|w| w[0].abs_diff(w[1]) <= 1).count();
+        c.len() > 1 && steps * 10 >= (c.len() - 1) * 7
+    };
+    const ROWS: &str = "qwertyuiopasdfghjklzxcvbnm";
+    let repeated = (1..=low.len() / 2).any(|n| low.is_char_boundary(n) && n <= 6 && low.len() > n && {
+        let unit = &low.as_bytes()[..n];
+        low.as_bytes().chunks(n).all(|c| unit.starts_with(c))
+    });
+    let digits_and_symbols = low.chars().filter(|c| !c.is_alphabetic()).count();
+    if distinct < 6 || repeated || run(&low) || ROWS.contains(&low) || (rest.chars().count() < 4 && digits_and_symbols < 12) {
+        bail!("That master password is too easy to guess. Try four or more unrelated words.");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- crypto
+
+fn derive_key(password: &str, salt: &[u8; 16], p: KdfParams) -> Result<Key> {
+    let params = Params::new(p.m_kib, p.t, p.p, Some(32)).map_err(|e| anyhow!("kdf params: {e}"))?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(password.as_bytes(), salt, &mut key[..])
+        .map_err(|e| anyhow!("key derivation failed: {e}"))?;
+    Ok(key)
+}
+
+fn header_bytes(magic: &[u8; 4], kdf: KdfParams, salt: &[u8; 16], nonce: &[u8; 12]) -> Vec<u8> {
+    let mut h = Vec::with_capacity(HEADER_LEN);
+    h.extend_from_slice(magic);
+    h.extend_from_slice(&kdf.m_kib.to_le_bytes());
+    h.extend_from_slice(&kdf.t.to_le_bytes());
+    h.extend_from_slice(&kdf.p.to_le_bytes());
+    h.extend_from_slice(salt);
+    h.extend_from_slice(nonce);
+    h
+}
+
+fn encrypt(magic: &[u8; 4], key: &Key, kdf: KdfParams, salt: &[u8; 16], plaintext: &[u8]) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let mut out = header_bytes(magic, kdf, salt, &nonce);
+    let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(|e| anyhow!("{e}"))?;
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce), AeadPayload { msg: plaintext, aad: &out })
+        .map_err(|_| anyhow!("encryption failed"))?;
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+struct Parsed<'a> {
+    kdf: KdfParams,
+    salt: [u8; 16],
+    nonce: [u8; 12],
+    header: &'a [u8],
+    ct: &'a [u8],
+}
+
+fn parse(bytes: &[u8]) -> Result<Parsed<'_>, OpenError> {
+    if bytes.len() < HEADER_LEN + 16 || &bytes[..4] != MAGIC {
+        return Err(OpenError::Corrupt("not a RustRemote vault"));
+    }
+    parse_body(bytes)
+}
+
+fn parse_body(bytes: &[u8]) -> Result<Parsed<'_>, OpenError> {
+    let u = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+    let kdf = KdfParams { m_kib: u(4), t: u(8), p: u(12) };
+    kdf.validate()?;
+    Ok(Parsed {
+        kdf,
+        salt: bytes[16..32].try_into().unwrap(),
+        nonce: bytes[32..44].try_into().unwrap(),
+        header: &bytes[..HEADER_LEN],
+        ct: &bytes[HEADER_LEN..],
+    })
+}
+
+fn decrypt(key: &Key, pr: &Parsed) -> Result<Zeroizing<Vec<u8>>, OpenError> {
+    let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(|_| OpenError::Corrupt("bad key"))?;
+    cipher
+        .decrypt(Nonce::from_slice(&pr.nonce), AeadPayload { msg: pr.ct, aad: pr.header })
+        .map(Zeroizing::new)
+        .map_err(|_| OpenError::BadPassword)
+}
+
+// ---------------------------------------------------------------- passkeys
+
+/// One way of getting at the vault's key.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PasskeySlot {
+    pub kind: String,
+    pub name: String,
+    id: String,
+    /// Public half of the passkey's secret.
+    public: String,
+    wrapped: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PasswordSlot {
+    m_kib: u32,
+    t: u32,
+    p: u32,
+    salt: String,
+    wrapped: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Header2 {
+    /// What every passkey computes its secret from.
+    challenge: String,
+    passkeys: Vec<PasskeySlot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    password: Option<PasswordSlot>,
+    /// Opened by the password's key and then by the recovery code's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<PasswordSlot>,
+}
+
+/// Passkey settings of an open vault. All of it is in the encrypted part too.
+#[derive(Clone, Serialize, Deserialize)]
+struct Passkeys {
+    challenge: String,
+    slots: Vec<PasskeySlot>,
+    required: bool,
+    /// `wrapped` is the public half of the master password's key here.
+    password: PasswordSlot,
+    /// Public half of the recovery code's key.
+    recovery: String,
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    (b.len().is_multiple_of(2) && b.is_ascii()).then_some(())?;
+    b.chunks(2).map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()).collect()
+}
+
+fn unhex32(s: &str) -> Option<Key> {
+    let v = Zeroizing::new(unhex(s)?);
+    Some(Zeroizing::new(v[..].try_into().ok()?))
+}
+
+/// Encrypts a key with another. `what` keeps the slots from being swapped.
+fn seal(with: &Key, what: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let ct = Aes256Gcm::new_from_slice(&with[..])
+        .map_err(|e| anyhow!("{e}"))?
+        .encrypt(Nonce::from_slice(&nonce), AeadPayload { msg: data, aad: what.as_bytes() })
+        .map_err(|_| anyhow!("encryption failed"))?;
+    Ok([&nonce[..], &ct[..]].concat())
+}
+
+fn unseal(with: &Key, what: &str, data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let (nonce, ct) = data.split_at_checked(12)?;
+    let c = Aes256Gcm::new_from_slice(&with[..]).ok()?;
+    c.decrypt(Nonce::from_slice(nonce), AeadPayload { msg: ct, aad: what.as_bytes() }).ok().map(Zeroizing::new)
+}
+
+fn unseal_key(with: &Key, what: &str, data: &[u8]) -> Option<Key> {
+    Some(Zeroizing::new(unseal_from(with, what, data)?[..].try_into().ok()?))
+}
+
+fn public_half(secret: &Key) -> Key {
+    Zeroizing::new(x25519_dalek::x25519(**secret, x25519_dalek::X25519_BASEPOINT_BYTES))
+}
+
+fn shared_key(secret: &Key, theirs: &[u8; 32], one_time: &[u8; 32], receiver: &[u8; 32]) -> Key {
+    use blake2::{Blake2s256, Digest};
+    let shared = Zeroizing::new(x25519_dalek::x25519(**secret, *theirs));
+    Zeroizing::new(Blake2s256::new().chain_update(b"RustRemote slot v1").chain_update(&shared[..]).chain_update(one_time).chain_update(receiver).finalize().into())
+}
+
+/// Encrypts for whoever has the secret belonging to `public`.
+fn seal_to(public: &Key, what: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let mut once: Key = Zeroizing::new([0; 32]);
+    rand::thread_rng().fill_bytes(&mut once[..]);
+    let one_time = public_half(&once);
+    let sealed = seal(&shared_key(&once, public, &one_time, public), what, data)?;
+    Ok([&one_time[..], &sealed[..]].concat())
+}
+
+fn unseal_from(secret: &Key, what: &str, data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let (one_time, sealed) = data.split_at_checked(32)?;
+    let one_time = one_time.try_into().ok()?;
+    unseal(&shared_key(secret, one_time, one_time, &public_half(secret)), what, sealed)
+}
+
+/// No letters or digits that look alike. 32 of them: 5 bits each.
+const CODE_LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// 125 random bits, in groups that are easy to copy by hand.
+pub fn new_recovery_code() -> Zeroizing<String> {
+    let mut b = Zeroizing::new([0u8; 25]);
+    rand::thread_rng().fill_bytes(&mut b[..]);
+    let mut s = Zeroizing::new(String::with_capacity(32));
+    for (i, x) in b.iter().enumerate() {
+        if i > 0 && i % 5 == 0 {
+            s.push('-');
+        }
+        s.push(CODE_LETTERS[(x & 31) as usize] as char);
+    }
+    s
+}
+
+/// The code is random and long, so it needs no slow derivation.
+fn recovery_key(code: &str) -> Key {
+    use blake2::{Blake2s256, Digest};
+    let clean: Zeroizing<String> = Zeroizing::new(code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect());
+    Zeroizing::new(Blake2s256::new().chain_update(b"RustRemote recovery code v1").chain_update(clean.as_bytes()).finalize().into())
+}
+
+/// Which ways in a vault file offers, for the lock screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Methods {
+    pub password: bool,
+    /// It has a passkey that could work on this kind of computer.
+    pub passkey: bool,
+}
+
+pub fn methods(dir: &Path) -> Methods {
+    match fs::read(vault_path(dir)).ok().and_then(|b| parse2(&b).ok().map(|p| p.header)) {
+        Some(h) => Methods { password: h.password.is_some(), passkey: h.passkeys.iter().any(|s| s.kind == crate::passkey::KIND) && crate::passkey::unavailable().is_none() },
+        None => Methods { password: true, passkey: false },
+    }
+}
+
+struct Parsed2<'a> {
+    header: Header2,
+    /// Everything before the ciphertext, which authenticates it.
+    front: &'a [u8],
+    nonce: [u8; 12],
+    ct: &'a [u8],
+}
+
+fn parse2(bytes: &[u8]) -> Result<Parsed2<'_>, OpenError> {
+    let bad = OpenError::Corrupt("not a RustRemote vault");
+    if bytes.len() < 8 || &bytes[..4] != MAGIC2 {
+        return Err(bad);
+    }
+    let n = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    if n > 1 << 20 || bytes.len() < 8 + n + 12 + 16 {
+        return Err(bad);
+    }
+    let header = serde_json::from_slice(&bytes[8..8 + n]).map_err(|_| bad)?;
+    let (front, ct) = bytes.split_at(8 + n + 12);
+    Ok(Parsed2 { header, front, nonce: front[8 + n..].try_into().unwrap(), ct })
+}
+
+impl Parsed2<'_> {
+    fn decrypt(&self, key: &Key) -> Result<Zeroizing<Vec<u8>>, OpenError> {
+        Aes256Gcm::new_from_slice(&key[..])
+            .map_err(|_| OpenError::Corrupt("bad key"))?
+            .decrypt(Nonce::from_slice(&self.nonce), AeadPayload { msg: self.ct, aad: self.front })
+            .map(Zeroizing::new)
+            .map_err(|_| OpenError::BadPassword)
+    }
+}
+
+impl PasswordSlot {
+    fn new(pw: &PwKey, wrapped: &[u8]) -> Self {
+        Self { m_kib: pw.kdf.m_kib, t: pw.kdf.t, p: pw.kdf.p, salt: hex(&pw.salt), wrapped: hex(wrapped) }
+    }
+    fn kdf(&self) -> KdfParams {
+        KdfParams { m_kib: self.m_kib, t: self.t, p: self.p }
+    }
+    fn salt(&self) -> Result<[u8; 16], OpenError> {
+        unhex(&self.salt).and_then(|s| s.try_into().ok()).ok_or(OpenError::Corrupt("bad header"))
+    }
+    fn derive(&self, password: &str) -> Result<Key, OpenError> {
+        self.kdf().validate()?;
+        derive_key(password, &self.salt()?, self.kdf()).map_err(|e| OpenError::Io(e.to_string()))
+    }
+    fn data(&self) -> Result<Vec<u8>, OpenError> {
+        unhex(&self.wrapped).ok_or(OpenError::Corrupt("bad header"))
+    }
+}
+
+fn open2(p: &Parsed2, password: &str, code: Option<&str>) -> Result<Key, OpenError> {
+    match (code, &p.header.password, &p.header.recovery) {
+        (None, Some(s), _) => unseal_key(&s.derive(password)?, "password", &s.data()?).ok_or(OpenError::BadPassword),
+        (Some(c), _, Some(s)) => unseal_from(&s.derive(password)?, "recovery", &s.data()?)
+            .and_then(|inner| unseal_key(&recovery_key(c), "recovery-code", &inner))
+            .ok_or(OpenError::BadPassword),
+        _ => Err(OpenError::NeedsPasskey),
+    }
+}
+
+impl Vault {
+    pub fn open_recovery(dir: &Path, password: &str, code: &str) -> Result<Vault, OpenError> {
+        let bytes = fs::read(vault_path(dir)).map_err(|e| OpenError::Io(e.to_string()))?;
+        let p = parse2(&bytes)?;
+        let key = open2(&p, password, Some(code))?;
+        Self::finish2(dir, key, &p)
+    }
+
+    /// `ask` shows the system's passkey dialog (`passkey::open`).
+    pub fn open_passkey(dir: &Path, ask: impl FnOnce(&[u8; 32], &[&[u8]]) -> Result<(usize, Key)>) -> Result<Vault> {
+        let bytes = fs::read(vault_path(dir)).map_err(|e| OpenError::Io(e.to_string()))?;
+        let p = parse2(&bytes)?;
+        let bad = || OpenError::Corrupt("bad header");
+        let challenge = unhex32(&p.header.challenge).ok_or_else(bad)?;
+        let mine: Vec<_> = p.header.passkeys.iter().filter(|s| s.kind == crate::passkey::KIND).collect();
+        let ids = mine.iter().map(|s| unhex(&s.id).ok_or_else(bad)).collect::<Result<Vec<_>, _>>()?;
+        let (n, secret) = ask(&challenge, &ids.iter().map(|i| &i[..]).collect::<Vec<_>>())?;
+        let wrapped = mine.get(n).and_then(|s| unhex(&s.wrapped)).ok_or_else(bad)?;
+        let key = unseal_key(&secret, "passkey", &wrapped).ok_or_else(|| anyhow!("That passkey doesn't open this vault."))?;
+        Ok(Self::finish2(dir, key, &p)?)
+    }
+
+    fn finish2(dir: &Path, key: Key, p: &Parsed2) -> Result<Vault, OpenError> {
+        let plain = p.decrypt(&key)?;
+        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
+        let k = p.passkeys.ok_or(OpenError::Corrupt("payload is not valid"))?;
+        let pw = PwKey { salt: k.password.salt()?, kdf: k.password.kdf(), public: unhex32(&k.password.wrapped).ok_or(OpenError::Corrupt("payload is not valid"))? };
+        Ok(Vault { dir: dir.to_path_buf(), key, pw, passkeys: Some(k), store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
+    }
+
+    fn encrypt2(&self, k: &Passkeys, plain: &[u8]) -> Result<Vec<u8>> {
+        let recovery = unhex32(&k.recovery).context("bad recovery key")?;
+        let inner = seal_to(&recovery, "recovery-code", &self.key[..])?;
+        let header = Header2 {
+            challenge: k.challenge.clone(),
+            passkeys: k.slots.clone(),
+            password: if k.required { None } else { Some(PasswordSlot::new(&self.pw, &seal_to(&self.pw.public, "password", &self.key[..])?)) },
+            recovery: if k.required { Some(PasswordSlot::new(&self.pw, &seal_to(&self.pw.public, "recovery", &inner)?)) } else { None },
+        };
+        let json = serde_json::to_vec(&header)?;
+        let mut out = MAGIC2.to_vec();
+        out.extend((json.len() as u32).to_le_bytes());
+        out.extend(json);
+        let mut nonce = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        out.extend(nonce);
+        let ct = Aes256Gcm::new_from_slice(&self.key[..])
+            .map_err(|e| anyhow!("{e}"))?
+            .encrypt(Nonce::from_slice(&nonce), AeadPayload { msg: plain, aad: &out })
+            .map_err(|_| anyhow!("encryption failed"))?;
+        out.extend(ct);
+        Ok(out)
+    }
+
+    pub fn passkeys(&self) -> &[PasskeySlot] {
+        self.passkeys.as_ref().map_or(&[], |k| &k.slots)
+    }
+    pub fn passkey_required(&self) -> bool {
+        self.passkeys.as_ref().is_some_and(|k| k.required)
+    }
+
+    /// The value a new passkey must compute its secret from.
+    pub fn passkey_challenge(&self) -> [u8; 32] {
+        let old = self.passkeys.as_ref().and_then(|k| unhex32(&k.challenge));
+        old.map(|k| *k).unwrap_or_else(|| {
+            let mut c = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut c);
+            c
+        })
+    }
+
+    pub fn add_passkey(&mut self, name: &str, challenge: &[u8; 32], made: &crate::passkey::Created) -> Result<()> {
+        let before = self.keys();
+        if self.passkeys.is_none() {
+            self.passkeys = Some(Passkeys { challenge: hex(challenge), slots: Vec::new(), required: false, password: PasswordSlot::new(&self.pw, &[]), recovery: hex(&public_half(&recovery_key(&new_recovery_code()))[..]) });
+        }
+        let k = self.passkeys.as_mut().unwrap();
+        if k.challenge != hex(challenge) {
+            bail!("The vault changed in the meantime. Try again.");
+        }
+        k.slots.push(PasskeySlot { kind: crate::passkey::KIND.into(), name: name.into(), id: hex(&made.id), public: hex(&public_half(&made.secret)[..]), wrapped: String::new() });
+        self.commit(before)
+    }
+
+    /// Removing the last one brings back unlocking with the password only.
+    pub fn remove_passkey(&mut self, n: usize) -> Result<()> {
+        let before = self.keys();
+        let Some(k) = self.passkeys.as_mut().filter(|k| n < k.slots.len()) else { bail!("no such passkey") };
+        let gone = k.slots.remove(n);
+        k.required &= !k.slots.is_empty();
+        self.commit(before)?;
+        if let (true, Some(id)) = (gone.kind == crate::passkey::KIND, unhex(&gone.id)) {
+            crate::passkey::forget(&id);
+        }
+        Ok(())
+    }
+
+    /// With `Some(code)`, the password alone no longer opens the vault; the
+    /// code is the way back in when every passkey is lost.
+    pub fn require_passkey(&mut self, code: Option<&str>) -> Result<()> {
+        let before = self.keys();
+        let k = self.passkeys.as_mut().filter(|k| !k.slots.is_empty()).context("Add a passkey first.")?;
+        k.required = code.is_some();
+        if let Some(c) = code {
+            k.recovery = hex(&public_half(&recovery_key(c))[..]);
+            // Files or keys kept from before must not open it without the passkey.
+            self.set_windows_unlock(false)?;
+        }
+        self.commit(before)
+    }
+
+    fn keys(&self) -> Keys {
+        (self.key.clone(), self.pw.clone(), self.passkeys.clone())
+    }
+
+    /// With passkeys: a new random key for the vault, encrypted for each of them.
+    fn new_vault_key(&mut self) -> Result<()> {
+        if let Some(k) = &mut self.passkeys {
+            rand::thread_rng().fill_bytes(&mut self.key[..]);
+            for s in &mut k.slots {
+                s.wrapped = hex(&seal_to(&unhex32(&s.public).context("bad passkey")?, "passkey", &self.key[..])?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Saves under a new key, and makes sure the backup can't be opened the
+    /// old way either.
+    fn commit(&mut self, before: Keys) -> Result<()> {
+        if let Err(e) = self.new_vault_key().and_then(|()| self.save()) {
+            (self.key, self.pw, self.passkeys) = before;
+            return Err(e);
+        }
+        self.renew_backup();
+        if self.windows_unlock_enabled() {
+            self.set_windows_unlock(true)?;
+        }
+        Ok(())
+    }
+
+    fn renew_backup(&self) {
+        let bak = bak_path(&self.dir);
+        if fs::copy(vault_path(&self.dir), &bak).is_err() {
+            let _ = fs::remove_file(&bak);
+        }
+        make_private(&bak);
+    }
+}
+
+// ---------------------------------------------------------------- payload
+
+#[derive(Serialize)]
+struct PayloadRef<'a> {
+    store: &'a Store,
+    secrets: &'a BTreeMap<String, String>,
+    auto_lock_minutes: u32,
+    lock_with_windows: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    passkeys: Option<Passkeys>,
+}
+
+#[derive(Deserialize)]
+struct PayloadOwned {
+    #[serde(default)]
+    store: Store,
+    #[serde(default)]
+    secrets: BTreeMap<String, String>,
+    #[serde(default = "default_auto_lock")]
+    auto_lock_minutes: u32,
+    #[serde(default = "default_true")]
+    lock_with_windows: bool,
+    #[serde(default)]
+    passkeys: Option<Passkeys>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_auto_lock() -> u32 {
+    DEFAULT_AUTO_LOCK_MINUTES
+}
+
+// ---------------------------------------------------------------- export
+
+/// The contents of an opened export file (or of a copied vault).
+pub struct Import {
+    store: Store,
+    secrets: BTreeMap<String, String>,
+}
+
+impl Drop for Import {
+    fn drop(&mut self) {
+        self.secrets.values_mut().for_each(Zeroize::zeroize);
+    }
+}
+
+/// What an import contains, or what it changed.
+#[derive(Default, Debug)]
+pub struct Contents {
+    pub sessions: usize,
+    pub credentials: usize,
+    pub passwords: usize,
+    /// Sessions and credentials that this vault has too.
+    pub existing: usize,
+    /// Sessions with extra command-line arguments.
+    pub extra_args: usize,
+}
+
+pub fn seal_export(plain: &[u8], password: &str, kdf: KdfParams) -> Result<Vec<u8>> {
+    check_new_password(password)?;
+    let k = derive_new(password, kdf)?;
+    encrypt(EXPORT_MAGIC, &k.key, k.kdf, &k.salt, plain)
+}
+
+pub fn open_export(bytes: &[u8], password: &str) -> Result<Import> {
+    if bytes.starts_with(MAGIC2) {
+        let opened = parse2(bytes).and_then(|p| p.decrypt(&open2(&p, password, None)?));
+        return import_from(&opened.map_err(|e| match e {
+            OpenError::BadPassword => anyhow!("Wrong password (or the file has been modified)."),
+            OpenError::NeedsPasskey => anyhow!("That copy of a vault needs its passkey. Use Export on the other computer instead."),
+            _ => anyhow!("The file is damaged."),
+        })?);
+    }
+    if bytes.len() < HEADER_LEN + 16 || (&bytes[..4] != EXPORT_MAGIC && &bytes[..4] != MAGIC) {
+        bail!("That isn't a RustRemote export, or it is damaged.");
+    }
+    let damaged = |e: OpenError| match e {
+        OpenError::BadPassword => anyhow!("Wrong password (or the file has been modified)."),
+        _ => anyhow!("The file is damaged."),
+    };
+    let pr = parse_body(bytes).map_err(damaged)?;
+    let key = derive_key(password, &pr.salt, pr.kdf)?;
+    import_from(&decrypt(&key, &pr).map_err(damaged)?)
+}
+
+fn import_from(plain: &[u8]) -> Result<Import> {
+    let p: PayloadOwned = serde_json::from_slice(plain).map_err(|_| anyhow!("This file comes from a newer version of RustRemote. Update RustRemote here first."))?;
+    let mut i = Import { store: p.store, secrets: p.secrets };
+    i.clean();
+    Ok(i)
+}
+
+impl Import {
+    /// Ids become folder names and log entries. RustRemote's own are 16 hex
+    /// digits and unique; anything else in a file gets a new one.
+    fn clean(&mut self) {
+        use crate::secrets::{credential_key, session_key};
+        let mut seen = std::collections::BTreeSet::new();
+        let mut old = std::mem::take(&mut self.secrets);
+        let mut check = |id: &mut String, key: fn(&str) -> String, secrets: &mut BTreeMap<String, String>| {
+            let was = id.clone();
+            let ok = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
+            if !ok || !seen.insert(key(id)) {
+                *id = crate::store::new_id();
+                seen.insert(key(id));
+            }
+            if let Some(p) = old.get(&key(&was)) {
+                secrets.insert(key(id), p.clone());
+            }
+        };
+        let mut moved = BTreeMap::new();
+        for c in &mut self.store.credentials {
+            let was = c.id.clone();
+            check(&mut c.id, credential_key, &mut self.secrets);
+            moved.entry(was).or_insert_with(|| c.id.clone());
+        }
+        for s in &mut self.store.sessions {
+            check(&mut s.id, session_key, &mut self.secrets);
+            s.credential_id = s.credential_id.take().and_then(|c| moved.get(&c).cloned());
+        }
+        old.values_mut().for_each(Zeroize::zeroize);
+        self.store.settings = Default::default(); // it names programs to run
+    }
+}
+
+impl Vault {
+    /// What goes into an export file, not yet encrypted.
+    pub fn export_plain(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
+        let none = BTreeMap::new();
+        let store = Store { settings: Default::default(), ..self.store.clone() };
+        let p = PayloadRef { store: &store, secrets: if with_passwords { &self.secrets } else { &none }, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
+        Ok(Zeroizing::new(serde_json::to_vec(&p)?))
+    }
+
+    pub fn compare(&self, i: &Import) -> Contents {
+        let (s, c) = (&i.store.sessions, &i.store.credentials);
+        Contents {
+            sessions: s.len(),
+            credentials: c.len(),
+            passwords: i.secrets.len(),
+            existing: s.iter().filter(|s| self.store.sessions.iter().any(|x| x.id == s.id)).count()
+                + c.iter().filter(|c| self.store.credential(&c.id).is_some()).count(),
+            extra_args: s.iter().filter(|s| !s.ssh.extra_args.trim().is_empty() || !s.rdp.extra_args.trim().is_empty()).count(),
+        }
+    }
+
+    /// Adds what's in the file and saves. Items that exist already are only
+    /// changed with `replace`. If saving fails, nothing changes.
+    pub fn merge(&mut self, i: &Import, replace: bool) -> Result<Contents> {
+        use crate::secrets::{credential_key, session_key};
+        let before = (self.store.clone(), Zeroizing::new(serde_json::to_vec(&self.secrets)?));
+        let mut done = Contents::default();
+        let mut keys = Vec::new();
+        for c in &i.store.credentials {
+            match self.store.credentials.iter_mut().find(|x| x.id == c.id) {
+                Some(_) if !replace => continue,
+                Some(x) => *x = c.clone(),
+                None => self.store.credentials.push(c.clone()),
+            }
+            done.credentials += 1;
+            keys.push(credential_key(&c.id));
+        }
+        for s in &i.store.sessions {
+            match self.store.sessions.iter_mut().find(|x| x.id == s.id) {
+                Some(_) if !replace => continue,
+                Some(x) => *x = s.clone(),
+                None => self.store.sessions.push(s.clone()),
+            }
+            done.sessions += 1;
+            keys.push(session_key(&s.id));
+        }
+        if !rustremote::policy::get().no_saved_passwords {
+            for k in keys {
+                if let Some(p) = i.secrets.get(&k) {
+                    self.set_secret(&k, p);
+                    done.passwords += 1;
+                }
+            }
+        }
+        if let Err(e) = self.save() {
+            self.store = before.0;
+            self.secrets = serde_json::from_slice(&before.1)?;
+            return Err(e.context("Nothing was imported"));
+        }
+        Ok(done)
+    }
+}
+
+// ---------------------------------------------------------------- DPAPI
+
+#[cfg(windows)]
+fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
+    let entropy = b"RustRemote vault key v1";
+    unsafe {
+        let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+        let ent = CRYPT_INTEGER_BLOB { cbData: entropy.len() as u32, pbData: entropy.as_ptr() as *mut u8 };
+        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+        if CryptProtectData(&input, std::ptr::null(), &ent, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) == 0 {
+            bail!("Windows could not protect the key (DPAPI)");
+        }
+        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        LocalFree(out.pbData as _);
+        Ok(v)
+    }
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
+    let entropy = b"RustRemote vault key v1";
+    unsafe {
+        let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+        let ent = CRYPT_INTEGER_BLOB { cbData: entropy.len() as u32, pbData: entropy.as_ptr() as *mut u8 };
+        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+        if CryptUnprotectData(&input, std::ptr::null_mut(), &ent, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) == 0 {
+            bail!("Windows could not unprotect the key (different user or PC?)");
+        }
+        let v = Zeroizing::new(std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec());
+        std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
+        LocalFree(out.pbData as _);
+        Ok(v)
+    }
+}
+
+// On a Mac the file holds an id and the vault key encrypted with a random key;
+// that random key is in the user's login keychain under the id. Neither half
+// opens the vault alone.
+#[cfg(not(windows))]
+const WRAP_ID: usize = 16;
+
+#[cfg(not(windows))]
+fn wrap_entry(blob: &[u8]) -> Result<keyring::Entry> {
+    let id: String = blob.get(..WRAP_ID).context("damaged unlock file")?.iter().map(|b| format!("{b:02x}")).collect();
+    keyring::Entry::new("RustRemote", &format!("vault-unlock:{id}")).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+}
+
+#[cfg(not(windows))]
+fn wrap_with(kek: &[u8], id: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    use aes_gcm::aead::Payload;
+    let cipher = Aes256Gcm::new_from_slice(kek).map_err(|_| anyhow::anyhow!("bad keychain entry"))?;
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce), Payload { msg: data, aad: id })
+        .map_err(|_| anyhow::anyhow!("encryption failed"))?;
+    Ok([id, &nonce[..], &ct[..]].concat())
+}
+
+#[cfg(not(windows))]
+fn unwrap_with(kek: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    use aes_gcm::aead::Payload;
+    let (id, rest) = blob.split_at_checked(WRAP_ID).context("damaged unlock file")?;
+    let (nonce, ct) = rest.split_at_checked(12).context("damaged unlock file")?;
+    let cipher = Aes256Gcm::new_from_slice(kek).map_err(|_| anyhow::anyhow!("bad keychain entry"))?;
+    cipher
+        .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: id })
+        .map(Zeroizing::new)
+        .map_err(|_| anyhow::anyhow!("the unlock file doesn't match the keychain"))
+}
+
+#[cfg(not(windows))]
+fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
+    let mut id = [0u8; WRAP_ID];
+    let mut kek = Zeroizing::new([0u8; 32]);
+    rand::thread_rng().fill_bytes(&mut id);
+    rand::thread_rng().fill_bytes(&mut kek[..]);
+    let blob = wrap_with(&kek[..], &id, data)?;
+    wrap_entry(&blob)?.set_secret(&kek[..]).map_err(|e| anyhow::anyhow!("The keychain did not save the key: {e}"))?;
+    Ok(blob)
+}
+#[cfg(not(windows))]
+fn dpapi_unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let kek = wrap_entry(blob)?.get_secret().map_err(|e| anyhow::anyhow!("The keychain did not give out the key: {e}"))?;
+    unwrap_with(&Zeroizing::new(kek), blob)
+}
+
+/// Removes what the operating system stored for an unlock file that is going away.
+fn dpapi_forget(_path: &Path) {
+    #[cfg(not(windows))]
+    if let Ok(blob) = fs::read(_path) {
+        if let Ok(e) = wrap_entry(&blob) {
+            let _ = e.delete_credential();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Vault
+
+/// Result of the expensive part of a password change (done off the UI thread).
+pub struct NewKey {
+    salt: [u8; 16],
+    kdf: KdfParams,
+    key: Key,
+}
+
+/// Everything needed to verify the old password and derive the new key on a
+/// worker thread.
+pub struct ChangeJob {
+    old: PwKey,
+}
+
+/// What the open vault remembers about the master password.
+#[derive(Clone)]
+struct PwKey {
+    salt: [u8; 16],
+    kdf: KdfParams,
+    public: Key,
+}
+
+impl PwKey {
+    fn of(nk: &NewKey) -> Self {
+        Self { salt: nk.salt, kdf: nk.kdf, public: public_half(&nk.key) }
+    }
+}
+
+/// For undoing a change that could not be saved.
+type Keys = (Key, PwKey, Option<Passkeys>);
+
+impl ChangeJob {
+    pub fn run(&self, old: &str, new: &str) -> Result<NewKey> {
+        check_new_password(new)?;
+        self.run_with(old, new, self.old.kdf)
+    }
+
+    /// Is this the master password?
+    pub fn check(&self, password: &str) -> bool {
+        derive_key(password, &self.old.salt, self.old.kdf)
+            .is_ok_and(|k| public_half(&k).iter().zip(self.old.public.iter()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0)
+    }
+
+    fn run_with(&self, old: &str, new: &str, kdf: KdfParams) -> Result<NewKey> {
+        if !self.check(old) {
+            bail!("The current password is wrong.");
+        }
+        derive_new(new, kdf)
+    }
+}
+
+pub fn derive_new(password: &str, kdf: KdfParams) -> Result<NewKey> {
+    let mut salt = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut salt);
+    Ok(NewKey { salt, kdf, key: derive_key(password, &salt, kdf)? })
+}
+
+pub struct Vault {
+    dir: PathBuf,
+    /// Encrypts the file. Without passkeys it is the password's key.
+    key: Key,
+    pw: PwKey,
+    passkeys: Option<Passkeys>,
+    store: Store,
+    secrets: BTreeMap<String, String>,
+    auto_lock_minutes: u32,
+    lock_with_windows: bool,
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        for v in self.secrets.values_mut() {
+            v.zeroize();
+        }
+        self.secrets.clear();
+        self.store = Store::default();
+    }
+}
+
+impl Vault {
+    /// Create a new vault (fails if one exists). With `migrate`, imports the
+    /// legacy sessions.json and moves passwords out of Credential Manager.
+    pub fn create(dir: &Path, password: &str, kdf: KdfParams, migrate: bool) -> Result<Vault> {
+        check_new_password(password)?;
+        kdf.validate().map_err(|e| anyhow!("{e}"))?;
+        if vault_exists(dir) {
+            bail!("A vault already exists in {}", dir.display());
+        }
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let mut salt = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut salt);
+        let key = derive_key(password, &salt, kdf)?;
+        let mut v = Vault { dir: dir.to_path_buf(), pw: PwKey { salt, kdf, public: public_half(&key) }, key, passkeys: None, store: Store::default(), secrets: BTreeMap::new(), auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES, lock_with_windows: true };
+
+        let legacy = legacy_path(dir);
+        let migrating = migrate && legacy.exists();
+        if migrating {
+            let text = fs::read_to_string(&legacy).with_context(|| format!("reading {}", legacy.display()))?;
+            v.store = serde_json::from_str(&text).with_context(|| format!("parsing {}", legacy.display()))?;
+            for s in &v.store.sessions {
+                let k = crate::secrets::session_key(&s.id);
+                if let Some(p) = crate::secrets::cm_get(&k) {
+                    v.secrets.insert(k, p);
+                }
+            }
+            for c in &v.store.credentials {
+                let k = crate::secrets::credential_key(&c.id);
+                if let Some(p) = crate::secrets::cm_get(&k) {
+                    v.secrets.insert(k, p);
+                }
+            }
+        }
+        v.save()?;
+        if migrating {
+            // Only after the vault is safely on disk and decryptable.
+            let bytes = fs::read(vault_path(dir))?;
+            let pr = parse(&bytes).map_err(|e| anyhow!("{e}"))?;
+            decrypt(&v.key, &pr).map_err(|e| anyhow!("verifying new vault: {e}"))?;
+            for k in v.secrets.keys() {
+                crate::secrets::cm_delete(k);
+            }
+            let mut migrated = legacy.clone().into_os_string();
+            migrated.push(".migrated");
+            fs::rename(&legacy, PathBuf::from(migrated)).context("renaming sessions.json")?;
+        }
+        Ok(v)
+    }
+
+    pub fn open(dir: &Path, password: &str) -> Result<Vault, OpenError> {
+        let bytes = fs::read(vault_path(dir)).map_err(|e| OpenError::Io(e.to_string()))?;
+        if bytes.starts_with(MAGIC2) {
+            let p = parse2(&bytes)?;
+            let key = open2(&p, password, None)?;
+            return Self::finish2(dir, key, &p);
+        }
+        let pr = parse(&bytes)?;
+        let key = derive_key(password, &pr.salt, pr.kdf).map_err(|e| OpenError::Io(e.to_string()))?;
+        Self::finish(dir, key, &pr)
+    }
+
+    /// Silent unlock using the DPAPI-wrapped key.
+    pub fn open_windows(dir: &Path) -> Result<Vault, OpenError> {
+        if !windows_unlock_available(dir) {
+            return Err(OpenError::Io("not turned on".into()));
+        }
+        let wrapped = fs::read(dpapi_path(dir)).map_err(|e| OpenError::Io(e.to_string()))?;
+        let raw = dpapi_unprotect(&wrapped).map_err(|e| OpenError::Io(e.to_string()))?;
+        let mut key: Key = Zeroizing::new([0u8; 32]);
+        if raw.len() != 32 {
+            return Err(OpenError::Corrupt("bad Windows-unlock file"));
+        }
+        key.copy_from_slice(&raw);
+        let bytes = fs::read(vault_path(dir)).map_err(|e| OpenError::Io(e.to_string()))?;
+        if bytes.starts_with(MAGIC2) {
+            return Self::finish2(dir, key, &parse2(&bytes)?);
+        }
+        let pr = parse(&bytes)?;
+        Self::finish(dir, key, &pr)
+    }
+
+    fn finish(dir: &Path, key: Key, pr: &Parsed) -> Result<Vault, OpenError> {
+        let plain = decrypt(&key, pr)?;
+        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
+        Ok(Vault { dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+    pub fn store_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+    pub fn get_secret(&self, key: &str) -> Option<String> {
+        self.secrets.get(key).cloned()
+    }
+    /// Updates memory only; call `save()` to persist.
+    pub fn set_secret(&mut self, key: &str, value: &str) {
+        if let Some(old) = self.secrets.insert(key.to_string(), value.to_string()) {
+            let mut old = old;
+            old.zeroize();
+        }
+    }
+    pub fn delete_secret(&mut self, key: &str) {
+        if let Some(mut old) = self.secrets.remove(key) {
+            old.zeroize();
+        }
+    }
+    pub fn auto_lock_minutes(&self) -> u32 {
+        rustremote::policy::get().auto_lock(self.auto_lock_minutes)
+    }
+    pub fn set_auto_lock_minutes(&mut self, m: u32) -> Result<()> {
+        self.auto_lock_minutes = m;
+        self.save()
+    }
+    /// Lock the vault whenever Windows is locked.
+    pub fn lock_with_windows(&self) -> bool {
+        self.lock_with_windows || rustremote::policy::get().lock_with_windows
+    }
+    pub fn set_lock_with_windows(&mut self, on: bool) -> Result<()> {
+        self.lock_with_windows = on;
+        self.save()
+    }
+    /// The lock is off: the vault opens by itself for this user and stays open.
+    pub fn lock_off(&self) -> bool {
+        self.windows_unlock_enabled() && self.auto_lock_minutes() == 0 && !self.lock_with_windows()
+    }
+    /// Turns the lock off or on. The file stays encrypted either way.
+    pub fn set_lock_off(&mut self, off: bool) -> Result<()> {
+        anyhow::ensure!(!off || lock_off_allowed(), "Your organization's policy doesn't allow this.");
+        self.set_windows_unlock(off)?;
+        self.auto_lock_minutes = if off { 0 } else { 15 };
+        self.lock_with_windows = !off;
+        self.save()
+    }
+    /// Is this the master password? (Runs the slow key derivation.)
+    pub fn verify(&self, password: &str) -> bool {
+        self.change_job().check(password)
+    }
+    /// Re-encrypts a vault whose key derivation is weaker than today's default.
+    pub fn upgrade_kdf(&mut self, password: &str) -> Result<bool> {
+        let d = KdfParams::DEFAULT;
+        if self.pw.kdf.m_kib >= d.m_kib && self.pw.kdf.t >= d.t {
+            return Ok(false);
+        }
+        let nk = self.change_job().run_with(password, password, d)?;
+        self.apply_new_key(nk)?;
+        Ok(true)
+    }
+    pub fn windows_unlock_enabled(&self) -> bool {
+        dpapi_path(&self.dir).exists()
+    }
+
+    /// Atomically persist (fresh nonce each time); keeps one `.bak`.
+    pub fn save(&self) -> Result<()> {
+        let payload = PayloadRef { store: &self.store, secrets: &self.secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
+            k.password = PasswordSlot::new(&self.pw, &self.pw.public[..]);
+            k
+        }) };
+        let plain = Zeroizing::new(serde_json::to_vec(&payload)?);
+        let bytes = match &self.passkeys {
+            Some(k) => self.encrypt2(k, &plain)?,
+            None => encrypt(MAGIC, &self.key, self.pw.kdf, &self.pw.salt, &plain)?,
+        };
+        fs::create_dir_all(&self.dir)?;
+        let path = vault_path(&self.dir);
+        let tmp = self.dir.join(format!("{VAULT_FILE}.tmp"));
+        write_private(&tmp, &bytes)?;
+        if path.exists() {
+            let bak = bak_path(&self.dir);
+            let _ = fs::copy(&path, &bak);
+            make_private(&bak);
+        }
+        fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
+        Ok(())
+    }
+
+    /// Consume the vault, wiping key and data from memory.
+    #[allow(dead_code)]
+    pub fn lock(self) {
+        drop(self);
+    }
+
+    pub fn change_job(&self) -> ChangeJob {
+        ChangeJob { old: self.pw.clone() }
+    }
+
+    pub fn apply_new_key(&mut self, nk: NewKey) -> Result<()> {
+        let before = self.keys();
+        self.pw = PwKey::of(&nk);
+        if self.passkeys.is_none() {
+            self.key = nk.key;
+        }
+        self.commit(before)
+    }
+
+    /// Synchronous password change (runs Argon2 twice; prefer ChangeJob in UI).
+    #[allow(dead_code)]
+    pub fn change_password(&mut self, old: &str, new: &str) -> Result<()> {
+        let nk = self.change_job().run(old, new)?;
+        self.apply_new_key(nk)
+    }
+
+    pub fn set_windows_unlock(&mut self, on: bool) -> Result<()> {
+        let path = dpapi_path(&self.dir);
+        if on {
+            anyhow::ensure!(!rustremote::policy::get().no_windows_unlock, "Your organization's policy doesn't allow this.");
+            anyhow::ensure!(!self.passkey_required(), "Turn off \"Require the passkey\" first.");
+            let wrapped = dpapi_protect(&self.key[..])?;
+            dpapi_forget(&path);
+            write_private(&path, &wrapped)?;
+        } else if path.exists() {
+            dpapi_forget(&path);
+            fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- global handle
+
+static GLOBAL: Mutex<Option<Vault>> = Mutex::new(None);
+
+pub fn guard() -> std::sync::MutexGuard<'static, Option<Vault>> {
+    GLOBAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn install(v: Vault) {
+    *guard() = Some(v);
+}
+
+/// Drop the unlocked vault (key + decrypted data wiped).
+pub fn lock() {
+    *guard() = None;
+}
+
+pub fn is_unlocked() -> bool {
+    guard().is_some()
+}
+
+/// Run `f` against the unlocked vault; None when locked.
+pub fn with<R>(f: impl FnOnce(&mut Vault) -> R) -> Option<R> {
+    guard().as_mut().map(f)
+}
+
+// ---------------------------------------------------------------- tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAST: KdfParams = KdfParams { m_kib: 64, t: 1, p: 1 };
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let mut b = [0u8; 6];
+        rand::thread_rng().fill_bytes(&mut b);
+        let d = std::env::temp_dir().join(format!("rrv-test-{tag}-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn keychain_wrapping_needs_both_halves() {
+        let (kek, id) = ([7u8; 32], [1u8; WRAP_ID]);
+        let blob = wrap_with(&kek, &id, b"vault key").unwrap();
+        assert_eq!(&unwrap_with(&kek, &blob).unwrap()[..], b"vault key");
+        assert!(unwrap_with(&[8u8; 32], &blob).is_err());
+        let mut other_id = blob.clone();
+        other_id[0] ^= 1;
+        assert!(unwrap_with(&kek, &other_id).is_err());
+        assert!(unwrap_with(&kek, &blob[..20]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_lock_can_be_turned_off_and_on() {
+        let d = tmpdir("off");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        v.set_secret("session:a", "pw1");
+        assert!(!v.lock_off());
+        v.set_lock_off(true).unwrap();
+        assert!(v.lock_off());
+        drop(v);
+        // Still encrypted, and it opens without a password.
+        let bytes = fs::read(vault_path(&d)).unwrap();
+        assert!(!bytes.windows(3).any(|w| w == b"pw1"));
+        let mut v = Vault::open_windows(&d).unwrap();
+        assert!(v.lock_off());
+        v.set_lock_off(false).unwrap();
+        assert!(!v.lock_off() && v.auto_lock_minutes() == 15 && v.lock_with_windows());
+        drop(v);
+        assert!(Vault::open_windows(&d).is_err());
+        assert!(Vault::open(&d, "correct horse battery").is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn roundtrip() {
+        let d = tmpdir("rt");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        v.set_secret("session:a", "pw1");
+        v.store_mut().settings.freerdp_path = "x".into();
+        v.save().unwrap();
+        drop(v);
+        let v = Vault::open(&d, "correct horse battery").unwrap();
+        assert_eq!(v.get_secret("session:a").as_deref(), Some("pw1"));
+        assert_eq!(v.store().settings.freerdp_path, "x");
+        assert_eq!(v.auto_lock_minutes(), 15);
+        assert!(Vault::create(&d, "another pass", FAST, false).is_err());
+        assert!(Vault::create(&tmpdir("short"), "short", FAST, false).is_err());
+    }
+
+    /// Stands in for Windows Hello: the secret depends on the key and the challenge.
+    fn fake(key: u8, challenge: &[u8; 32]) -> crate::passkey::Created {
+        crate::passkey::Created { id: vec![key; 40], secret: recovery_key(&hex(&[&[key], &challenge[..]].concat())) }
+    }
+    fn ask(key: u8) -> impl FnOnce(&[u8; 32], &[&[u8]]) -> Result<(usize, Key)> {
+        move |c, ids| {
+            let f = fake(key, c);
+            Ok((ids.iter().position(|i| *i == &f.id[..]).context("not offered")?, f.secret))
+        }
+    }
+
+    #[test]
+    fn passkeys_from_optional_to_required_and_back() {
+        let pw = "correct horse battery";
+        let d = tmpdir("pk");
+        let mut v = Vault::create(&d, pw, FAST, false).unwrap();
+        v.set_secret("session:a", "pw1");
+        v.save().unwrap();
+        let old_file = fs::read(vault_path(&d)).unwrap();
+        assert_eq!(methods(&d), Methods { password: true, passkey: false });
+
+        // Optional: either one opens it.
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        assert_eq!(v.passkey_challenge(), c);
+        v.add_passkey("Two", &c, &fake(2, &c)).unwrap();
+        assert!(v.verify(pw) && !v.verify("wrong horse!"));
+        for k in [1, 2] {
+            assert_eq!(Vault::open_passkey(&d, ask(k)).unwrap().get_secret("session:a").as_deref(), Some("pw1"));
+        }
+        assert!(Vault::open_passkey(&d, ask(3)).is_err());
+        assert!(Vault::open(&d, pw).is_ok() && matches!(Vault::open(&d, "wrong horse!"), Err(OpenError::BadPassword)));
+
+        // Required: the password alone opens neither the file nor its backup.
+        let code = new_recovery_code();
+        v.require_passkey(Some(&code)).unwrap();
+        assert!(!methods(&d).password);
+        assert!(matches!(Vault::open(&d, pw), Err(OpenError::NeedsPasskey)));
+        assert_eq!(fs::read(bak_path(&d)).unwrap(), fs::read(vault_path(&d)).unwrap());
+        assert_ne!(fs::read(bak_path(&d)).unwrap(), old_file);
+        assert!(v.set_windows_unlock(true).is_err() && !windows_unlock_available(&d));
+        assert!(open_export(&fs::read(vault_path(&d)).unwrap(), pw).err().unwrap().to_string().contains("passkey"));
+        assert!(Vault::open_passkey(&d, ask(2)).is_ok());
+        assert!(Vault::open_recovery(&d, pw, &code.to_lowercase().replace('-', " ")).is_ok());
+        assert!(Vault::open_recovery(&d, pw, &new_recovery_code()).is_err(), "the password with a wrong code");
+        assert!(Vault::open_recovery(&d, "wrong horse!", &code).is_err(), "the code without the password");
+
+        // A new password keeps passkeys and code working.
+        v.change_password(pw, "another fine password").unwrap();
+        assert!(Vault::open_recovery(&d, pw, &code).is_err());
+        assert!(Vault::open_recovery(&d, "another fine password", &code).is_ok());
+        let mut v = Vault::open_passkey(&d, ask(1)).unwrap();
+        assert!(v.verify("another fine password"));
+
+        // A removed passkey is out; without any, the password is enough again.
+        v.remove_passkey(0).unwrap();
+        assert!(Vault::open_passkey(&d, ask(1)).is_err() && Vault::open_passkey(&d, ask(2)).is_ok());
+        v.remove_passkey(0).unwrap();
+        assert!(!v.passkey_required() && methods(&d).password);
+        assert!(v.require_passkey(Some(&code)).is_err(), "there is none to require");
+        assert_eq!(Vault::open(&d, "another fine password").unwrap().get_secret("session:a").as_deref(), Some("pw1"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Someone with an old copy of the file, and everything that opened it.
+    #[test]
+    fn old_copies_do_not_open_newer_vaults() {
+        let (first, second) = ("correct horse battery", "another fine password");
+        let d = tmpdir("pkold");
+        let mut v = Vault::create(&d, first, FAST, false).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        v.add_passkey("Two", &c, &fake(2, &c)).unwrap();
+        let mut change = |what: &str, f: &dyn Fn(&mut Vault) -> Result<()>| {
+            let old = Vault::open(&d, first).or_else(|_| Vault::open(&d, second)).unwrap();
+            f(&mut v).unwrap();
+            for file in [vault_path(&d), bak_path(&d)] {
+                let bytes = fs::read(file).unwrap();
+                let new = parse2(&bytes).unwrap();
+                assert!(new.decrypt(&old.key).is_err(), "{what}: the old vault key");
+                let k = old.passkeys.as_ref().unwrap();
+                let known = [old.pw.public.clone(), unhex32(&k.recovery).unwrap(), unhex32(&k.slots[0].public).unwrap()];
+                for secret in &known {
+                    for s in &new.header.passkeys {
+                        assert!(unseal_key(secret, "passkey", &unhex(&s.wrapped).unwrap()).is_none(), "{what}");
+                    }
+                    if let Some(s) = &new.header.password {
+                        assert!(unseal_key(secret, "password", &s.data().unwrap()).is_none(), "{what}");
+                    }
+                }
+            }
+        };
+        change("password", &|v| v.change_password(first, second));
+        change("removed passkey", &|v| v.remove_passkey(0));
+        change("required", &|v| v.require_passkey(Some(&new_recovery_code())));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_is_undone() {
+        let d = tmpdir("pkfail");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        // A folder where the temporary file should go makes saving fail.
+        let block = d.join(format!("{VAULT_FILE}.tmp"));
+        fs::create_dir(&block).unwrap();
+        assert!(v.change_password("correct horse battery", "another fine password").is_err());
+        assert!(v.remove_passkey(0).is_err());
+        assert!(v.verify("correct horse battery") && v.passkeys().len() == 1);
+        fs::remove_dir(&block).unwrap();
+        v.save().unwrap();
+        assert!(Vault::open(&d, "correct horse battery").is_ok() && Vault::open_passkey(&d, ask(1)).is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_changed_passkey_vault_is_refused() {
+        let d = tmpdir("pkbad");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        let good = fs::read(vault_path(&d)).unwrap();
+        let step = good.len() / 60;
+        for i in (0..good.len()).step_by(step) {
+            let mut bad = good.clone();
+            bad[i] ^= 1;
+            fs::write(vault_path(&d), &bad).unwrap();
+            assert!(Vault::open(&d, "correct horse battery").is_err() && Vault::open_passkey(&d, ask(1)).is_err(), "changed at {i}");
+            fs::write(vault_path(&d), &good[..i]).unwrap();
+            assert!(Vault::open(&d, "correct horse battery").is_err(), "cut at {i}");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn wrong_password_and_tamper() {
+        let d = tmpdir("bad");
+        Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        assert!(matches!(Vault::open(&d, "wrong horse!"), Err(OpenError::BadPassword)));
+        let p = vault_path(&d);
+        let orig = fs::read(&p).unwrap();
+        // flip a ciphertext byte, a header byte (salt), and the magic
+        for idx in [orig.len() - 1, 20, 0] {
+            let mut b = orig.clone();
+            b[idx] ^= 1;
+            fs::write(&p, &b).unwrap();
+            assert!(Vault::open(&d, "correct horse battery").is_err(), "tamper at {idx}");
+        }
+        // truncated
+        fs::write(&p, &orig[..30]).unwrap();
+        assert!(Vault::open(&d, "correct horse battery").is_err());
+        fs::write(&p, &orig).unwrap();
+        assert!(Vault::open(&d, "correct horse battery").is_ok());
+    }
+
+    #[test]
+    fn nonce_changes_and_backup() {
+        let d = tmpdir("nonce");
+        let v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        let a = fs::read(vault_path(&d)).unwrap();
+        v.save().unwrap();
+        let b = fs::read(vault_path(&d)).unwrap();
+        assert_ne!(a[32..44], b[32..44]);
+        assert_eq!(fs::read(bak_path(&d)).unwrap(), a);
+    }
+
+    #[test]
+    fn change_password_works() {
+        let d = tmpdir("chg");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        v.set_secret("credential:z", "s3");
+        assert!(v.change_password("nope nope", "new battery staple 1").is_err());
+        v.change_password("correct horse battery", "new battery staple 1").unwrap();
+        assert!(Vault::open(&d, "correct horse battery").is_err());
+        assert_eq!(Vault::open(&d, "new battery staple 1").unwrap().get_secret("credential:z").as_deref(), Some("s3"));
+    }
+
+    #[cfg_attr(not(windows), ignore = "needs an unlocked keychain")]
+    #[test]
+    fn dpapi_roundtrip_and_unlock() {
+        let w = dpapi_protect(b"0123456789abcdef0123456789abcdef").unwrap();
+        assert_ne!(&w[..], b"0123456789abcdef0123456789abcdef");
+        assert_eq!(&dpapi_unprotect(&w).unwrap()[..], b"0123456789abcdef0123456789abcdef");
+
+        let d = tmpdir("dp");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        v.set_secret("session:q", "x");
+        v.save().unwrap();
+        assert!(Vault::open_windows(&d).is_err());
+        v.set_windows_unlock(true).unwrap();
+        assert!(Vault::open_windows(&d).unwrap().get_secret("session:q").is_some());
+        // survives password change
+        v.change_password("correct horse battery", "second battery staple").unwrap();
+        assert!(Vault::open_windows(&d).is_ok());
+        v.set_windows_unlock(false).unwrap();
+        assert!(Vault::open_windows(&d).is_err());
+    }
+
+    // Versions with a sessions.json only existed on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn migration_from_sessions_json() {
+        let d = tmpdir("mig");
+        let id = format!("zz-test-{}", crate::store::new_id());
+        let cid = format!("zz-test-{}", crate::store::new_id());
+        let json = format!(
+            r#"{{"sessions":[{{"id":"{id}","name":"srv","host":"h"}}],"credentials":[{{"id":"{cid}","name":"c"}}],"settings":{{}}}}"#
+        );
+        fs::write(legacy_path(&d), json).unwrap();
+        let (sk, ck) = (crate::secrets::session_key(&id), crate::secrets::credential_key(&cid));
+        crate::secrets::cm_set(&sk, "sess-pass").unwrap();
+        crate::secrets::cm_set(&ck, "cred-pass").unwrap();
+        let res = Vault::create(&d, "correct horse battery", FAST, true);
+        // cleanup first so a failure never leaves entries behind
+        let after = (crate::secrets::cm_get(&sk), crate::secrets::cm_get(&ck));
+        crate::secrets::cm_delete(&sk);
+        crate::secrets::cm_delete(&ck);
+        let v = res.unwrap();
+        assert!(after.0.is_none() && after.1.is_none(), "CM entries should be deleted");
+        assert_eq!(v.get_secret(&sk).as_deref(), Some("sess-pass"));
+        assert_eq!(v.get_secret(&ck).as_deref(), Some("cred-pass"));
+        assert_eq!(v.store().sessions[0].name, "srv");
+        assert!(!legacy_exists(&d));
+        assert!(d.join("sessions.json.migrated").exists());
+        let v2 = Vault::open(&d, "correct horse battery").unwrap();
+        assert_eq!(v2.get_secret(&sk).as_deref(), Some("sess-pass"));
+    }
+
+    #[test]
+    fn password_policy() {
+        for bad in [
+            "short", "aaaaaaaaaaaaaaaaaaa", "abcabcabcabcabcabc", "123456789012345678", "qwertyuiopasdfgh", "Password12345678",
+            "MyPassword!!!2026", "RustRemote-Vault1", "Welcome123Welcome",
+        ] {
+            assert!(check_new_password(bad).is_err(), "{bad}");
+        }
+        for good in ["correct horse battery", "vK9#qLw2!zRt8&yP", "una frase larga y rara", "tangerine-otter-bicycle"] {
+            assert!(check_new_password(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn old_password_opens_nothing_after_a_change() {
+        let d = tmpdir("bak");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        v.save().unwrap();
+        v.change_password("correct horse battery", "new battery staple 1").unwrap();
+        drop(v);
+        assert!(matches!(Vault::open(&d, "correct horse battery"), Err(OpenError::BadPassword)));
+        fs::copy(bak_path(&d), vault_path(&d)).unwrap();
+        assert!(matches!(Vault::open(&d, "correct horse battery"), Err(OpenError::BadPassword)), "the .bak too");
+        assert!(Vault::open(&d, "new battery staple 1").is_ok());
+    }
+
+    #[test]
+    fn weak_key_derivation_is_upgraded() {
+        let d = tmpdir("kdf");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        v.set_secret("session:a", "pw1");
+        v.save().unwrap();
+        assert!(v.verify("correct horse battery") && !v.verify("wrong horse battery"));
+        assert!(v.upgrade_kdf("correct horse battery").unwrap());
+        assert!(!v.upgrade_kdf("correct horse battery").unwrap());
+        drop(v);
+        let v = Vault::open(&d, "correct horse battery").unwrap();
+        assert_eq!(v.pw.kdf, KdfParams::DEFAULT);
+        assert_eq!(v.get_secret("session:a").as_deref(), Some("pw1"));
+    }
+}

@@ -1,0 +1,1063 @@
+//! Built-in SSH terminal tab: OpenSSH's ssh.exe runs inside a ConPTY, its
+//! output is parsed by a vt100 emulator and drawn with egui.
+
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Result};
+use eframe::egui::{self, vec2, Color32, Event, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke};
+use zeroize::Zeroizing;
+
+use crate::conpty::{self, Pty};
+use crate::launch::{self, ResolvedCreds};
+use crate::store::Session;
+use crate::tabs::{TabHost, TabSession, TabStatus};
+
+const SCROLLBACK: usize = 5000;
+const MAX_ATTEMPTS: u32 = 30;
+const RECONNECT_DELAY: Duration = Duration::from_secs(3);
+const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
+const MAX_LOG: usize = 200;
+const PAD: f32 = 4.0;
+const FONT_SIZE: f32 = 14.0;
+const DEF_FG: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xcc);
+const DEF_BG: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1c);
+const INITIAL_SIZE: (u16, u16) = (120, 30);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn nz(n: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
+// ------------------------------------------------------------ pure helpers --
+
+/// Bytes to send for a non-text key press (text arrives as `Event::Text`).
+pub fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
+    let md = 1 + m.shift as u8 + 2 * m.alt as u8 + 4 * m.ctrl as u8;
+    let cursor = |c: char| -> String {
+        if md > 1 {
+            format!("\x1b[1;{md}{c}")
+        } else if app_cursor {
+            format!("\x1bO{c}")
+        } else {
+            format!("\x1b[{c}")
+        }
+    };
+    let tilde = |n: u8| -> String {
+        if md > 1 {
+            format!("\x1b[{n};{md}~")
+        } else {
+            format!("\x1b[{n}~")
+        }
+    };
+    let ss3 = |c: char| -> String {
+        if md > 1 {
+            format!("\x1b[1;{md}{c}")
+        } else {
+            format!("\x1bO{c}")
+        }
+    };
+    let s: String = match key {
+        Key::ArrowUp => cursor('A'),
+        Key::ArrowDown => cursor('B'),
+        Key::ArrowRight => cursor('C'),
+        Key::ArrowLeft => cursor('D'),
+        Key::Home => cursor('H'),
+        Key::End => cursor('F'),
+        Key::Insert => tilde(2),
+        Key::Delete => tilde(3),
+        Key::PageUp => tilde(5),
+        Key::PageDown => tilde(6),
+        Key::F1 => ss3('P'),
+        Key::F2 => ss3('Q'),
+        Key::F3 => ss3('R'),
+        Key::F4 => ss3('S'),
+        Key::F5 => tilde(15),
+        Key::F6 => tilde(17),
+        Key::F7 => tilde(18),
+        Key::F8 => tilde(19),
+        Key::F9 => tilde(20),
+        Key::F10 => tilde(21),
+        Key::F11 => tilde(23),
+        Key::F12 => tilde(24),
+        Key::Enter => (if m.alt { "\x1b\r" } else { "\r" }).into(),
+        Key::Backspace => {
+            return Some(if m.ctrl {
+                vec![0x08]
+            } else if m.alt {
+                vec![0x1b, 0x7f]
+            } else {
+                vec![0x7f]
+            })
+        }
+        Key::Tab => (if m.shift { "\x1b[Z" } else { "\t" }).into(),
+        Key::Escape => "\x1b".into(),
+        _ => {
+            // Control characters. Ctrl+Alt together is AltGr on many layouts: leave that to text.
+            if !m.ctrl || m.alt {
+                return None;
+            }
+            let b = match key {
+                Key::Space => 0,
+                Key::OpenBracket => 0x1b,
+                Key::Backslash => 0x1c,
+                Key::CloseBracket => 0x1d,
+                Key::Minus => 0x1f,
+                k => {
+                    let n = k.name().as_bytes();
+                    if n.len() == 1 && n[0].is_ascii_alphabetic() {
+                        n[0].to_ascii_uppercase() - b'A' + 1
+                    } else {
+                        return None;
+                    }
+                }
+            };
+            return Some(vec![b]);
+        }
+    };
+    Some(s.into_bytes())
+}
+
+/// True if the text before the cursor looks like a password prompt
+/// ("user@host's password:", "Password:", "Password for user@host:").
+/// Key passphrase prompts are deliberately not matched.
+pub fn is_password_prompt(line: &str) -> bool {
+    let t = line.trim_end().to_lowercase();
+    t.ends_with(':') && t.contains("password") && !t.starts_with("debug") && !t.contains("(yes/no")
+}
+
+/// Bytes for pasting `text` (bracketed if the application enabled it).
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let t = text.replace("\r\n", "\r").replace('\n', "\r").replace("\x1b[201~", "");
+    // Copied text can hide control codes that act like key presses.
+    let t: String = t.chars().filter(|c| !c.is_control() || matches!(c, '\r' | '\t')).collect();
+    if bracketed {
+        format!("\x1b[200~{t}\x1b[201~").into_bytes()
+    } else {
+        t.into_bytes()
+    }
+}
+
+fn contains_ci(hay: &[u8], needle: &str) -> bool {
+    let n = needle.as_bytes();
+    hay.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    Done(Option<String>),
+    Reconnect,
+}
+
+/// What to do when ssh ended. `attempt` = reconnects already made.
+pub fn decide(code: u32, auto_reconnect: bool, attempt: u32, auth_denied: bool) -> Next {
+    match code {
+        0 => Next::Done(None),
+        255 if auth_denied => Next::Done(Some("authentication failed (permission denied)".into())),
+        255 if auto_reconnect && attempt < MAX_ATTEMPTS => Next::Reconnect,
+        255 if auto_reconnect => Next::Done(Some(format!("connection lost, gave up after {MAX_ATTEMPTS} attempts"))),
+        255 => Next::Done(Some("connection failed or lost (ssh exit code 255)".into())),
+        c => Next::Done(Some(format!("ssh exited with code {c}"))),
+    }
+}
+
+fn sel_order(a: (u16, u16), b: (u16, u16)) -> ((u16, u16), (u16, u16)) {
+    if a <= b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+fn idx_color(i: u8) -> Color32 {
+    const BASE: [(u8, u8, u8); 16] = [
+        (0x1c, 0x1c, 0x1c),
+        (0xcd, 0x31, 0x31),
+        (0x0d, 0xbc, 0x79),
+        (0xe5, 0xe5, 0x10),
+        (0x24, 0x72, 0xc8),
+        (0xbc, 0x3f, 0xbc),
+        (0x11, 0xa8, 0xcd),
+        (0xe5, 0xe5, 0xe5),
+        (0x66, 0x66, 0x66),
+        (0xf1, 0x4c, 0x4c),
+        (0x23, 0xd1, 0x8b),
+        (0xf5, 0xf5, 0x43),
+        (0x3b, 0x8e, 0xea),
+        (0xd6, 0x70, 0xd6),
+        (0x29, 0xb8, 0xdb),
+        (0xff, 0xff, 0xff),
+    ];
+    match i {
+        0..=15 => {
+            let (r, g, b) = BASE[i as usize];
+            Color32::from_rgb(r, g, b)
+        }
+        16..=231 => {
+            let v = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
+            let n = i - 16;
+            Color32::from_rgb(v(n / 36), v((n / 6) % 6), v(n % 6))
+        }
+        _ => {
+            let g = 8 + 10 * (i - 232);
+            Color32::from_rgb(g, g, g)
+        }
+    }
+}
+
+fn resolve(c: vt100::Color, default: Color32, bold: bool) -> Color32 {
+    match c {
+        vt100::Color::Default => default,
+        vt100::Color::Idx(i) => idx_color(if bold && i < 8 { i + 8 } else { i }),
+        vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+    }
+}
+
+// ------------------------------------------------------------ shared state --
+
+struct Shared {
+    parser: Mutex<vt100::Parser>,
+    status: Mutex<TabStatus>,
+    log: Mutex<Vec<String>>,
+    pty: Mutex<Option<Pty>>,
+    size: Mutex<(u16, u16)>,
+    stop: AtomicBool,
+}
+
+impl Shared {
+    fn set_status(&self, s: TabStatus) {
+        *lock(&self.status) = s;
+    }
+    fn log(&self, line: String) {
+        let mut l = lock(&self.log);
+        l.push(line);
+        let excess = l.len().saturating_sub(MAX_LOG);
+        l.drain(..excess);
+    }
+    /// Writes text straight into the terminal (not to ssh).
+    fn print(&self, ctx: &egui::Context, text: &str) {
+        lock(&self.parser).process(text.as_bytes());
+        ctx.request_repaint();
+    }
+    fn kill(&self) {
+        if let Some(p) = lock(&self.pty).take() {
+            p.kill();
+            p.close();
+        }
+    }
+}
+
+/// On a Mac, Cmd+C and Cmd+V copy and paste; Ctrl+C goes to the terminal.
+const MAC: bool = cfg!(target_os = "macos");
+
+struct Launch {
+    cmdline: Vec<String>,
+    password: Zeroizing<String>,
+    auto_reconnect: bool,
+    /// ssh.exe, its arguments and the host: to find out whose password it is.
+    target: Option<(std::path::PathBuf, Vec<String>, String)>,
+}
+
+/// The saved password is only typed this soon after ssh starts. Later on, a
+/// matching line comes from a program on the server, not from ssh's login.
+const PASSWORD_WINDOW: Duration = Duration::from_secs(120);
+
+/// Reads the pseudo console until it closes; types the saved password once.
+/// Returns true if ssh reported "permission denied".
+fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -> bool {
+    let started = Instant::now();
+    let mut rd = pty.reader();
+    let mut buf = [0u8; 8192];
+    let mut carry: Vec<u8> = Vec::new();
+    let mut pw_sent = cfg.password.is_empty();
+    let mut denied = false;
+    let mut first = true;
+    loop {
+        let n = match rd.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let chunk = &buf[..n];
+        if first {
+            first = false;
+            let mut st = lock(&sh.status);
+            if matches!(*st, TabStatus::Connecting | TabStatus::Reconnecting(_)) {
+                *st = TabStatus::Connected;
+            }
+        }
+        let mut reply: Vec<u8> = Vec::new();
+        let mut type_pw = false;
+        {
+            let mut p = lock(&sh.parser);
+            p.process(chunk);
+            let scr = p.screen();
+            let (row, col) = scr.cursor_position();
+            // ConPTY asks for the cursor position at start-up and waits for the answer.
+            if chunk.windows(4).any(|w| w == b"\x1b[6n") {
+                reply = format!("\x1b[{};{}R", row + 1, col + 1).into_bytes();
+            }
+            let line = if pw_sent { String::new() } else { scr.contents_between(row, 0, row, col) };
+            if !pw_sent && started.elapsed() < PASSWORD_WINDOW && is_password_prompt(&line) && launch::prompt_names_host(&line, host) {
+                type_pw = true;
+                pw_sent = true;
+            }
+        }
+        carry.extend_from_slice(chunk);
+        if contains_ci(&carry, "permission denied") {
+            denied = true;
+        }
+        let keep = carry.len().saturating_sub(24);
+        carry.drain(..keep);
+        if !reply.is_empty() {
+            let _ = pty.write_all(&reply);
+        }
+        if type_pw {
+            // Give ssh a moment to switch off echo before the password goes in.
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = pty.write_all(Zeroizing::new(format!("{}\r", cfg.password.as_str())).as_bytes());
+        }
+        ctx.request_repaint();
+    }
+    denied
+}
+
+fn supervise(sh: Arc<Shared>, ctx: egui::Context, cfg: Launch) {
+    let mut attempt = 0u32;
+    let host = match &cfg.target {
+        Some((ssh, args, host)) if !cfg.password.is_empty() => launch::ssh_real_host(ssh, args, host),
+        _ => String::new(),
+    };
+    loop {
+        if sh.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let (cols, rows) = *lock(&sh.size);
+        let pty = match Pty::spawn(&cfg.cmdline, cols, rows, None, &[("TERM", "xterm-256color")]) {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = format!("could not start: {e}");
+                sh.print(&ctx, &format!("\r\n\x1b[31m[RustRemote] {msg}\x1b[0m\r\n"));
+                sh.set_status(TabStatus::Closed(Some(msg.clone())));
+                sh.log(msg);
+                return;
+            }
+        };
+        *lock(&sh.pty) = Some(pty.clone());
+        if sh.stop.load(Ordering::SeqCst) {
+            sh.kill();
+            return;
+        }
+        sh.log(format!("ssh started (attempt {})", attempt + 1));
+        let started = Instant::now();
+        let waiter = {
+            let p = pty.clone();
+            std::thread::spawn(move || {
+                let c = p.wait();
+                p.close();
+                c
+            })
+        };
+        let denied = pump(&sh, &ctx, &pty, &cfg, &host);
+        let code = waiter.join().unwrap_or(u32::MAX);
+        *lock(&sh.pty) = None;
+        if sh.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        sh.log(format!("ssh exited with code {code}"));
+        if started.elapsed() > Duration::from_secs(20) {
+            attempt = 0; // it was up for a while: start counting afresh
+        }
+        match decide(code, cfg.auto_reconnect, attempt, denied) {
+            Next::Done(reason) => {
+                sh.print(&ctx, &format!("\r\n\x1b[33m[RustRemote] SSH ended (exit code {code}).\x1b[0m\r\n"));
+                sh.set_status(TabStatus::Closed(reason));
+                ctx.request_repaint();
+                return;
+            }
+            Next::Reconnect => {
+                attempt += 1;
+                sh.print(&ctx, &format!("\r\n\x1b[33m[RustRemote] Connection lost \u{2013} reconnecting in 3 s (attempt {attempt})\u{2026}\x1b[0m\r\n"));
+                sh.set_status(TabStatus::Reconnecting(format!("attempt {attempt}/{MAX_ATTEMPTS}")));
+                let until = Instant::now() + RECONNECT_DELAY;
+                while Instant::now() < until {
+                    if sh.stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the tab --
+
+pub struct SshTab {
+    sh: Arc<Shared>,
+    tx: Sender<Vec<u8>>,
+    id: egui::Id,
+    sel: Option<((u16, u16), (u16, u16))>,
+    scroll_acc: f32,
+    applied: (u16, u16),
+    pending: Option<((u16, u16), Instant)>,
+    laid_out: bool,
+    focused_once: bool,
+}
+
+impl SshTab {
+    pub fn start(s: &Session, c: &ResolvedCreds, ctx: &egui::Context) -> Result<Self> {
+        let ssh = launch::find_ssh().ok_or_else(|| {
+            anyhow!(launch::NO_SSH)
+        })?;
+        // The terminal can re-prompt, so the one-attempt limit meant for askpass isn't wanted.
+        let mut args = Vec::new();
+        let mut it = launch::ssh_args(s, c).into_iter().peekable();
+        while let Some(a) = it.next() {
+            if a == "-o" && it.peek().map(String::as_str) == Some("NumberOfPasswordPrompts=1") {
+                it.next();
+            } else {
+                args.push(a);
+            }
+        }
+        let cmdline = conpty::command_line(&ssh.to_string_lossy(), &args);
+        Ok(Self::launch(Launch {
+            cmdline,
+            password: Zeroizing::new(c.password.clone()),
+            auto_reconnect: s.ssh.auto_reconnect,
+            target: Some((ssh, args, s.host.clone())),
+        }, ctx))
+    }
+
+    /// Runs an arbitrary command line (e.g. a local shell) in the terminal.
+    #[allow(dead_code)]
+    pub fn start_command(cmdline: &[&str], ctx: &egui::Context) -> Self {
+        Self::launch(Launch { cmdline: cmdline.iter().map(|a| a.to_string()).collect(), password: Zeroizing::default(), auto_reconnect: false, target: None }, ctx)
+    }
+
+    fn launch(cfg: Launch, ctx: &egui::Context) -> Self {
+        let (cols, rows) = INITIAL_SIZE;
+        let sh = Arc::new(Shared {
+            parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
+            status: Mutex::new(TabStatus::Connecting),
+            log: Mutex::new(Vec::new()),
+            pty: Mutex::new(None),
+            size: Mutex::new((cols, rows)),
+            stop: AtomicBool::new(false),
+        });
+        {
+            let (sh, ctx) = (sh.clone(), ctx.clone());
+            std::thread::spawn(move || supervise(sh, ctx, cfg));
+        }
+        // Input goes through a thread so the UI never blocks on a full pipe.
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        {
+            let sh = sh.clone();
+            std::thread::spawn(move || {
+                while let Ok(data) = rx.recv() {
+                    let pty = lock(&sh.pty).clone();
+                    if let Some(p) = pty {
+                        let _ = p.write_all(&data);
+                    }
+                }
+            });
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        SshTab {
+            sh,
+            tx,
+            id: egui::Id::new(("rustremote-term", NEXT.fetch_add(1, Ordering::Relaxed))),
+            sel: None,
+            scroll_acc: 0.0,
+            applied: (cols, rows),
+            pending: None,
+            laid_out: false,
+            focused_once: false,
+        }
+    }
+
+    fn send(&self, data: Vec<u8>) {
+        let _ = self.tx.send(data);
+    }
+
+    fn set_scrollback(&self, n: usize) {
+        lock(&self.sh.parser).screen_mut().set_scrollback(n);
+    }
+
+    fn apply_size(&mut self, cols: u16, rows: u16) {
+        self.applied = (cols, rows);
+        *lock(&self.sh.size) = (cols, rows);
+        lock(&self.sh.parser).set_size(nz(rows), nz(cols));
+        if let Some(p) = lock(&self.sh.pty).clone() {
+            let _ = p.resize(cols, rows);
+        }
+        self.sel = None;
+    }
+
+    fn selection_text(&self) -> Option<String> {
+        let (a, b) = self.sel?;
+        let ((r1, c1), (r2, c2)) = sel_order(a, b);
+        let t = lock(&self.sh.parser).screen().contents_between(r1, c1, r2, c2.saturating_add(1));
+        let t = t.trim_end().to_string();
+        (!t.is_empty()).then_some(t)
+    }
+
+    fn paste(&mut self, text: &str) {
+        let bracketed = lock(&self.sh.parser).screen().bracketed_paste();
+        self.set_scrollback(0);
+        self.send(paste_bytes(text, bracketed));
+    }
+
+    /// Keyboard input: jump back to the live screen and send it.
+    fn user_input(&mut self, data: Vec<u8>) {
+        self.sel = None;
+        if lock(&self.sh.parser).screen().scrollback() != 0 {
+            self.set_scrollback(0);
+        }
+        self.send(data);
+    }
+
+    fn handle_events(&mut self, ui: &egui::Ui) {
+        let (events, mods) = ui.input(|i| (i.events.clone(), i.modifiers));
+        let app_cursor = lock(&self.sh.parser).screen().application_cursor();
+        for ev in events {
+            match ev {
+                Event::Text(t) => {
+                    let mut b = Vec::new();
+                    if mods.alt && !mods.ctrl && !MAC { // Option types special characters on a Mac
+                        b.push(0x1b);
+                    }
+                    b.extend_from_slice(t.as_bytes());
+                    self.user_input(b);
+                }
+                // egui turns Ctrl+C / Ctrl+X / Ctrl+V into these instead of key events.
+                Event::Copy => {
+                    if mods.shift || MAC {
+                        if let Some(t) = self.selection_text() {
+                            ui.ctx().copy_text(t);
+                        }
+                    } else {
+                        self.user_input(vec![0x03]);
+                    }
+                }
+                Event::Cut if MAC => {}
+                Event::Cut => self.user_input(vec![0x18]),
+                Event::Paste(t) => {
+                    if mods.shift || MAC {
+                        self.paste(&t);
+                    } else {
+                        self.user_input(vec![0x16]);
+                    }
+                }
+                Event::Key { key, pressed: true, modifiers, .. } => {
+                    if modifiers.shift && !modifiers.ctrl && !modifiers.alt && matches!(key, Key::PageUp | Key::PageDown) {
+                        let cur = lock(&self.sh.parser).screen().scrollback();
+                        let step = (self.applied.1 as usize).saturating_sub(1).max(1);
+                        self.set_scrollback(if key == Key::PageUp { cur + step } else { cur.saturating_sub(step) });
+                        self.sel = None;
+                    } else if let Some(b) = key_bytes(key, modifiers, app_cursor) {
+                        self.user_input(b);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn update_size(&mut self, ctx: &egui::Context, cols: u16, rows: u16) {
+        if (cols, rows) == self.applied {
+            self.pending = None;
+            self.laid_out = true;
+            return;
+        }
+        if !self.laid_out {
+            // The very first layout applies at once.
+            self.laid_out = true;
+            self.apply_size(cols, rows);
+            return;
+        }
+        let now = Instant::now();
+        match self.pending {
+            Some((p, since)) if p == (cols, rows) => {
+                if now.duration_since(since) >= RESIZE_DEBOUNCE {
+                    self.pending = None;
+                    self.apply_size(cols, rows);
+                } else {
+                    ctx.request_repaint_after(RESIZE_DEBOUNCE);
+                }
+            }
+            _ => {
+                self.pending = Some(((cols, rows), now));
+                ctx.request_repaint_after(RESIZE_DEBOUNCE);
+            }
+        }
+    }
+
+    fn handle_mouse(&mut self, ui: &egui::Ui, resp: &egui::Response, origin: Pos2, cw: f32, ch: f32) {
+        let (maxc, maxr) = (self.applied.0.saturating_sub(1) as f32, self.applied.1.saturating_sub(1) as f32);
+        let cell_at = |pos: Pos2| -> (u16, u16) {
+            let c = ((pos.x - origin.x) / cw).floor().clamp(0.0, maxc) as u16;
+            let r = ((pos.y - origin.y) / ch).floor().clamp(0.0, maxr) as u16;
+            (r, c)
+        };
+        if resp.drag_started_by(PointerButton::Primary) {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let c = cell_at(p);
+                self.sel = Some((c, c));
+            }
+        }
+        if resp.dragged_by(PointerButton::Primary) {
+            if let (Some(p), Some(sel)) = (resp.interact_pointer_pos(), self.sel.as_mut()) {
+                sel.1 = cell_at(p);
+            }
+        }
+        if resp.drag_stopped() {
+            if let Some(t) = self.selection_text() {
+                ui.ctx().copy_text(t);
+            }
+        }
+        if resp.clicked() {
+            self.sel = None;
+        }
+        if resp.secondary_clicked() {
+            if let Some(t) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
+                self.paste(&t);
+            }
+        }
+        if !resp.hovered() {
+            return;
+        }
+        let dy = ui.input(|i| i.raw_scroll_delta.y);
+        if dy == 0.0 {
+            return;
+        }
+        self.scroll_acc += dy / ch;
+        let lines = self.scroll_acc.trunc();
+        self.scroll_acc -= lines;
+        let lines = lines as i32;
+        if lines == 0 {
+            return;
+        }
+        let (alt_screen, app) = {
+            let p = lock(&self.sh.parser);
+            (p.screen().alternate_screen(), p.screen().application_cursor())
+        };
+        if alt_screen {
+            // Full-screen apps (less, vim) have no scrollback: send arrow keys.
+            let key = if lines > 0 { Key::ArrowUp } else { Key::ArrowDown };
+            for _ in 0..lines.unsigned_abs().min(10) {
+                if let Some(b) = key_bytes(key, Modifiers::NONE, app) {
+                    self.send(b);
+                }
+            }
+        } else {
+            let cur = lock(&self.sh.parser).screen().scrollback() as i32;
+            self.set_scrollback((cur + lines).max(0) as usize);
+            self.sel = None;
+        }
+    }
+
+    fn paint(&self, ui: &egui::Ui, rect: Rect, origin: Pos2, cw: f32, ch: f32, focused: bool) {
+        let font = FontId::monospace(FONT_SIZE);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, DEF_BG);
+        let parser = lock(&self.sh.parser);
+        let screen = parser.screen();
+        let (srows, scols) = screen.size();
+        let (srows, scols) = (srows.get(), scols.get());
+        for r in 0..srows {
+            let y = origin.y + r as f32 * ch;
+            let mut bg_run: Option<(u16, u16, Color32)> = None; // start col, width in cells, colour
+            let mut run: Option<(u16, u16, String, Color32, bool)> = None; // start, cells, text, fg, underline
+            let flush_bg = |bg: &mut Option<(u16, u16, Color32)>| {
+                if let Some((s, w, c)) = bg.take() {
+                    let x = origin.x + s as f32 * cw;
+                    painter.rect_filled(Rect::from_min_size(Pos2::new(x, y), vec2(w as f32 * cw, ch)), 0.0, c);
+                }
+            };
+            let flush_run = |run: &mut Option<(u16, u16, String, Color32, bool)>| {
+                if let Some((s, w, text, fg, ul)) = run.take() {
+                    let x = origin.x + s as f32 * cw;
+                    if !text.trim().is_empty() {
+                        painter.text(Pos2::new(x, y), egui::Align2::LEFT_TOP, text, font.clone(), fg);
+                    }
+                    if ul {
+                        let ly = y + ch - 1.5;
+                        painter.line_segment([Pos2::new(x, ly), Pos2::new(x + w as f32 * cw, ly)], Stroke::new(1.0_f32, fg));
+                    }
+                }
+            };
+            for col in 0..scols {
+                let Some(cell) = screen.cell(r, col) else { continue };
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                let mut fg = resolve(cell.fgcolor(), DEF_FG, cell.bold());
+                let mut bg = resolve(cell.bgcolor(), DEF_BG, false);
+                if cell.inverse() {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if cell.dim() {
+                    fg = fg.gamma_multiply(0.6);
+                }
+                let width = if cell.is_wide() { 2 } else { 1 };
+                match &mut bg_run {
+                    Some((s, w, c)) if *c == bg && *s + *w == col => *w += width,
+                    _ => {
+                        flush_bg(&mut bg_run);
+                        if bg != DEF_BG {
+                            bg_run = Some((col, width, bg));
+                        }
+                    }
+                }
+                let txt = if cell.has_contents() { cell.contents() } else { " " };
+                let ul = cell.underline();
+                if cell.is_wide() {
+                    flush_run(&mut run);
+                    run = Some((col, 2, txt.to_string(), fg, ul));
+                    flush_run(&mut run);
+                    continue;
+                }
+                match &mut run {
+                    Some((s, w, text, rfg, rul)) if *rfg == fg && *rul == ul && *s + *w == col => {
+                        text.push_str(txt);
+                        *w += 1;
+                    }
+                    _ => {
+                        flush_run(&mut run);
+                        run = Some((col, 1, txt.to_string(), fg, ul));
+                    }
+                }
+            }
+            flush_bg(&mut bg_run);
+            flush_run(&mut run);
+        }
+
+        if let Some((a, b)) = self.sel {
+            let ((r1, c1), (r2, c2)) = sel_order(a, b);
+            for r in r1..=r2.min(srows.saturating_sub(1)) {
+                let s = if r == r1 { c1 } else { 0 };
+                let e = if r == r2 { c2 } else { scols.saturating_sub(1) };
+                if e >= s {
+                    let x = origin.x + s as f32 * cw;
+                    let y = origin.y + r as f32 * ch;
+                    painter.rect_filled(
+                        Rect::from_min_size(Pos2::new(x, y), vec2((e - s + 1) as f32 * cw, ch)),
+                        0.0,
+                        Color32::from_rgba_unmultiplied(80, 140, 255, 90),
+                    );
+                }
+            }
+        }
+
+        if screen.scrollback() == 0 && !screen.hide_cursor() {
+            let (cr, cc) = screen.cursor_position();
+            let r = Rect::from_min_size(Pos2::new(origin.x + cc as f32 * cw, origin.y + cr as f32 * ch), vec2(cw, ch));
+            if focused {
+                painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(230, 230, 230, 170));
+            } else {
+                painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, DEF_FG), egui::StrokeKind::Inside);
+            }
+        }
+
+        // Scroll position indicator while looking at history.
+        let off = screen.scrollback();
+        if off > 0 {
+            let len = screen.scrollback_len().max(1);
+            let total = (len + srows as usize) as f32;
+            let h = (rect.height() * srows as f32 / total).max(16.0);
+            let top = rect.top() + (rect.height() - h) * (1.0 - off as f32 / len as f32);
+            painter.rect_filled(Rect::from_min_size(Pos2::new(rect.right() - 6.0, top), vec2(4.0, h)), 2.0, Color32::from_white_alpha(70));
+        }
+    }
+}
+
+impl Drop for SshTab {
+    fn drop(&mut self) {
+        self.sh.stop.store(true, Ordering::SeqCst);
+        self.sh.kill();
+    }
+}
+
+impl TabSession for SshTab {
+    fn ui(&mut self, ui: &mut egui::Ui, _host: &TabHost) {
+        let font = FontId::monospace(FONT_SIZE);
+        let (cw, ch) = ui.fonts(|f| (f.glyph_width(&font, 'M').max(1.0), f.row_height(&font).max(1.0)));
+        let rect = ui.available_rect_before_wrap();
+        ui.allocate_rect(rect, Sense::hover());
+        let resp = ui.interact(rect, self.id, Sense::click_and_drag());
+        let origin = rect.min + vec2(PAD, PAD);
+
+        // Keep the terminal focused and stop egui using Tab/arrows/Esc for navigation.
+        if !self.focused_once || resp.clicked() || resp.secondary_clicked() || ui.memory(|m| m.focused().is_none()) {
+            resp.request_focus();
+            self.focused_once = true;
+        }
+        let focused = resp.has_focus();
+        if focused {
+            let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+            ui.memory_mut(|m| m.set_focus_lock_filter(self.id, filter));
+        }
+
+        let cols = (((rect.width() - 2.0 * PAD) / cw).floor() as i32).clamp(2, 500) as u16;
+        let rows = (((rect.height() - 2.0 * PAD) / ch).floor() as i32).clamp(1, 300) as u16;
+        self.update_size(ui.ctx(), cols, rows);
+
+        self.handle_mouse(ui, &resp, origin, cw, ch);
+        if focused {
+            self.handle_events(ui);
+        }
+        self.paint(ui, rect, origin, cw, ch, focused);
+    }
+
+    fn status(&self) -> TabStatus {
+        lock(&self.sh.status).clone()
+    }
+
+    fn disconnect(&mut self) {
+        self.sh.stop.store(true, Ordering::SeqCst);
+        self.sh.kill();
+        self.sh.set_status(TabStatus::Closed(None));
+    }
+
+    fn log(&self) -> Vec<String> {
+        lock(&self.sh.log).clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn k(key: Key, m: Modifiers, app: bool) -> Option<Vec<u8>> {
+        key_bytes(key, m, app)
+    }
+    const NONE: Modifiers = Modifiers::NONE;
+    fn ctrl() -> Modifiers {
+        Modifiers { ctrl: true, command: true, ..Modifiers::NONE }
+    }
+
+    #[test]
+    fn basic_keys() {
+        assert_eq!(k(Key::Enter, NONE, false), Some(b"\r".to_vec()));
+        assert_eq!(k(Key::Backspace, NONE, false), Some(vec![0x7f]));
+        assert_eq!(k(Key::Tab, NONE, false), Some(b"\t".to_vec()));
+        assert_eq!(k(Key::Tab, Modifiers::SHIFT, false), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(k(Key::Escape, NONE, false), Some(vec![0x1b]));
+        assert_eq!(k(Key::A, NONE, false), None); // text path
+    }
+
+    #[test]
+    fn arrows_and_nav() {
+        assert_eq!(k(Key::ArrowUp, NONE, false), Some(b"\x1b[A".to_vec()));
+        assert_eq!(k(Key::ArrowUp, NONE, true), Some(b"\x1bOA".to_vec()));
+        assert_eq!(k(Key::ArrowLeft, ctrl(), false), Some(b"\x1b[1;5D".to_vec()));
+        assert_eq!(k(Key::ArrowRight, Modifiers::ALT, false), Some(b"\x1b[1;3C".to_vec()));
+        assert_eq!(k(Key::Home, NONE, false), Some(b"\x1b[H".to_vec()));
+        assert_eq!(k(Key::End, NONE, true), Some(b"\x1bOF".to_vec()));
+        assert_eq!(k(Key::PageUp, NONE, false), Some(b"\x1b[5~".to_vec()));
+        assert_eq!(k(Key::PageDown, NONE, false), Some(b"\x1b[6~".to_vec()));
+        assert_eq!(k(Key::Insert, NONE, false), Some(b"\x1b[2~".to_vec()));
+        assert_eq!(k(Key::Delete, NONE, false), Some(b"\x1b[3~".to_vec()));
+    }
+
+    #[test]
+    fn function_keys() {
+        assert_eq!(k(Key::F1, NONE, false), Some(b"\x1bOP".to_vec()));
+        assert_eq!(k(Key::F4, NONE, false), Some(b"\x1bOS".to_vec()));
+        assert_eq!(k(Key::F5, NONE, false), Some(b"\x1b[15~".to_vec()));
+        assert_eq!(k(Key::F12, NONE, false), Some(b"\x1b[24~".to_vec()));
+        assert_eq!(k(Key::F5, Modifiers::SHIFT, false), Some(b"\x1b[15;2~".to_vec()));
+    }
+
+    #[test]
+    fn control_codes() {
+        assert_eq!(k(Key::C, ctrl(), false), Some(vec![3]));
+        assert_eq!(k(Key::A, ctrl(), false), Some(vec![1]));
+        assert_eq!(k(Key::Z, ctrl(), false), Some(vec![26]));
+        assert_eq!(k(Key::Space, ctrl(), false), Some(vec![0]));
+        assert_eq!(k(Key::OpenBracket, ctrl(), false), Some(vec![0x1b]));
+        assert_eq!(k(Key::Backspace, ctrl(), false), Some(vec![8]));
+        // AltGr (ctrl+alt) must not produce control codes.
+        assert_eq!(k(Key::Q, Modifiers { ctrl: true, alt: true, ..Modifiers::NONE }, false), None);
+    }
+
+    #[test]
+    fn alt_prefix() {
+        assert_eq!(k(Key::Enter, Modifiers::ALT, false), Some(b"\x1b\r".to_vec()));
+        assert_eq!(k(Key::Backspace, Modifiers::ALT, false), Some(vec![0x1b, 0x7f]));
+    }
+
+    #[test]
+    fn password_prompts() {
+        assert!(is_password_prompt("user@host's password: "));
+        assert!(is_password_prompt("Password:"));
+        assert!(is_password_prompt("PASSWORD: "));
+        assert!(is_password_prompt("Password for user@host:"));
+        assert!(is_password_prompt("(user@host) Password: "));
+        assert!(!is_password_prompt("Enter passphrase for key 'id_rsa':"));
+        assert!(!is_password_prompt("Permission denied (publickey,password)."));
+        assert!(!is_password_prompt("Are you sure you want to continue connecting (yes/no/[fingerprint])? "));
+        assert!(!is_password_prompt("user@host:~$ "));
+        assert!(!is_password_prompt(""));
+        assert!(!is_password_prompt("debug1: Authentications that can continue: publickey,password:"));
+    }
+
+    #[test]
+    fn paste_drops_hidden_control_codes() {
+        assert_eq!(paste_bytes("a\x03\x1b[20\x1b[201~1~b\tc", true), b"\x1b[200~a[201~b\tc\x1b[201~".to_vec());
+    }
+
+    #[test]
+    fn paste_conversion() {
+        assert_eq!(paste_bytes("a\r\nb\nc", false), b"a\rb\rc".to_vec());
+        assert_eq!(paste_bytes("x", true), b"\x1b[200~x\x1b[201~".to_vec());
+        assert_eq!(paste_bytes("a\x1b[201~b", true), b"\x1b[200~ab\x1b[201~".to_vec());
+    }
+
+    #[test]
+    fn reconnect_decisions() {
+        assert_eq!(decide(0, true, 0, false), Next::Done(None));
+        assert_eq!(decide(255, true, 0, false), Next::Reconnect);
+        assert_eq!(decide(255, true, 29, false), Next::Reconnect);
+        assert!(matches!(decide(255, true, 30, false), Next::Done(Some(_))));
+        assert!(matches!(decide(255, false, 0, false), Next::Done(Some(_))));
+        assert!(matches!(decide(255, true, 0, true), Next::Done(Some(_))));
+        assert!(matches!(decide(1, true, 0, false), Next::Done(Some(_))));
+    }
+
+    #[test]
+    fn colors() {
+        assert_eq!(idx_color(16), Color32::from_rgb(0, 0, 0));
+        assert_eq!(idx_color(231), Color32::from_rgb(255, 255, 255));
+        assert_eq!(idx_color(232), Color32::from_rgb(8, 8, 8));
+        assert_eq!(resolve(vt100::Color::Idx(1), DEF_FG, true), idx_color(9));
+        assert_eq!(resolve(vt100::Color::Rgb(1, 2, 3), DEF_FG, false), Color32::from_rgb(1, 2, 3));
+    }
+
+    fn wait_for(tab: &SshTab, what: &str, pred: impl Fn(&TabStatus) -> bool) {
+        let t = Instant::now();
+        while !pred(&tab.status()) {
+            assert!(t.elapsed() < Duration::from_secs(20), "timeout waiting for {what}; status {:?}", tab.status());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    fn screen_text(tab: &SshTab) -> String {
+        lock(&tab.sh.parser).screen().contents()
+    }
+
+    #[test]
+    fn tab_runs_command_and_closes() {
+        let ctx = egui::Context::default();
+        let tab = SshTab::start_command(if cfg!(windows) { &["cmd.exe", "/c", "echo", "hello_tab"] } else { &["/bin/echo", "hello_tab"] }, &ctx);
+        wait_for(&tab, "close", |s| matches!(s, TabStatus::Closed(_)));
+        assert_eq!(tab.status(), TabStatus::Closed(None));
+        assert!(screen_text(&tab).contains("hello_tab"));
+    }
+
+    /// The whole way through ssh, against a private server on this Mac that
+    /// only knows a throwaway key. Nothing outside the temporary folder changes.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ssh_login_question_input_and_resize() {
+        use std::process::{Command, Stdio};
+        struct Server(std::process::Child, std::path::PathBuf);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+                let _ = std::fs::remove_dir_all(&self.1);
+            }
+        }
+        let d = std::env::temp_dir().join(format!("rr-ssh-{}", crate::store::new_id()));
+        std::fs::create_dir(&d).unwrap();
+        crate::winsec::make_private(&d);
+        let path = |n: &str| d.join(n).to_string_lossy().into_owned();
+        for k in ["host", "user"] {
+            assert!(Command::new("/usr/bin/ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f", &path(k)]).status().unwrap().success());
+        }
+        std::fs::copy(path("user.pub"), path("allowed")).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::fs::write(
+            path("conf"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\nPasswordAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\n",
+                path("host"),
+                path("allowed")
+            ),
+        )
+        .unwrap();
+        let child = Command::new("/usr/sbin/sshd").args(["-D", "-f", &path("conf")]).stdin(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let _server = Server(child, d.clone());
+        let t = Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(t.elapsed() < Duration::from_secs(10), "sshd did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let s = crate::store::Session {
+            host: "127.0.0.1".into(),
+            port,
+            protocol: crate::store::Protocol::Ssh,
+            ..Default::default()
+        };
+        let mut s = s;
+        s.ssh.identity_file = path("user");
+        s.ssh.extra_args = format!("-F none -o UserKnownHostsFile={} -o GlobalKnownHostsFile=/dev/null", path("known"));
+        s.ssh.auto_reconnect = false;
+        let user = std::env::var("USER").unwrap();
+        let c = ResolvedCreds { username: user, domain: String::new(), password: String::new() };
+        let ctx = egui::Context::default();
+        let mut tab = SshTab::start(&s, &c, &ctx).unwrap();
+        let shows = |tab: &SshTab, want: &str| {
+            let t = Instant::now();
+            while !screen_text(tab).replace('\n', "").contains(want) {
+                assert!(t.elapsed() < Duration::from_secs(15), "no {want:?}: {}", screen_text(tab));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        shows(&tab, "continue connecting"); // a new server: ssh asks
+        tab.user_input(b"yes\r".to_vec());
+        std::thread::sleep(Duration::from_secs(1));
+        tab.user_input(b"echo in$((40+2))\r".to_vec());
+        shows(&tab, "in42");
+        tab.apply_size(101, 31);
+        tab.user_input(b"stty size\r".to_vec());
+        shows(&tab, "31 101");
+        tab.user_input(b"exit\r".to_vec());
+        wait_for(&tab, "the end", |s| matches!(s, TabStatus::Closed(None)));
+    }
+
+    #[test]
+    fn tab_reconnects_on_255_then_disconnects() {
+        let Some(ssh) = launch::find_ssh() else { return };
+        let ctx = egui::Context::default();
+        let cmdline = conpty::command_line(&ssh.to_string_lossy(), &["-o".into(), "ConnectTimeout=2".into(), "test@10.255.255.1".into()]);
+        let mut tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: true, target: None }, &ctx);
+        wait_for(&tab, "reconnecting", |s| matches!(s, TabStatus::Reconnecting(_)));
+        assert!(screen_text(&tab).contains("reconnecting in 3 s (attempt 1)"), "{}", screen_text(&tab));
+        tab.disconnect();
+        assert_eq!(tab.status(), TabStatus::Closed(None));
+    }
+
+    #[test]
+    fn tab_no_reconnect_reports_255() {
+        let Some(ssh) = launch::find_ssh() else { return };
+        let ctx = egui::Context::default();
+        let cmdline = conpty::command_line(&ssh.to_string_lossy(), &["-o".into(), "ConnectTimeout=2".into(), "test@10.255.255.1".into()]);
+        let tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: false, target: None }, &ctx);
+        wait_for(&tab, "close", |s| matches!(s, TabStatus::Closed(_)));
+        assert!(matches!(tab.status(), TabStatus::Closed(Some(_))));
+    }
+
+    #[test]
+    fn selection_order() {
+        assert_eq!(sel_order((3, 4), (1, 9)), ((1, 9), (3, 4)));
+        assert_eq!(sel_order((1, 9), (1, 2)), ((1, 2), (1, 9)));
+    }
+}

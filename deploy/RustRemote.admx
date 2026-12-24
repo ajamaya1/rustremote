@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RustRemote policies. Copy this file and the en-US folder to C:\Windows\PolicyDefinitions
+     (or the central store), or import both files in Intune. -->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="rustremote" namespace="RustRemote.Policies" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn><definitions><definition name="SUPPORTED_RustRemote" displayName="$(string.SUPPORTED_RustRemote)" /></definitions></supportedOn>
+  <categories><category name="RustRemote" displayName="$(string.RustRemote)" /></categories>
+  <policies>
+    <policy name="MaxAutoLockMinutes" class="Both" displayName="$(string.MaxAutoLockMinutes)" explainText="$(string.MaxAutoLockMinutes_Help)" key="Software\Policies\RustRemote" presentation="$(presentation.MaxAutoLockMinutes)">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <elements><decimal id="Minutes" valueName="MaxAutoLockMinutes" minValue="1" maxValue="1440" required="true" /></elements>
+    </policy>
+    <policy name="DisableWindowsUnlock" class="Both" displayName="$(string.DisableWindowsUnlock)" explainText="$(string.DisableWindowsUnlock_Help)" key="Software\Policies\RustRemote" valueName="DisableWindowsUnlock">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="RequireLockWithWindows" class="Both" displayName="$(string.RequireLockWithWindows)" explainText="$(string.RequireLockWithWindows_Help)" key="Software\Policies\RustRemote" valueName="RequireLockWithWindows">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisablePasswordSaving" class="Both" displayName="$(string.DisablePasswordSaving)" explainText="$(string.DisablePasswordSaving_Help)" key="Software\Policies\RustRemote" valueName="DisablePasswordSaving">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="RequireValidRdpCertificate" class="Both" displayName="$(string.RequireValidRdpCertificate)" explainText="$(string.RequireValidRdpCertificate_Help)" key="Software\Policies\RustRemote" valueName="RequireValidRdpCertificate">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableClipboard" class="Both" displayName="$(string.DisableClipboard)" explainText="$(string.DisableClipboard_Help)" key="Software\Policies\RustRemote" valueName="DisableClipboard">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="BlockPublicVnc" class="Both" displayName="$(string.BlockPublicVnc)" explainText="$(string.BlockPublicVnc_Help)" key="Software\Policies\RustRemote" valueName="BlockPublicVnc">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableExport" class="Both" displayName="$(string.DisableExport)" explainText="$(string.DisableExport_Help)" key="Software\Policies\RustRemote" valueName="DisableExport">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="BlockLegacySsh" class="Both" displayName="$(string.BlockLegacySsh)" explainText="$(string.BlockLegacySsh_Help)" key="Software\Policies\RustRemote" valueName="BlockLegacySsh">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+  </policies>
+</policyDefinitions>

@@ -1,0 +1,378 @@
+//! Whole live sessions against a stand-in for the Mac.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver as Rx, Sender as Tx};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::record::{RecordReader, Records};
+use super::srtp::{self, u16_at, u32_at, TestSender};
+use super::*;
+use crate::session::{self, Event, Link};
+use crate::{rfb, viewer};
+
+const PASSWORD: &str = "test-only";
+const SCREEN: (u16, u16) = (1920, 1080);
+
+/// What the stand-in noticed.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Message(Vec<u8>),
+    Refresh,
+    Decoded(u32),
+    Classic,
+}
+
+struct Mac {
+    port: u16,
+    seen: Rx<Seen>,
+    /// Lose the next video packet.
+    lose: Arc<AtomicBool>,
+    say: Tx<Vec<u8>>,
+}
+
+/// `None` where this computer has no second loopback address (macOS).
+fn mac(video: bool) -> Option<Mac> {
+    let l = TcpListener::bind("127.0.0.2:0").ok()?;
+    let port = l.local_addr().unwrap().port();
+    let (tx, seen) = channel();
+    let lose = Arc::new(AtomicBool::new(false));
+    let (say, what) = channel::<Vec<u8>>();
+    let l2 = lose.clone();
+    std::thread::spawn(move || {
+        let what = Arc::new(Mutex::new(what));
+        for s in l.incoming() {
+            let (tx, lose, what) = (tx.clone(), l2.clone(), what.clone());
+            std::thread::spawn(move || serve(s.unwrap(), video, tx, lose, what));
+        }
+    });
+    Some(Mac { port, seen, lose, say })
+}
+
+fn init(s: &mut TcpStream) {
+    let mut one = [0];
+    s.read_exact(&mut one).unwrap();
+    let mut m = [SCREEN.0.to_be_bytes(), SCREEN.1.to_be_bytes()].concat();
+    m.extend(crate::tuning::PixelFormat::RGB888.to_bytes());
+    m.extend([0, 0, 0, 9, 1, 2, 3, 0, b'm', b'i', b'n', b'i', b'!']);
+    s.write_all(&m).unwrap();
+}
+
+fn serve(mut s: TcpStream, video: bool, tx: Tx<Seen>, lose: Arc<AtomicBool>, what: Arc<Mutex<Rx<Vec<u8>>>>) {
+    s.write_all(b"RFB 003.889\n").unwrap();
+    let mut version = [0; 12];
+    s.read_exact(&mut version).unwrap();
+    s.write_all(&[2, 30, 33]).unwrap();
+    if version != *b"RFB 003.889\n" {
+        // Classic: accept whatever comes.
+        let mut m = [0; 256];
+        s.read_exact(&mut m[..1]).unwrap();
+        let mut dh = vec![0, 2, 0, 128];
+        dh.extend([0xff; 128]);
+        dh.extend([0x55; 128]);
+        s.write_all(&dh).unwrap();
+        s.read_exact(&mut m).unwrap();
+        s.write_all(&[0; 4]).unwrap();
+        init(&mut s);
+        tx.send(Seen::Classic).unwrap();
+        let _ = std::io::copy(&mut s, &mut std::io::sink());
+        return;
+    }
+    let Ok(wrap) = auth::server::accept(&mut s, PASSWORD) else { return };
+    init(&mut s);
+    let mut info = [0; 66 + 12 + 8];
+    s.read_exact(&mut info).unwrap();
+    assert_eq!((info[0], info[66], info[78]), (0x21, 0x12, 0x12));
+    // Any 36 bytes are a valid key message.
+    let keys: Vec<u8> = (0..36).map(|i| i as u8 * 7).collect();
+    s.write_all(&[0x14, 0, 0, 2, 9, 9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0x4f]).unwrap();
+    s.write_all(&keys).unwrap();
+    let mut records = Records::new(&wrap);
+    records.install(&keys).unwrap();
+    let records = Arc::new(Mutex::new(records));
+    let (out, sealer) = (Arc::new(Mutex::new(s.try_clone().unwrap())), records.clone());
+    let send = Arc::new(move |m: &[u8]| {
+        let mut wire = Vec::new();
+        let mut r = sealer.lock().unwrap();
+        // In small pieces: messages may span records.
+        m.chunks(700).for_each(|c| r.seal(c, &mut wire));
+        let _ = out.lock().unwrap().write_all(&wire);
+    });
+    let say = send.clone();
+    std::thread::spawn(move || {
+        while let Ok(m) = what.lock().unwrap().recv() {
+            say(&m);
+        }
+    });
+
+    let sockets = [(); 2].map(|_| UdpSocket::bind("127.0.0.2:0").unwrap());
+    let [sound, picture] = [0, 1].map(|i| sockets[i].local_addr().unwrap().port());
+    let mut r = RecordReader::new(s.try_clone().unwrap(), records);
+    let rect = |x: u16, y: u16, w: u16, h: u16, e: u32, b: &[u8]| [&[x, y, w, h].map(u16::to_be_bytes).concat()[..], &e.to_be_bytes(), b].concat();
+    let blob = |b: &[u8]| [&(b.len() as u16).to_be_bytes()[..], b].concat();
+    let update = |rects: &[Vec<u8>]| [&[0, 0][..], &(rects.len() as u16).to_be_bytes(), &rects.concat()].concat();
+    let mut socket = Some(sockets);
+    let mut started = false;
+    loop {
+        let mut m = vec![0; 1];
+        if r.read_exact(&mut m).is_err() {
+            return;
+        }
+        let rest = match m[0] {
+            2 | 0x1c => 3,
+            3 => 9,
+            4 | 0x0b | 0x15 => 7,
+            5 => 5,
+            9 => 15,
+            0x17 => 57,
+            0x1f => 15,
+            other => panic!("the viewer sent {other:#x}"),
+        };
+        m.resize(1 + rest, 0);
+        r.read_exact(&mut m[1..]).unwrap();
+        let more = match m[0] {
+            2 => 4 * u16_at(&m, 2) as usize,
+            0x1c => u16_at(&m, 2) as usize,
+            0x1f => u32_at(&m, 12) as usize,
+            _ => 0,
+        };
+        let at = m.len();
+        m.resize(at + more, 0);
+        r.read_exact(&mut m[at..]).unwrap();
+        match m[0] {
+            3 if !started => {
+                started = true;
+                let layout = [5, SCREEN.0, SCREEN.1, SCREEN.0, SCREEN.1].map(u16::to_be_bytes).concat();
+                let mut ports = vec![0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                ports[8..10].copy_from_slice(&sound.to_be_bytes());
+                ports[14..16].copy_from_slice(&picture.to_be_bytes());
+                // Also an old-style picture, which must be passed over.
+                let old = [&900u32.to_be_bytes()[..], &[7; 900]].concat();
+                send(&update(&[rect(0, 0, 1920, 1080, 0x451, &blob(&layout)), rect(0, 0, 64, 64, 6, &old), rect(0, 0, 0, 0, 0x3f2, &blob(&ports))]));
+            }
+            0x1c => {
+                let (theirs, ours) = media::server::read_offer(&m);
+                send(&update(&[rect(0, 0, 0, 0, 0x3f2, &blob(&media::server::answer_message(5000, 1920, 1080)))]));
+                let [_sound, socket] = socket.take().expect("one offer");
+                if video {
+                    let (tx, lose) = (tx.clone(), lose.clone());
+                    std::thread::spawn(move || stream(socket, picture, theirs, ours, tx, lose));
+                }
+            }
+            _ => {
+                let _ = tx.send(Seen::Message(m));
+            }
+        }
+    }
+}
+
+/// The video thread of the stand-in: 60 pictures a second of four strips.
+fn stream(socket: UdpSocket, port: u16, theirs: [u8; srtp::KEY], ours: [u8; srtp::KEY], tx: Tx<Seen>, lose: Arc<AtomicBool>) {
+    let (seal, open) = (TestSender::new(&ours), srtp::Receiver::new(&theirs));
+    let strips = decoder_tests::strips();
+    let mut p = order::server::Packetizer { base: 5000, seq: [65000; 16], don: 65000 };
+    let mut rolled = [0u32; 16];
+    socket.set_nonblocking(true).unwrap();
+    let (mut frame, mut clock, mut next) = (0, 1000u32, Instant::now());
+    let mut buf = [0; 2000];
+    loop {
+        while let Ok((n, _)) = socket.recv_from(&mut buf) {
+            let n = open.rtcp(&mut buf[..n]).expect("valid feedback");
+            let seen = match buf[1] {
+                192 => {
+                    frame = 0; // begins with a picture that stands on its own
+                    Seen::Refresh
+                }
+                0xcc if n == 16 => Seen::Decoded(u32_at(&buf, 12)),
+                _ => continue,
+            };
+            if tx.send(seen).is_err() {
+                return;
+            }
+        }
+        for strip in 0..4 {
+            for packet in p.picture(strip, clock, strips[(frame * 4 + strip) % strips.len()]) {
+                let seq = u16_at(&packet, 2);
+                if seq == 0 {
+                    rolled[strip] += 1;
+                }
+                if lose.swap(false, Ordering::AcqRel) {
+                    continue;
+                }
+                let _ = socket.send_to(&seal.protect(&packet, rolled[strip]), ("127.0.0.1", port));
+            }
+        }
+        (frame, clock) = (frame + 1, clock + 400);
+        next += Duration::from_micros(16667);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+}
+
+/// A stand-in to connect the app's tests to: prints its port.
+#[test]
+#[ignore]
+fn stand_in() {
+    let mac = mac(true).unwrap();
+    println!("port={}", mac.port);
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// Grey pictures, where there is no real decoder.
+struct Grey;
+impl Decoder for Grey {
+    fn name(&self) -> String {
+        "test".into()
+    }
+    fn decode(&mut self, _: &[u8], out: &mut Picture) -> Result<()> {
+        out.set(1920, 272, 1920, 272, &vec![128; 1920 * 272 * 3]);
+        Ok(())
+    }
+    fn reset(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !done() {
+        assert!(t.elapsed() < Duration::from_secs(20), "still waiting: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_live_session_works_and_survives_a_loss() {
+    let Some(mac) = mac(true) else { return eprintln!("skipped: no second loopback address") };
+    let real = decoder().is_ok();
+    let make: MakeDecoder = if real { decoder } else { || Ok(Box::new(Grey)) };
+    let s = viewer::connect("127.0.0.2", mac.port).unwrap();
+    let c = connect(s, "someone", PASSWORD, "works".into(), make).unwrap();
+    assert_eq!((c.size, c.name.as_str()), (SCREEN, "mini!"));
+    let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
+    let info = rfb::ServerInfo { width: 1920, height: 1080, name: c.name.clone(), rtt: c.rtt, quality: crate::tuning::Quality::Lan, tuning, live: true, note: None };
+    let began = Instant::now();
+    let sess = session::start(Link::Live(Box::new(c)), info, None).unwrap();
+    let sh = sess.shared.clone();
+    let pictures = || sh.pictures.load(Ordering::Relaxed);
+    until("the first picture", || pictures() > 0);
+    println!("first picture after {:?}", began.elapsed());
+    assert!(sh.is_live());
+
+    // The right colours, at 60 pictures a second.
+    let (n, t) = (pictures(), Instant::now());
+    std::thread::sleep(Duration::from_secs(1));
+    let fps = (pictures() - n) as f64 / t.elapsed().as_secs_f64();
+    println!("{fps:.0} pictures a second, {:.2} ms each", sh.receive_us.load(Ordering::Relaxed) as f64 / 1e3 / pictures() as f64);
+    assert!(fps > 45.0, "{fps}");
+    if real {
+        let fb = sh.fb.lock().unwrap();
+        assert_eq!((fb.width, fb.height), (1920, 1080));
+        for (y, want) in [(100, 0xff0000u32), (372, 0x00ff00), (644, 0x0000ff), (1079, 0xffffff)] {
+            let got = fb.pixels[y * 1920 + 1500];
+            assert!((0..3).all(|i| ((got >> (8 * i)) as u8).abs_diff((want >> (8 * i)) as u8) <= 8), "row {y}: {got:06x}");
+        }
+    }
+
+    // A packet goes missing: a fresh start is asked for, and it goes on.
+    let mut seen: Vec<Seen> = mac.seen.try_iter().collect();
+    assert!(seen.iter().any(|s| matches!(s, Seen::Decoded(_))));
+    assert!(!seen.contains(&Seen::Refresh));
+    mac.lose.store(true, Ordering::Release);
+    until("the repair", || {
+        seen.extend(mac.seen.try_iter());
+        seen.contains(&Seen::Refresh)
+    });
+    let n = pictures();
+    until("pictures after the repair", || pictures() > n + 30);
+
+    // Mouse, keyboard and clipboard, in both directions.
+    sh.input(&rfb::pointer_event(4, 30, 40));
+    sh.input(&rfb::key_event(true, 0x61));
+    assert!(sh.send_clipboard("Grüße 👋"));
+    let mut clip = [&[0x1f, 0, 1, 0][..], &super::link::clipboard("from the Mac")[4..]].concat();
+    mac.say.send(vec![0x14, 0, 0, 4, 0, 0, 0, 2]).unwrap();
+    for want in [vec![5, 2, 0, 30, 0, 40], vec![4, 1, 0, 0, 0, 0, 0, 0x61], super::link::clipboard("Grüße 👋"), vec![0x0b, 1, 0, 0, 0, 0, 0, 1]] {
+        until("a message", || {
+            seen.extend(mac.seen.try_iter());
+            seen.contains(&Seen::Message(want.clone()))
+        });
+    }
+    mac.say.send(clip.clone()).unwrap(); // the list of kinds
+    until("a request for the text", || {
+        seen.extend(mac.seen.try_iter());
+        seen.contains(&Seen::Message(vec![0x0b, 0, 0, 0, 0, 0, 0, 0]))
+    });
+    clip[2] = 0;
+    mac.say.send(clip).unwrap();
+    match sess.events.recv_timeout(Duration::from_secs(5)) {
+        Ok(Event::Clipboard(t)) => assert_eq!(t, "from the Mac"),
+        _ => panic!("no clipboard"),
+    }
+    sh.close();
+    assert!(matches!(sess.events.recv_timeout(Duration::from_secs(5)), Ok(Event::Closed(None))));
+}
+
+#[test]
+fn without_video_it_keeps_trying_live() {
+    let Some(mac) = mac(false) else { return eprintln!("skipped: no second loopback address") };
+    let connector = session::connector("127.0.0.2".into(), mac.port, "someone".into(), PASSWORD.into(), crate::tuning::Quality::Auto, false, true);
+    if decoder().is_err() {
+        return assert!(connector().is_err());
+    }
+    let (link, info) = connector().unwrap();
+    assert!(info.live);
+    let sess = session::start(link, info, Some(connector.clone())).unwrap();
+    let Ok(Event::Reconnecting(why)) = sess.events.recv_timeout(Duration::from_secs(15)) else { panic!() };
+    assert!(why.contains("no video arrived"), "{why}");
+    let Ok(Event::Reconnected(how)) = sess.events.recv_timeout(Duration::from_secs(5)) else { panic!() };
+    assert!(how.starts_with("Live video"), "{how}");
+    assert!(mac.seen.try_iter().all(|s| s != Seen::Classic));
+    sess.shared.close();
+}
+
+#[test]
+fn live_needs_the_right_login() {
+    let Some(mac) = mac(false) else { return eprintln!("skipped: no second loopback address") };
+    for (user, password, want) in [("someone", "other", REJECTED), ("", PASSWORD, session::NEEDS_USER)] {
+        let connector = session::connector("127.0.0.2".into(), mac.port, user.into(), password.into(), crate::tuning::Quality::Auto, false, true);
+        let e = format!("{:#}", connector().err().unwrap());
+        assert!(decoder().is_err() || e.contains(want), "{e}");
+    }
+    assert!(mac.seen.try_iter().all(|s| s != Seen::Classic));
+}
+
+/// Grey pictures, then a decoder that never returns.
+struct Hangs(u32);
+impl Decoder for Hangs {
+    fn name(&self) -> String {
+        "test".into()
+    }
+    fn decode(&mut self, d: &[u8], out: &mut Picture) -> Result<()> {
+        self.0 += 1;
+        if self.0 > 40 {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        Grey.decode(d, out)
+    }
+    fn reset(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_hanging_decoder_ends_the_session_quickly() {
+    let Some(mac) = mac(true) else { return eprintln!("skipped: no second loopback address") };
+    let s = viewer::connect("127.0.0.2", mac.port).unwrap();
+    let c = connect(s, "someone", PASSWORD, "hangs".into(), || Ok(Box::new(Hangs(0)))).unwrap();
+    let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
+    let info = rfb::ServerInfo { width: 1920, height: 1080, name: c.name.clone(), rtt: c.rtt, quality: crate::tuning::Quality::Lan, tuning, live: true, note: None };
+    let sess = session::start(Link::Live(Box::new(c)), info, None).unwrap();
+    let t = Instant::now();
+    match sess.events.recv_timeout(Duration::from_secs(10)) {
+        Ok(Event::Closed(Some(why))) => assert!(why.contains("stopped decoding"), "{why}"),
+        _ => panic!("still running after {:?}", t.elapsed()),
+    }
+    println!("ended after {:?}", t.elapsed());
+}

@@ -1,0 +1,10 @@
+# Build output
+/target/
+*.exe
+*.msi
+*.pdb
+/dist-mac/*.zip
+# Local data and secrets
+*.rrv
+*.dpapi
+.env

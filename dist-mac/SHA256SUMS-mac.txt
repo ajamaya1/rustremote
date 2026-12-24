@@ -1,0 +1,2 @@
+4e7bae6f94cfbe2f00678c2abf1d74956752d8047f84d81126d0dabc566d4000  RustRemote-0.5.0-mac-arm64.zip
+f59009bc88eef01108bec29cb1caf6d02785b1b5ea4489194d31677ab10bf366  sbom-mac.cdx.json

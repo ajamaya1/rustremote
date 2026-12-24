@@ -1,0 +1,1986 @@
+//! The connection-manager window.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use eframe::egui::{self, Color32, RichText};
+use zeroize::Zeroize;
+
+use crate::launch::{self, Connection, ResolvedCreds, Status};
+use crate::audit;
+use crate::secrets;
+use crate::tabs::{TabHost, TabSession, TabStatus};
+use crate::transfer::Transfer;
+use crate::vault_ui::{self, VaultGate};
+use crate::store::{self, Credential, Protocol, RdpEngine, RdpNetwork, Session, Settings, Store};
+use std::path::PathBuf;
+use rustremote::tuning::Quality;
+
+#[derive(Clone, PartialEq)]
+enum Selection {
+    None,
+    Session(String),
+    Credential(String),
+    Settings,
+}
+
+/// Asks for whatever is missing (username/password) right before connecting.
+struct LoginPrompt {
+    session: Session,
+    username: String,
+    domain: String,
+    password: String,
+    remember: bool,
+    /// Keychain key the password would be remembered under, if the session is saved.
+    remember_key: Option<String>,
+    focus_requested: bool,
+}
+
+impl Drop for LoginPrompt {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+/// A session open as a tab in the main window.
+struct OpenTab {
+    session: Session,
+    inner: Box<dyn TabSession>,
+    /// Last state written to the security log.
+    logged: &'static str,
+}
+
+#[allow(clippy::large_enum_variant)]
+enum Action {
+    Select(Selection),
+    Connect(Session),
+    Duplicate(String),
+    DeleteSession(String),
+    /// Show the session's settings, also when a connection is in front.
+    Edit(String),
+    NewSession(Option<String>),
+    /// Open the editor with this new, not yet saved session.
+    EditNew(Session),
+    /// Connect, or end the connection if it is open (double-click).
+    Toggle(Session),
+    Disconnect(String),
+    Reconnect(String),
+    /// Ask for the login again, then connect.
+    ConnectAs(Session),
+    /// Bring the session's tab to the front.
+    Show(String),
+    /// Open the editor, waiting for a second click to delete.
+    AskDelete(String),
+    /// Put a session in a folder ("" = no folder).
+    Move(String, String),
+    ConnectAll(String),
+    DisconnectAll(String),
+    /// Ask for a folder name: to rename a folder, or for a session to move.
+    FolderName(Option<String>, String),
+}
+
+/// Asking for a folder name.
+struct FolderDialog {
+    /// The session to move into it; None renames the folder `old`.
+    session: Option<String>,
+    old: String,
+    name: String,
+}
+
+pub struct App {
+    gate: VaultGate,
+    store: Store,
+    selection: Selection,
+    edit_session: Option<Session>,
+    edit_cred: Option<Credential>,
+    edit_settings: Settings,
+    pw_buffer: String,
+    confirm_delete: bool,
+    search: String,
+    folder_dialog: Option<FolderDialog>,
+    /// Sessions waiting to connect, one after the other ("Connect all").
+    queue: std::collections::VecDeque<Session>,
+    quick_proto: Protocol,
+    quick_host: String,
+    connections: Vec<Connection>,
+    prompt: Option<LoginPrompt>,
+    log_view: Option<usize>,
+    status: (String, bool), // (message, is_error)
+    pw_cache: HashMap<String, bool>,
+    /// (path text it was computed for, result): avoids probing the disk on
+    /// every repaint of the Settings page.
+    freerdp_cache: Option<(String, Option<PathBuf>)>,
+    tabs: Vec<OpenTab>,
+    /// None = the Home (connection manager) tab.
+    active_tab: Option<usize>,
+    /// When reconnecting a tab, the new connection replaces this slot.
+    replace_tab: Option<usize>,
+    /// Hide the manager panels and go full screen around the active tab.
+    focus_mode: bool,
+    show_tree: bool,
+    parent_hwnd: isize,
+    tab_log: Option<usize>,
+    /// A tab's right-click menu is open this frame.
+    tab_menu_open: bool,
+    transfer: Transfer,
+    tailscale: crate::tailscale::Tailscale,
+    #[cfg(windows)]
+    last_frame: std::time::Instant,
+    ctx: egui::Context,
+}
+
+/// A status light: filled in its colour, or an empty ring when not connected.
+fn dot(ui: &mut egui::Ui, color: Option<Color32>) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    match color {
+        Some(c) => {
+            ui.painter().circle_filled(rect.center(), 4.0, c);
+        }
+        None => {
+            ui.painter().circle_stroke(rect.center(), 3.5, egui::Stroke::new(1.0_f32, Color32::from_gray(110)));
+        }
+    }
+}
+
+/// A session as text, to tell whether it was changed.
+fn json(s: &Session) -> String {
+    serde_json::to_string(s).unwrap_or_default()
+}
+
+/// Win32 handle of the main window, for hosting native controls (RDP).
+fn main_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_theme(egui::Theme::Dark); // whatever Windows uses: the colours are picked for it
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        audit::log("app.started", concat!("version=", env!("CARGO_PKG_VERSION")));
+        vault_ui::watch_windows_lock(cc.egui_ctx.clone());
+        // Real data arrives when the vault is unlocked (see VaultGate).
+        crate::passkey::WINDOW.store(main_hwnd(cc), std::sync::atomic::Ordering::Relaxed);
+        let store = Store::default();
+        let status = (String::new(), false);
+        let edit_settings = store.settings.clone();
+        Self {
+            gate: VaultGate::new(),
+            store,
+            selection: Selection::None,
+            edit_session: None,
+            edit_cred: None,
+            edit_settings,
+            pw_buffer: String::new(),
+            confirm_delete: false,
+            search: String::new(),
+            folder_dialog: None,
+            queue: Default::default(),
+            quick_proto: Protocol::Rdp,
+            quick_host: String::new(),
+            connections: Vec::new(),
+            prompt: None,
+            log_view: None,
+            status,
+            pw_cache: HashMap::new(),
+            freerdp_cache: None,
+            tabs: Vec::new(),
+            active_tab: None,
+            replace_tab: None,
+            focus_mode: false,
+            show_tree: true,
+            parent_hwnd: main_hwnd(cc),
+            tab_log: None,
+            tab_menu_open: false,
+            transfer: Transfer::default(),
+            tailscale: Default::default(),
+            #[cfg(windows)]
+            last_frame: std::time::Instant::now(),
+            ctx: cc.egui_ctx.clone(),
+        }
+    }
+
+    fn info(&mut self, msg: impl Into<String>) {
+        self.status = (msg.into(), false);
+    }
+    fn error(&mut self, msg: impl Into<String>) {
+        self.status = (msg.into(), true);
+    }
+
+    fn has_password(&mut self, key: &str) -> bool {
+        *self.pw_cache.entry(key.to_string()).or_insert_with(|| secrets::get(key).is_some())
+    }
+
+    fn save_store(&mut self) -> bool {
+        match self.store.save() {
+            Ok(()) => true,
+            Err(e) => {
+                self.error(format!("Save failed: {e:#}"));
+                false
+            }
+        }
+    }
+
+    fn select(&mut self, sel: Selection) {
+        if sel == self.selection && self.edit_session.is_some() {
+            return; // keep what is being typed
+        }
+        self.autosave();
+        self.pw_buffer.zeroize();
+        self.confirm_delete = false;
+        self.edit_session = None;
+        self.edit_cred = None;
+        match &sel {
+            Selection::Session(id) => {
+                self.edit_session = self.store.sessions.iter().find(|s| &s.id == id).cloned();
+            }
+            Selection::Credential(id) => self.edit_cred = self.store.credential(id).cloned(),
+            Selection::Settings => self.edit_settings = self.store.settings.clone(),
+            Selection::None => {}
+        }
+        self.selection = sel;
+    }
+
+    /// The tab of a saved session, if one is open.
+    fn tab_of(&self, id: &str) -> Option<usize> {
+        self.tabs.iter().position(|t| t.session.id == id)
+    }
+
+    /// Unsaved edits of a saved session, or a new one worth keeping, are
+    /// saved before the editor shows something else.
+    fn autosave(&mut self) {
+        let Some(s) = self.edit_session.clone() else { return };
+        if !matches!(self.selection, Selection::Session(_)) {
+            return;
+        }
+        let saved = self.store.sessions.iter().find(|x| x.id == s.id).map(json);
+        let worth = match &saved {
+            Some(old) => *old != json(&s) || !self.pw_buffer.is_empty(),
+            None => !s.host.trim().is_empty() && s.protocol != Protocol::CloudPc,
+        };
+        if worth {
+            self.save_session(&s);
+        }
+    }
+
+    // ---------- connecting ----------
+
+    /// An open session comes to the front instead of opening twice.
+    fn connect(&mut self, session: Session) {
+        if let Some(i) = self.tab_of(&session.id) {
+            if matches!(self.tabs[i].inner.status(), TabStatus::Closed(_)) {
+                self.reconnect_tab(i, false);
+            } else {
+                self.active_tab = Some(i);
+            }
+            return;
+        }
+        self.connect_with(session, false);
+    }
+
+    /// `force_prompt`: ask for the login even if a password is saved
+    /// ("Reconnect as…", e.g. after a rejected password).
+    fn connect_with(&mut self, mut session: Session, force_prompt: bool) {
+        session.host = session.host.trim().to_string();
+        if session.protocol == Protocol::CloudPc {
+            // Microsoft's own page asks for the login.
+            self.launch(&session, ResolvedCreds { username: String::new(), domain: String::new(), password: String::new() });
+            return;
+        }
+        if session.host.trim().is_empty() {
+            self.error("Enter a host name or IP address first.");
+            return;
+        }
+        let saved = self.store.sessions.iter().any(|s| s.id == session.id);
+        let (username, domain, key) = match session.credential_id.as_deref().and_then(|id| self.store.credential(id)) {
+            Some(c) => (c.username.clone(), c.domain.clone(), Some(secrets::credential_key(&c.id))),
+            None => (session.username.clone(), session.domain.clone(), saved.then(|| secrets::session_key(&session.id))),
+        };
+        // Live video logs in with a Mac account: ask for its name.
+        let needs_user = session.protocol == Protocol::Vnc && session.vnc.live && cfg!(windows) && username.is_empty();
+        if let Some(pw) = key.as_deref().filter(|_| !force_prompt && !needs_user).and_then(secrets::get) {
+            self.launch(&session, ResolvedCreds { username, domain, password: pw });
+            return;
+        }
+        // SSH with a key file (or agent) needs no password prompt.
+        if !force_prompt && session.protocol == Protocol::Ssh && !session.ssh.identity_file.trim().is_empty() {
+            self.launch(&session, ResolvedCreds { username, domain, password: String::new() });
+            return;
+        }
+        self.prompt = Some(LoginPrompt {
+            session,
+            username,
+            domain,
+            password: String::new(),
+            remember: false,
+            remember_key: key,
+            focus_requested: false,
+        });
+    }
+
+    fn launch(&mut self, s: &Session, creds: ResolvedCreds) {
+        let slot = self.replace_tab.take();
+        let what = format!("session={} protocol={}", s.id, s.protocol.label());
+        let mut managed = s.clone();
+        let allowed = launch::enforce(rustremote::policy::get(), &mut managed);
+        let s = &managed;
+        if let Err(e) = allowed.and_then(|()| launch::validate(s, &creds)) {
+            audit::log("session.refused", &what);
+            self.error(format!("Not connected: {e:#}"));
+            return;
+        }
+        audit::log("session.opened", &what);
+        if self.store.settings.open_in_tabs || !cfg!(windows) || s.protocol == Protocol::CloudPc {
+            match self.open_tab(s, &creds) {
+                Ok(inner) => {
+                    let tab = OpenTab { session: s.clone(), inner, logged: "" };
+                    let i = match slot {
+                        Some(i) if i < self.tabs.len() => {
+                            self.tabs[i] = tab;
+                            i
+                        }
+                        _ => {
+                            self.tabs.push(tab);
+                            self.tabs.len() - 1
+                        }
+                    };
+                    self.active_tab = Some(i);
+                    self.info(format!("Opened {} session \"{}\"", s.protocol.label(), s.name));
+                }
+                Err(e) => self.error(format!("{e:#}")),
+            }
+            return;
+        }
+        let res = match s.protocol {
+            Protocol::Vnc => launch::launch_vnc(s, &creds),
+            Protocol::Rdp => launch::launch_rdp(s, &creds, &self.store.settings),
+            Protocol::Ssh => launch::launch_ssh(s, &creds),
+            Protocol::CloudPc => unreachable!("always a tab"),
+        };
+        match res {
+            Ok(c) => {
+                self.info(format!("Started {} session \"{}\"", s.protocol.label(), s.name));
+                self.connections.push(c);
+            }
+            Err(e) => self.error(format!("{e:#}")),
+        }
+    }
+
+    fn open_tab(&mut self, s: &Session, c: &ResolvedCreds) -> anyhow::Result<Box<dyn TabSession>> {
+        Ok(match s.protocol {
+            Protocol::Rdp => Box::new(crate::rdp_embed::RdpTab::new(s, c)?),
+            Protocol::Vnc => Box::new(crate::vnc_tab::VncTab::start(s, c, &self.ctx)),
+            Protocol::Ssh => Box::new(crate::term_tab::SshTab::start(s, c, &self.ctx)?),
+            #[cfg(windows)]
+            Protocol::CloudPc => Box::new(crate::cloudpc::CloudTab::new(s, &self.ctx)),
+            #[cfg(not(windows))]
+            Protocol::CloudPc => anyhow::bail!("Windows 365 tabs are only in the Windows version so far. On this computer, use Windows App or open https://windows.cloud.microsoft in a browser."),
+        })
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let mut t = self.tabs.remove(i);
+        audit::log("session.closed", &format!("session={}", t.session.id));
+        t.inner.disconnect();
+        drop(t);
+        self.tab_log = None;
+        self.active_tab = match self.active_tab {
+            Some(a) if a == i => {
+                if self.tabs.is_empty() {
+                    None
+                } else {
+                    Some(i.min(self.tabs.len() - 1))
+                }
+            }
+            Some(a) if a > i => Some(a - 1),
+            other => other,
+        };
+        if self.tabs.is_empty() && self.focus_mode {
+            self.set_focus_mode(false);
+        }
+    }
+
+    fn reconnect_tab(&mut self, i: usize, ask_login: bool) {
+        let Some(t) = self.tabs.get_mut(i) else { return };
+        t.inner.disconnect();
+        let s = t.session.clone();
+        self.replace_tab = Some(i);
+        self.connect_with(s, ask_login);
+        // If connect() asked for a password, the prompt keeps replace_tab;
+        // if it failed outright, forget it.
+        if self.prompt.is_none() && self.replace_tab == Some(i) {
+            self.replace_tab = None;
+        }
+    }
+
+    fn set_focus_mode(&mut self, on: bool) {
+        self.focus_mode = on;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+    }
+
+    fn status_color(st: &TabStatus) -> Color32 {
+        match st {
+            TabStatus::Connecting => Color32::from_rgb(230, 190, 80),
+            TabStatus::Connected => Color32::from_rgb(110, 200, 120),
+            TabStatus::Reconnecting(_) => Color32::from_rgb(230, 150, 60),
+            TabStatus::Closed(None) => Color32::GRAY,
+            TabStatus::Closed(Some(_)) => Color32::from_rgb(255, 110, 100),
+        }
+    }
+
+    fn status_text(st: &TabStatus) -> String {
+        match st {
+            TabStatus::Connecting => "Connecting…".into(),
+            TabStatus::Connected => "Connected".into(),
+            TabStatus::Reconnecting(r) => format!("Reconnecting: {r}"),
+            TabStatus::Closed(None) => "Closed".into(),
+            TabStatus::Closed(Some(e)) => format!("Ended: {e}"),
+        }
+    }
+
+    /// The tab strip: Home + one tab per open session.
+    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        let mut close = None;
+        let mut reconnect = None;
+        let mut reconnect_as = None;
+        let mut select: Option<Option<usize>> = None;
+        let mut toggle_focus = false;
+        let mut menu_flag = false;
+        let mut edit = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if !self.focus_mode {
+                let tree = if self.show_tree { "◀" } else { "▶" };
+                if ui.small_button(tree).on_hover_text("Show/hide the session list").clicked() {
+                    self.show_tree = !self.show_tree;
+                }
+                if ui.selectable_label(self.active_tab.is_none(), "🏠 Home").clicked() {
+                    select = Some(None);
+                }
+            }
+            egui::ScrollArea::horizontal().id_salt("tabstrip").max_height(28.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, t) in self.tabs.iter().enumerate() {
+                        let st = t.inner.status();
+                        let active = self.active_tab == Some(i);
+                        let frame = egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(8, 3))
+                            .corner_radius(egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 })
+                            .fill(if active { ui.visuals().selection.bg_fill.gamma_multiply(0.55) } else { ui.visuals().faint_bg_color });
+                        let resp = frame
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    dot(ui, Some(Self::status_color(&st)));
+                                    let label = ui.add(egui::Label::new(RichText::new(&t.session.name).strong()).sense(egui::Sense::click()));
+                                    if ui.add(egui::Button::new("✖").small().frame(false)).on_hover_text("Close").clicked() {
+                                        close = Some(i);
+                                    }
+                                    label
+                                })
+                                .inner
+                            })
+                            .inner;
+                        let resp = resp.on_hover_text(format!(
+                            "{} {}:{}\n{}",
+                            t.session.protocol.label(),
+                            t.session.host,
+                            t.session.port,
+                            Self::status_text(&st)
+                        ));
+                        if resp.clicked() {
+                            select = Some(Some(i));
+                        }
+                        if resp.middle_clicked() {
+                            close = Some(i);
+                        }
+                        let mut menu_open = false;
+                        resp.context_menu(|ui| {
+                            menu_open = true;
+                            if ui.button("Reconnect").clicked() {
+                                reconnect = Some(i);
+                                ui.close_menu();
+                            }
+                            if ui.button("Reconnect as…").on_hover_text("Type the username/password again").clicked() {
+                                reconnect_as = Some(i);
+                                ui.close_menu();
+                            }
+                            if ui.button("Show log").clicked() {
+                                self.tab_log = Some(i);
+                                ui.close_menu();
+                            }
+                            if ui.button("Edit session").clicked() {
+                                edit = Some(t.session.id.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("Close").clicked() {
+                                close = Some(i);
+                                ui.close_menu();
+                            }
+                        });
+                        menu_flag |= menu_open;
+                    }
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.active_tab.is_some() || self.focus_mode {
+                    let label = if self.focus_mode { "🗗 Exit full screen" } else { "⛶ Full screen" };
+                    if ui.small_button(label).on_hover_text("Hide the manager and fill the screen with this session").clicked() {
+                        toggle_focus = true;
+                    }
+                }
+                if let Some(i) = self.active_tab {
+                    if let Some(t) = self.tabs.get(i) {
+                        let st = t.inner.status();
+                        if matches!(st, TabStatus::Closed(_)) {
+                            if ui.small_button("Reconnect as…").on_hover_text("Type the username/password again").clicked() {
+                                reconnect_as = Some(i);
+                            }
+                            if ui.small_button("⟳ Reconnect").clicked() {
+                                reconnect = Some(i);
+                            }
+                        }
+                        let full = Self::status_text(&st);
+                        let short: String = if full.chars().count() > 60 { full.chars().take(57).chain("…".chars()).collect() } else { full.clone() };
+                        ui.colored_label(Self::status_color(&st), short).on_hover_text(full);
+                    }
+                }
+            });
+        });
+        self.tab_menu_open = menu_flag;
+        if let Some(sel) = select {
+            self.active_tab = sel;
+        }
+        if toggle_focus {
+            self.set_focus_mode(!self.focus_mode);
+        }
+        if let Some(i) = reconnect {
+            self.reconnect_tab(i, false);
+        }
+        if let Some(i) = reconnect_as {
+            self.reconnect_tab(i, true);
+        }
+        if let Some(i) = close {
+            self.close_tab(i);
+        }
+        if let Some(id) = edit {
+            self.active_tab = None;
+            self.select(Selection::Session(id));
+        }
+    }
+
+    fn tab_log_window(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.tab_log else { return };
+        let Some(t) = self.tabs.get(i) else {
+            self.tab_log = None;
+            return;
+        };
+        let lines = t.inner.log();
+        let mut open = true;
+        egui::Window::new(format!("Log: {}", t.session.name)).open(&mut open).default_size([640.0, 360.0]).show(ctx, |ui| {
+            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                if lines.is_empty() {
+                    ui.weak("(no output yet)");
+                }
+                for l in &lines {
+                    ui.monospace(l);
+                }
+            });
+        });
+        if !open {
+            self.tab_log = None;
+        }
+    }
+
+    // ---------- UI ----------
+
+    fn top_bar(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.heading("RustRemote");
+                ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
+                ui.separator();
+                if ui.button("➕ New session").clicked() {
+                    self.active_tab = None;
+                    actions.push(Action::NewSession(None));
+                }
+                if ui.button("🔑 New credential").clicked() {
+                    let c = Credential::default();
+                    self.active_tab = None;
+                    self.selection = Selection::Credential(c.id.clone());
+                    self.edit_cred = Some(c);
+                    self.edit_session = None;
+                    self.pw_buffer.zeroize();
+                }
+                if ui.button("⚙ Settings").clicked() {
+                    self.active_tab = None;
+                    actions.push(Action::Select(Selection::Settings));
+                }
+                ui.separator();
+                ui.label("Quick connect:");
+                egui::ComboBox::from_id_salt("quick_proto")
+                    .width(60.0)
+                    .selected_text(self.quick_proto.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.quick_proto, Protocol::Rdp, "RDP");
+                        ui.selectable_value(&mut self.quick_proto, Protocol::Vnc, "VNC");
+                        ui.selectable_value(&mut self.quick_proto, Protocol::Ssh, "SSH");
+                    });
+                let r = ui.add(egui::TextEdit::singleline(&mut self.quick_host).hint_text("host or host:port").desired_width(200.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Connect").clicked() || enter {
+                    let mut s = Session { protocol: self.quick_proto, ..Session::default() };
+                    let text = self.quick_host.trim();
+                    let (host, port) = match text.rsplit_once(':') {
+                        Some((h, p)) if !h.contains(':') && p.parse::<u16>().is_ok() => (h.to_string(), p.parse().unwrap()),
+                        _ => (text.to_string(), s.protocol.default_port()),
+                    };
+                    s.name = host.clone();
+                    s.host = host;
+                    s.port = port;
+                    actions.push(Action::Connect(s));
+                }
+            });
+            ui.add_space(4.0);
+        });
+    }
+
+    /// Computers on the user's Tailscale network.
+    fn tailscale_list(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        use crate::tailscale::State;
+        let (state, starting) = self.tailscale.state(ui.ctx());
+        if state == State::Absent {
+            return;
+        }
+        ui.add_space(10.0);
+        egui::CollapsingHeader::new(RichText::new("🌐 Tailscale").strong()).default_open(true).show(ui, |ui| match state {
+            State::Absent => {}
+            State::Off if starting => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Turning on...");
+                });
+            }
+            State::Off => {
+                ui.weak("Tailscale is off on this computer.");
+                if ui.button("Turn on").clicked() {
+                    self.tailscale.turn_on(ui.ctx());
+                }
+            }
+            State::NeedsLogin => {
+                ui.weak("Open the Tailscale app and sign in\nto see your computers here.");
+            }
+            State::On(devices) if devices.is_empty() => {
+                ui.weak("No other computers yet.");
+            }
+            State::On(devices) => {
+                let q = self.search.to_lowercase();
+                for d in devices.iter().filter(|d| q.is_empty() || d.known_as.iter().any(|n| n.contains(&q))) {
+                    // With a saved session, its login and settings are used,
+                    // but over Tailscale, so it also works away from home.
+                    let saved = d.saved(&self.store.sessions);
+                    let target = saved.map_or_else(|| d.session(), |s| Session { host: d.ip.clone(), ..s.clone() });
+                    let r = ui
+                        .horizontal(|ui| {
+                            ui.label(RichText::new(d.protocol.label()).small().monospace().weak());
+                            let name = RichText::new(&d.name);
+                            ui.selectable_label(false, if d.online { name } else { name.weak() })
+                        })
+                        .inner
+                        .on_hover_text(match (d.online, saved) {
+                            (false, _) => "Offline".to_string(),
+                            (true, Some(s)) => format!("Double-click to connect with the login from \"{}\"", s.name),
+                            (true, None) => "Double-click to connect".to_string(),
+                        });
+                    if r.double_clicked() {
+                        actions.push(Action::Connect(target.clone()));
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button("▶ Connect").clicked() {
+                            actions.push(Action::Connect(target.clone()));
+                            ui.close_menu();
+                        }
+                        if saved.is_none() && ui.button("➕ Save as session").clicked() {
+                            actions.push(Action::EditNew(d.session()));
+                            ui.close_menu();
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    fn side_panel(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        egui::SidePanel::left("tree").resizable(true).default_width(260.0).show(ctx, |ui| {
+            ui.add_space(6.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut self.search).id(egui::Id::new("session-search")).hint_text("🔍 Search (Ctrl+F, Enter connects)").desired_width(f32::INFINITY));
+            // Enter connects the first session found, like a launcher.
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.search.trim().is_empty() {
+                let q = self.search.to_lowercase();
+                let mut found: Vec<&Session> = self.store.sessions.iter().filter(|s| format!("{} {} {}", s.name, s.host, s.group).to_lowercase().contains(&q)).collect();
+                found.sort_by_key(|s| (!s.name.to_lowercase().starts_with(&q), s.name.to_lowercase()));
+                if let Some(s) = found.first() {
+                    actions.push(Action::Connect((*s).clone()));
+                }
+            }
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let q = self.search.to_lowercase();
+                let mut groups: BTreeMap<String, Vec<&Session>> = BTreeMap::new();
+                for s in &self.store.sessions {
+                    let hay = format!("{} {} {}", s.name, s.host, s.group).to_lowercase();
+                    if q.is_empty() || hay.contains(&q) {
+                        groups.entry(s.group.clone()).or_default().push(s);
+                    }
+                }
+                if self.store.sessions.is_empty() {
+                    ui.weak("No saved sessions yet.\nClick \"New session\" to add one.");
+                }
+                let folders: Vec<String> = groups.keys().filter(|g| !g.is_empty()).cloned().collect();
+                for (group, mut list) in groups {
+                    list.sort_by_key(|s| s.name.to_lowercase());
+                    let title = if group.is_empty() { "Ungrouped".to_string() } else { group.clone() };
+                    let open = list.iter().filter(|s| self.tab_of(&s.id).is_some()).count();
+                    let head = if open > 0 { format!("📁 {title}  ({open} open)") } else { format!("📁 {title}") };
+                    let folder = egui::CollapsingHeader::new(RichText::new(head).strong())
+                        .id_salt(format!("grp:{group}"))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for s in list {
+                                let selected = self.selection == Selection::Session(s.id.clone());
+                                let tab = self.tabs.iter().position(|t| t.session.id == s.id);
+                                let status = tab.map(|i| self.tabs[i].inner.status());
+                                let tag = match s.protocol {
+                                    Protocol::Rdp => RichText::new("RDP").color(Color32::from_rgb(90, 160, 255)),
+                                    Protocol::Vnc => RichText::new("VNC").color(Color32::from_rgb(120, 210, 120)),
+                                    Protocol::Ssh => RichText::new("SSH").color(Color32::from_rgb(230, 180, 90)),
+                                    Protocol::CloudPc => RichText::new("365").color(Color32::from_rgb(120, 200, 230)),
+                                };
+                                let shown = tab.is_some() && self.active_tab == tab;
+                                let r = ui
+                                    .horizontal(|ui| {
+                                        match &status {
+                                            Some(st) => dot(ui, Some(Self::status_color(st))),
+                                            None => dot(ui, None),
+                                        }
+                                        ui.label(tag.small().monospace());
+                                        let name = if status.is_some() { RichText::new(&s.name).strong() } else { RichText::new(&s.name) };
+                                        ui.selectable_label(selected || shown, name)
+                                    })
+                                    .inner;
+                                let hint = match &status {
+                                    Some(st) => format!("{}:{}\n{}\nDouble-click to disconnect", s.host, s.port, Self::status_text(st)),
+                                    None => format!("{}:{}\nDouble-click to connect", s.host, s.port),
+                                };
+                                let r = r.on_hover_text(hint);
+                                if r.double_clicked() {
+                                    actions.push(Action::Toggle(s.clone()));
+                                } else if r.clicked() {
+                                    match tab {
+                                        Some(_) => actions.push(Action::Show(s.id.clone())),
+                                        None => actions.push(Action::Select(Selection::Session(s.id.clone()))),
+                                    }
+                                }
+                                if r.middle_clicked() && tab.is_some() {
+                                    actions.push(Action::Disconnect(s.id.clone()));
+                                }
+                                r.context_menu(|ui| {
+                                    let mut item = |ui: &mut egui::Ui, label: &str, a: Action| {
+                                        if ui.button(label).clicked() {
+                                            actions.push(a);
+                                            ui.close_menu();
+                                        }
+                                    };
+                                    if tab.is_some() {
+                                        if !shown {
+                                            item(ui, "👁 Show", Action::Show(s.id.clone()));
+                                        }
+                                        item(ui, "⏹ Disconnect", Action::Disconnect(s.id.clone()));
+                                        item(ui, "⟳ Reconnect", Action::Reconnect(s.id.clone()));
+                                    } else {
+                                        item(ui, "▶ Connect", Action::Connect(s.clone()));
+                                        if s.protocol != Protocol::CloudPc {
+                                            item(ui, "🔑 Connect as…", Action::ConnectAs(s.clone()));
+                                        }
+                                    }
+                                    ui.separator();
+                                    item(ui, "✏ Edit", Action::Edit(s.id.clone()));
+                                    item(ui, "⧉ Duplicate", Action::Duplicate(s.id.clone()));
+                                    let mut pick = None;
+                                    ui.menu_button("📁 Move to folder", |ui| {
+                                        for f in &folders {
+                                            if *f != s.group && ui.button(f).clicked() {
+                                                pick = Some(Action::Move(s.id.clone(), f.clone()));
+                                                ui.close_menu();
+                                            }
+                                        }
+                                        if !s.group.is_empty() && ui.button("(no folder)").clicked() {
+                                            pick = Some(Action::Move(s.id.clone(), String::new()));
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if ui.button("New folder…").clicked() {
+                                            pick = Some(Action::FolderName(Some(s.id.clone()), String::new()));
+                                            ui.close_menu();
+                                        }
+                                    });
+                                    item(ui, "➕ New session in this folder", Action::NewSession(Some(s.group.clone())));
+                                    ui.separator();
+                                    item(ui, "🗑 Delete…", Action::AskDelete(s.id.clone()));
+                                    actions.extend(pick);
+                                });
+                            }
+                        });
+                    folder.header_response.context_menu(|ui| {
+                        if ui.button("▶ Connect all").clicked() {
+                            actions.push(Action::ConnectAll(group.clone()));
+                            ui.close_menu();
+                        }
+                        if open > 0 && ui.button("⏹ Disconnect all").clicked() {
+                            actions.push(Action::DisconnectAll(group.clone()));
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("➕ New session here").clicked() {
+                            actions.push(Action::NewSession(Some(group.clone())));
+                            ui.close_menu();
+                        }
+                        if !group.is_empty() && ui.button("✏ Rename folder…").clicked() {
+                            actions.push(Action::FolderName(None, group.clone()));
+                            ui.close_menu();
+                        }
+                    });
+                }
+
+                self.tailscale_list(ui, actions);
+
+                ui.add_space(10.0);
+                egui::CollapsingHeader::new(RichText::new("🔑 Credentials").strong())
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        if self.store.credentials.is_empty() {
+                            ui.weak("Shared logins you can reuse\nacross many sessions.");
+                        }
+                        for c in &self.store.credentials {
+                            let selected = self.selection == Selection::Credential(c.id.clone());
+                            let label = if c.username.is_empty() { c.name.clone() } else { format!("{}  ({})", c.name, c.username) };
+                            if ui.selectable_label(selected, label).clicked() {
+                                actions.push(Action::Select(Selection::Credential(c.id.clone())));
+                            }
+                        }
+                    });
+            });
+        });
+    }
+
+    fn bottom_panel(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("connections").resizable(true).default_height(150.0).show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.strong("Active connections");
+                if !self.status.0.is_empty() {
+                    ui.separator();
+                    let color = if self.status.1 { Color32::from_rgb(255, 120, 110) } else { Color32::from_rgb(140, 200, 140) };
+                    ui.colored_label(color, &self.status.0);
+                }
+            });
+            ui.separator();
+            let mut remove = None;
+            let mut reconnect: Option<Session> = None;
+            egui::ScrollArea::vertical().id_salt("conn_scroll").show(ui, |ui| {
+                if self.connections.is_empty() {
+                    ui.weak(if self.tabs.is_empty() { "No connections. Double-click a session to connect." } else { "Sessions in tabs are listed in the tab bar." });
+                }
+                egui::Grid::new("conn_grid").num_columns(5).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+                    for (i, c) in self.connections.iter_mut().enumerate() {
+                        c.poll();
+                        ui.label(format!("{}  {}", c.protocol.label(), c.name));
+                        ui.weak(&c.target);
+                        match c.status {
+                            Status::Running => {
+                                let secs = c.started.elapsed().as_secs();
+                                ui.colored_label(Color32::from_rgb(140, 200, 140), format!("● running {}:{:02}", secs / 60, secs % 60));
+                            }
+                            Status::Exited(code) => {
+                                let ok = code == Some(0);
+                                let text = if ok { "closed".to_string() } else { format!("ended (code {})", code.map_or("?".into(), |c| c.to_string())) };
+                                ui.colored_label(if ok { Color32::GRAY } else { Color32::from_rgb(255, 120, 110) }, text);
+                            }
+                        }
+                        let last = c.last_line();
+                        let short: String = last.chars().take(90).collect();
+                        ui.weak(short).on_hover_text(last);
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Log").clicked() {
+                                self.log_view = Some(i);
+                            }
+                            match c.status {
+                                Status::Running => {
+                                    if ui.small_button("Disconnect").clicked() {
+                                        c.disconnect();
+                                    }
+                                }
+                                Status::Exited(_) => {
+                                    if ui.small_button("Reconnect").clicked() {
+                                        reconnect = Some(c.session.clone());
+                                        remove = Some(i);
+                                    }
+                                    if ui.small_button("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            });
+            if let Some(i) = remove {
+                self.connections.remove(i);
+                self.log_view = None;
+            }
+            if let Some(s) = reconnect {
+                self.connect(s);
+            }
+        });
+    }
+
+    fn central(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(if self.active_tab.is_some() { 0 } else { 8 });
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            if !self.tabs.is_empty() || self.focus_mode {
+                egui::Frame::new().inner_margin(egui::Margin { left: 4, right: 4, top: 4, bottom: 0 }).show(ui, |ui| self.tab_bar(ui));
+                ui.add(egui::Separator::default().spacing(0.0));
+            }
+            let host = TabHost { parent_hwnd: self.parent_hwnd, pixels_per_point: ctx.pixels_per_point() };
+            let active = self.active_tab;
+            for (i, t) in self.tabs.iter_mut().enumerate() {
+                if Some(i) != active {
+                    t.inner.hidden();
+                }
+            }
+            // Native session windows (RDP) would cover egui dialogs; step
+            // aside while one is open.
+            let overlay = self.prompt.is_some()
+                || self.tab_log.is_some()
+                || self.log_view.is_some()
+                || self.tab_menu_open
+                || self.transfer.is_open()
+                || ctx.memory(|m| m.any_popup_open());
+            if let Some(i) = active {
+                if let Some(t) = self.tabs.get_mut(i) {
+                    if overlay && cfg!(windows) && matches!(t.session.protocol, Protocol::Rdp | Protocol::CloudPc) {
+                        t.inner.hidden();
+                        // Keep the area reserved so the layout doesn't jump.
+                        let rect = ui.available_rect_before_wrap();
+                        ui.allocate_rect(rect, egui::Sense::hover());
+                    } else {
+                        t.inner.ui(ui, &host);
+                    }
+                    return;
+                }
+                self.active_tab = None;
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| match self.selection.clone() {
+                Selection::Session(_) => self.session_editor(ui, actions),
+                Selection::Credential(_) => self.credential_editor(ui, actions),
+                Selection::Settings => self.settings_editor(ui),
+                Selection::None => {
+                    ui.add_space(40.0);
+                    ui.vertical_centered(|ui| {
+                        ui.heading("Welcome to RustRemote");
+                        ui.add_space(8.0);
+                        ui.label("Pick a session on the left, or create a new one.");
+                        ui.label("Double-click a session to connect.");
+                        ui.add_space(8.0);
+                        ui.weak("Sessions open as tabs: RDP (Windows PCs), VNC (macOS Screen Sharing), SSH terminals and Windows 365 Cloud PCs.");
+                        ui.weak("Middle-click or ✖ closes a tab; right-click it to reconnect or see its log.");
+                        ui.weak("Sessions and passwords are kept in an encrypted vault (Settings > Storage).");
+                        ui.weak("Moving from another computer? Use Settings > Import.");
+                    });
+                }
+            });
+        });
+    }
+
+    fn session_editor(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let Some(mut s) = self.edit_session.take() else {
+            ui.label("Session not found.");
+            return;
+        };
+        let is_saved = self.store.sessions.iter().any(|x| x.id == s.id);
+        let pw_key = secrets::session_key(&s.id);
+        let has_pw = is_saved && self.has_password(&pw_key);
+
+        let tab = self.tab_of(&s.id);
+        let changed = match self.store.sessions.iter().find(|x| x.id == s.id) {
+            Some(old) => json(old) != json(&s) || !self.pw_buffer.is_empty(),
+            None => true,
+        };
+        ui.horizontal(|ui| {
+            ui.heading(if is_saved { "Edit session" } else { "New session" });
+            if let Some(i) = tab {
+                let st = self.tabs[i].inner.status();
+                ui.add_space(12.0);
+                dot(ui, Some(Self::status_color(&st)));
+                ui.colored_label(Self::status_color(&st), Self::status_text(&st));
+                if ui.button("👁 Show").clicked() {
+                    actions.push(Action::Show(s.id.clone()));
+                }
+                if ui.button("⏹ Disconnect").clicked() {
+                    actions.push(Action::Disconnect(s.id.clone()));
+                }
+            }
+            if is_saved && changed {
+                ui.add_space(12.0);
+                ui.colored_label(Color32::from_rgb(230, 170, 60), "● Not saved yet").on_hover_text("Saved by itself when you pick something else, or press Ctrl+S");
+            }
+        });
+        if tab.is_some() && changed {
+            ui.horizontal(|ui| {
+                ui.weak("Changes apply the next time it connects.");
+                if ui.small_button("Save and reconnect").clicked() {
+                    self.save_session(&s);
+                    actions.push(Action::Reconnect(s.id.clone()));
+                }
+            });
+        }
+        ui.add_space(6.0);
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            self.save_session(&s);
+        }
+
+        egui::Grid::new("sess_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(320.0));
+            ui.end_row();
+
+            ui.label("Folder");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.group).hint_text("e.g. Home, Office").desired_width(200.0));
+                let mut groups: Vec<String> = self.store.sessions.iter().map(|x| x.group.clone()).filter(|g| !g.is_empty()).collect();
+                groups.sort();
+                groups.dedup();
+                if !groups.is_empty() {
+                    egui::ComboBox::from_id_salt("grp_pick").selected_text("pick…").width(80.0).show_ui(ui, |ui| {
+                        for g in groups {
+                            if ui.selectable_label(s.group == g, &g).clicked() {
+                                s.group = g;
+                            }
+                        }
+                    });
+                }
+            });
+            ui.end_row();
+
+            ui.label("Protocol");
+            ui.horizontal(|ui| {
+                let before = s.protocol;
+                ui.radio_value(&mut s.protocol, Protocol::Rdp, "RDP (Windows PCs)");
+                ui.radio_value(&mut s.protocol, Protocol::Vnc, "VNC (Mac / Linux)");
+                ui.radio_value(&mut s.protocol, Protocol::Ssh, "SSH (terminal)");
+                if cfg!(windows) || s.protocol == Protocol::CloudPc {
+                    ui.radio_value(&mut s.protocol, Protocol::CloudPc, "Windows 365");
+                }
+                if before != s.protocol && s.port == before.default_port() {
+                    s.port = s.protocol.default_port();
+                }
+            });
+            ui.end_row();
+
+            if s.protocol != Protocol::CloudPc {
+                ui.label("Host");
+                ui.add(egui::TextEdit::singleline(&mut s.host).hint_text("hostname or IP").desired_width(320.0));
+                ui.end_row();
+
+                ui.label("Port");
+                ui.add(egui::DragValue::new(&mut s.port).range(1..=65535));
+                ui.end_row();
+            }
+        });
+
+        if s.protocol != Protocol::CloudPc {
+            ui.add_space(10.0);
+            ui.strong("Login");
+            ui.separator();
+        }
+        if s.protocol != Protocol::CloudPc { egui::Grid::new("login_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Credential");
+            let current = s
+                .credential_id
+                .as_deref()
+                .and_then(|id| self.store.credential(id))
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| "Enter below (this session only)".into());
+            egui::ComboBox::from_id_salt("cred_pick").selected_text(current).width(320.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.credential_id, None, "Enter below (this session only)");
+                for c in &self.store.credentials {
+                    ui.selectable_value(&mut s.credential_id, Some(c.id.clone()), format!("🔑 {}", c.name));
+                }
+            });
+            ui.end_row();
+
+            if s.credential_id.is_none() {
+                ui.label("Username");
+                let hint = match s.protocol {
+                    Protocol::Vnc => "Mac account name (blank = VNC password)",
+                    _ => "user",
+                };
+                ui.add(egui::TextEdit::singleline(&mut s.username).hint_text(hint).desired_width(320.0));
+                ui.end_row();
+
+                if s.protocol == Protocol::Rdp {
+                    ui.label("Domain");
+                    ui.add(egui::TextEdit::singleline(&mut s.domain).hint_text("optional").desired_width(320.0));
+                    ui.end_row();
+                }
+
+                ui.label("Password");
+                ui.horizontal(|ui| {
+                    let hint = if has_pw { "•••••••• (saved, type to replace)" } else { "not saved: you'll be asked" };
+                    ui.add(egui::TextEdit::singleline(&mut self.pw_buffer).password(true).hint_text(hint).desired_width(260.0));
+                    if has_pw && ui.button("Forget").on_hover_text("Remove the saved password").clicked() {
+                        secrets::delete(&pw_key);
+                        self.pw_cache.remove(&pw_key);
+                        self.info("Saved password removed.");
+                    }
+                });
+                ui.end_row();
+            }
+        }); }
+
+        ui.add_space(10.0);
+        ui.strong(if s.protocol == Protocol::CloudPc { "Windows 365 options".to_string() } else { format!("{} options", s.protocol.label()) });
+        ui.separator();
+        match s.protocol {
+            Protocol::CloudPc => {
+                let o = &mut s.cloud;
+                let kept = !rustremote::policy::get().no_saved_passwords;
+                ui.label("Opens Microsoft's Windows 365 page in a tab. You sign in there with your work account, as in Windows App.");
+                ui.add_space(4.0);
+                ui.radio_value(&mut o.stay_signed_in, false, "Ask me to sign in each time (nothing is kept on this PC)");
+                ui.add_enabled_ui(kept, |ui| {
+                    ui.radio_value(&mut o.stay_signed_in, true, "Stay signed in on this PC");
+                    ui.add_enabled(o.stay_signed_in, egui::Checkbox::new(&mut o.windows_account, "Use the work account I'm signed in to Windows with"));
+                });
+                ui.weak("A kept sign-in is stored by Microsoft Edge for your Windows account, outside the encrypted vault.");
+                #[cfg(windows)]
+                if is_saved && crate::cloudpc::has_profile(&s.id) && ui.button("Forget the sign-in").clicked() {
+                    if crate::cloudpc::forget(&s.id) {
+                        self.status = ("The saved sign-in was removed.".into(), false);
+                    } else {
+                        self.status = ("Close the Windows 365 tab first, wait a few seconds, then try again.".into(), true);
+                    }
+                }
+            }
+            Protocol::Vnc => {
+                ui.horizontal(|ui| {
+                    ui.label("Connection");
+                    egui::ComboBox::from_id_salt("vnc_quality").width(300.0).selected_text(s.vnc.quality.label()).show_ui(ui, |ui| {
+                        for q in Quality::ALL {
+                            ui.selectable_value(&mut s.vnc.quality, q, q.label());
+                        }
+                    });
+                });
+                if matches!(s.vnc.quality, Quality::Cellular | Quality::VerySlow) {
+                    ui.weak("Fewer colours and a capped frame rate keep the session responsive on slow links.");
+                }
+                if cfg!(windows) {
+                    ui.checkbox(&mut s.vnc.live, "Live video (Macs with Apple silicon; needs your Mac user name)")
+                        .on_hover_text("Needs a Mac account login and an NVIDIA graphics card in this PC.\nUntick to use the standard VNC mode.");
+                }
+                if !cfg!(target_os = "macos") {
+                    let mut swap = !s.vnc.no_swap;
+                    ui.checkbox(&mut swap, "Use Ctrl as Command (Windows key becomes Control)");
+                    s.vnc.no_swap = !swap;
+                }
+                ui.checkbox(&mut s.vnc.view_only, "View only (don't send keyboard/mouse)");
+                ui.checkbox(&mut s.vnc.clipboard, "Share clipboard (both ways)");
+                ui.checkbox(&mut s.vnc.allow_public, "Allow unencrypted VNC over the internet (not recommended)");
+                ui.weak("VNC doesn't encrypt the screen or your keystrokes. Away from your own network, use a VPN or an SSH port forward.");
+            }
+            Protocol::Ssh => {
+                let o = &mut s.ssh;
+                egui::Grid::new("ssh_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label("Key file");
+                    ui.add(egui::TextEdit::singleline(&mut o.identity_file).hint_text(if cfg!(windows) { "optional, e.g. C:\\Users\\you\\.ssh\\id_ed25519" } else { "optional, e.g. /Users/you/.ssh/id_ed25519" }).desired_width(320.0));
+                    ui.end_row();
+                    ui.label("Jump host");
+                    ui.add(egui::TextEdit::singleline(&mut o.jump_host).hint_text("optional, e.g. me@bastion.example.com").desired_width(320.0));
+                    ui.end_row();
+                    ui.label("Port forwards");
+                    ui.add(egui::TextEdit::multiline(&mut o.forwards).hint_text("one per line:\nL 8080:localhost:80\nR 9000:localhost:9000\nD 1080").desired_rows(3).desired_width(320.0));
+                    ui.end_row();
+                    ui.label("tmux session");
+                    ui.add(egui::TextEdit::singleline(&mut o.tmux_session).hint_text("optional, e.g. main (shell survives drops)").desired_width(320.0));
+                    ui.end_row();
+                    ui.label("Remote command");
+                    ui.add_enabled(o.tmux_session.trim().is_empty(), egui::TextEdit::singleline(&mut o.remote_command).hint_text("optional").desired_width(320.0));
+                    ui.end_row();
+                    ui.label("Extra ssh args");
+                    ui.add(egui::TextEdit::singleline(&mut o.extra_args).hint_text("optional, e.g. -o StrictHostKeyChecking=accept-new").desired_width(320.0));
+                    ui.end_row();
+                });
+                ui.checkbox(&mut o.keepalive, "Keepalives (notice dead links fast, keep cellular NAT open)");
+                ui.checkbox(&mut o.auto_reconnect, "Reconnect automatically if the connection drops");
+                if o.auto_reconnect && o.tmux_session.trim().is_empty() {
+                    ui.weak("Tip: set a tmux session so your shell and running programs survive a reconnect.");
+                }
+                ui.checkbox(&mut o.compression, "Compress traffic (good for slow/cellular links)");
+                ui.checkbox(&mut o.forward_agent, "Forward ssh-agent (-A): only to servers you fully trust");
+                ui.checkbox(&mut o.legacy_algorithms, "Allow old, weak algorithms (SHA-1), for old routers and switches");
+            }
+            Protocol::Rdp => {
+                let r = &mut s.rdp;
+                ui.horizontal(|ui| {
+                    ui.label("Network");
+                    egui::ComboBox::from_id_salt("rdp_net").width(300.0).selected_text(r.network.label()).show_ui(ui, |ui| {
+                        for n in RdpNetwork::ALL {
+                            ui.selectable_value(&mut r.network, n, n.label());
+                        }
+                    });
+                });
+                if matches!(r.network, RdpNetwork::Cellular | RdpNetwork::VerySlow) {
+                    ui.weak("Turns off wallpaper, themes, font smoothing and animations; maximum compression; longer timeouts.");
+                }
+                ui.checkbox(&mut r.auto_reconnect, "Reconnect automatically if the connection drops");
+                if cfg!(windows) && self.store.settings.rdp_engine == RdpEngine::FreeRdp {
+                    ui.checkbox(&mut r.h264, "H.264 graphics (far less data; needs FreeRDP built with H.264)");
+                }
+                if cfg!(windows) {
+                    ui.checkbox(&mut r.fullscreen, "Full screen");
+                }
+                ui.add_enabled_ui(!cfg!(windows) || !r.fullscreen, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(if cfg!(windows) { "Window size" } else { "Fixed size" });
+                        ui.add(egui::DragValue::new(&mut r.width).range(0..=8192).suffix(" w"));
+                        ui.label("×");
+                        ui.add(egui::DragValue::new(&mut r.height).range(0..=8192).suffix(" h"));
+                        ui.weak("(0 × 0 = default)");
+                    });
+                });
+                ui.checkbox(&mut r.dynamic_resolution, "Resize remote desktop with the window");
+                if cfg!(windows) {
+                    ui.checkbox(&mut r.multimon, "Use all monitors");
+                }
+                ui.checkbox(&mut r.clipboard, "Share clipboard");
+                ui.checkbox(&mut r.sound, "Play remote sound here");
+                ui.checkbox(&mut r.admin, "Admin / console session");
+                if ui.checkbox(&mut r.strict_cert, "Only connect if the server's certificate is valid (self-signed PCs are refused)").changed() && r.strict_cert {
+                    r.ignore_cert = false;
+                }
+                ui.add_enabled(!r.strict_cert, egui::Checkbox::new(&mut r.ignore_cert, "Ignore certificate errors (not recommended)"));
+                ui.horizontal(|ui| {
+                    ui.label("RD Gateway");
+                    ui.add(egui::TextEdit::singleline(&mut r.gateway).hint_text("optional, e.g. gw.example.com").desired_width(240.0));
+                });
+                if cfg!(windows) {
+                    ui.horizontal(|ui| {
+                        ui.label("Extra FreeRDP args");
+                        if self.store.settings.rdp_engine == RdpEngine::Windows {
+                            ui.weak("(FreeRDP only)");
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut r.extra_args).hint_text("e.g. /drive:share,C:\\Share").desired_width(240.0));
+                    });
+                }
+            }
+        }
+
+        ui.add_space(10.0);
+        ui.strong("Notes");
+        ui.separator();
+        ui.add(egui::TextEdit::multiline(&mut s.notes).desired_rows(3).desired_width(f32::INFINITY));
+
+        ui.add_space(12.0);
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new(RichText::new("💾 Save").strong())).clicked() {
+                self.save_session(&s);
+            }
+            if tab.is_none() && ui.button("▶ Connect").clicked() {
+                if is_saved || !s.host.is_empty() || s.protocol == Protocol::CloudPc {
+                    // Save first so a remembered password has somewhere to live.
+                    self.save_session(&s);
+                }
+                actions.push(Action::Connect(s.clone()));
+            }
+            if is_saved && changed && ui.button("↶ Undo changes").clicked() {
+                if let Some(old) = self.store.sessions.iter().find(|x| x.id == s.id) {
+                    s = old.clone();
+                    self.pw_buffer.zeroize();
+                }
+            }
+            if !is_saved && ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+            if is_saved {
+                if ui.button("⧉ Duplicate").clicked() {
+                    actions.push(Action::Duplicate(s.id.clone()));
+                }
+                ui.add_space(20.0);
+                if !self.confirm_delete {
+                    if ui.button("🗑 Delete").clicked() {
+                        self.confirm_delete = true;
+                    }
+                } else if ui.button(RichText::new("Click again to delete").color(Color32::from_rgb(255, 120, 110))).clicked() {
+                    actions.push(Action::DeleteSession(s.id.clone()));
+                }
+            }
+        });
+
+        if cancel {
+            self.pw_buffer.zeroize();
+            self.selection = Selection::None;
+            return;
+        }
+        self.edit_session = Some(s);
+    }
+
+    fn move_session(&mut self, id: &str, group: &str) {
+        if let Some(s) = self.store.sessions.iter_mut().find(|s| s.id == id) {
+            s.group = group.to_string();
+        }
+        if let Some(s) = self.edit_session.as_mut().filter(|s| s.id == id) {
+            s.group = group.to_string();
+        }
+        for t in self.tabs.iter_mut().filter(|t| t.session.id == id) {
+            t.session.group = group.to_string();
+        }
+        if self.save_store() {
+            self.info(if group.is_empty() { "Moved out of its folder.".to_string() } else { format!("Moved to \"{group}\".") });
+        }
+    }
+
+    fn folder_window(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.folder_dialog.as_mut() else { return };
+        let (mut ok, mut cancel) = (false, false);
+        let title = if d.session.is_some() { "New folder" } else { "Rename folder" };
+        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("Folder name").desired_width(240.0));
+            r.request_focus();
+            ok = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            ui.horizontal(|ui| {
+                ok |= ui.button("OK").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+        });
+        let name = d.name.trim().to_string();
+        if cancel || (ok && name.is_empty()) {
+            self.folder_dialog = None;
+        } else if ok {
+            let d = self.folder_dialog.take().unwrap();
+            match d.session {
+                Some(id) => self.move_session(&id, &name),
+                None => {
+                    let ids: Vec<String> = self.store.sessions.iter().filter(|s| s.group == d.old).map(|s| s.id.clone()).collect();
+                    for id in ids {
+                        self.move_session(&id, &name);
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_session(&mut self, s: &Session) {
+        if !self.pw_buffer.is_empty() && s.credential_id.is_none() {
+            let key = secrets::session_key(&s.id);
+            if let Err(e) = secrets::set(&key, &self.pw_buffer) {
+                self.error(format!("{e:#}"));
+                return;
+            }
+            self.pw_cache.insert(key, true);
+            self.pw_buffer.zeroize();
+        }
+        match self.store.sessions.iter_mut().find(|x| x.id == s.id) {
+            Some(existing) => *existing = s.clone(),
+            None => self.store.sessions.push(s.clone()),
+        }
+        if self.save_store() {
+            self.info(format!("Saved \"{}\"", s.name));
+        }
+    }
+
+    fn credential_editor(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let Some(mut c) = self.edit_cred.take() else {
+            ui.label("Credential not found.");
+            return;
+        };
+        let is_saved = self.store.credential(&c.id).is_some();
+        let key = secrets::credential_key(&c.id);
+        let has_pw = is_saved && self.has_password(&key);
+        let users: Vec<String> = self.store.sessions.iter().filter(|s| s.credential_id.as_deref() == Some(&c.id)).map(|s| s.name.clone()).collect();
+
+        ui.heading(if is_saved { "Edit credential" } else { "New credential" });
+        ui.weak("A saved login you can attach to any number of sessions.");
+        ui.add_space(6.0);
+        egui::Grid::new("cred_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(320.0));
+            ui.end_row();
+            ui.label("Username");
+            ui.add(egui::TextEdit::singleline(&mut c.username).desired_width(320.0));
+            ui.end_row();
+            ui.label("Domain");
+            ui.add(egui::TextEdit::singleline(&mut c.domain).hint_text("optional (RDP)").desired_width(320.0));
+            ui.end_row();
+            ui.label("Password");
+            ui.horizontal(|ui| {
+                let hint = if has_pw { "•••••••• (saved, type to replace)" } else { "not saved: you'll be asked" };
+                ui.add(egui::TextEdit::singleline(&mut self.pw_buffer).password(true).hint_text(hint).desired_width(260.0));
+                if has_pw && ui.button("Forget").clicked() {
+                    secrets::delete(&key);
+                    self.pw_cache.remove(&key);
+                    self.info("Saved password removed.");
+                }
+            });
+            ui.end_row();
+        });
+        if !users.is_empty() {
+            ui.add_space(6.0);
+            ui.weak(format!("Used by: {}", users.join(", ")));
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new(RichText::new("💾 Save").strong())).clicked() {
+                if !self.pw_buffer.is_empty() {
+                    match secrets::set(&key, &self.pw_buffer) {
+                        Ok(()) => {
+                            self.pw_cache.insert(key.clone(), true);
+                            self.pw_buffer.zeroize();
+                        }
+                        Err(e) => self.error(format!("{e:#}")),
+                    }
+                }
+                match self.store.credentials.iter_mut().find(|x| x.id == c.id) {
+                    Some(existing) => *existing = c.clone(),
+                    None => self.store.credentials.push(c.clone()),
+                }
+                if self.save_store() {
+                    self.info(format!("Saved credential \"{}\"", c.name));
+                }
+            }
+            if is_saved {
+                ui.add_space(20.0);
+                if !self.confirm_delete {
+                    if ui.button("🗑 Delete").clicked() {
+                        self.confirm_delete = true;
+                    }
+                } else if ui.button(RichText::new("Click again to delete").color(Color32::from_rgb(255, 120, 110))).clicked() {
+                    secrets::delete(&key);
+                    audit::log("credential.deleted", &format!("credential={}", c.id));
+                    self.pw_cache.remove(&key);
+                    self.store.credentials.retain(|x| x.id != c.id);
+                    for s in &mut self.store.sessions {
+                        if s.credential_id.as_deref() == Some(&c.id) {
+                            s.credential_id = None;
+                        }
+                    }
+                    self.save_store();
+                    self.info(format!("Deleted credential \"{}\"", c.name));
+                    actions.push(Action::Select(Selection::None));
+                }
+            }
+        });
+        self.edit_cred = Some(c);
+    }
+
+    fn settings_editor(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Settings");
+        ui.add_space(8.0);
+        if cfg!(windows) {
+            self.engine_settings(ui);
+            ui.add_space(12.0);
+        }
+        ui.strong("Storage");
+        ui.separator();
+        vault_ui::settings_section(ui);
+        self.transfer.buttons(ui);
+
+        ui.add_space(12.0);
+        if ui.add(egui::Button::new(RichText::new("💾 Save settings").strong())).clicked() {
+            self.store.settings = self.edit_settings.clone();
+            if self.save_store() {
+                audit::log("settings.saved", "");
+                self.info("Settings saved.");
+            }
+        }
+        ui.add_space(12.0);
+        ui.collapsing("Credits", |ui| ui.weak(include_str!("../../../THIRD-PARTY.md")));
+    }
+
+    /// Windows only: sessions can also open in the windows of other programs.
+    fn engine_settings(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Where sessions open");
+        ui.separator();
+        ui.radio_value(&mut self.edit_settings.open_in_tabs, true, "Tabs inside RustRemote (RDP, VNC and SSH)");
+        ui.radio_value(&mut self.edit_settings.open_in_tabs, false, "Separate windows (the RDP engine below, VNC viewer window, SSH console)");
+        ui.add_space(12.0);
+        ui.strong("RDP engine for separate windows");
+        ui.separator();
+        let mstsc = crate::winrdp::mstsc_path();
+        ui.radio_value(
+            &mut self.edit_settings.rdp_engine,
+            RdpEngine::Windows,
+            "Windows Remote Desktop (built in, recommended: UDP transport + network auto-detect, best on high latency)",
+        );
+        if self.edit_settings.rdp_engine == RdpEngine::Windows {
+            match &mstsc {
+                Some(p) => ui.colored_label(Color32::from_rgb(140, 200, 140), format!("✔ Using {}", p.display())),
+                None => ui.colored_label(Color32::from_rgb(255, 120, 110), "mstsc.exe not found on this PC"),
+            };
+        }
+        ui.radio_value(&mut self.edit_settings.rdp_engine, RdpEngine::FreeRdp, "FreeRDP 3");
+        ui.add_space(6.0);
+        ui.add_enabled_ui(self.edit_settings.rdp_engine == RdpEngine::FreeRdp, |ui| self.freerdp_settings(ui));
+    }
+
+    fn freerdp_settings(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Path to wfreerdp.exe");
+            ui.add(egui::TextEdit::singleline(&mut self.edit_settings.freerdp_path).hint_text("blank = auto-detect").desired_width(380.0));
+        });
+        let key = self.edit_settings.freerdp_path.clone();
+        if self.freerdp_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.freerdp_cache = Some((key, launch::find_freerdp(&self.edit_settings)));
+        }
+        match self.freerdp_cache.as_ref().and_then(|(_, p)| p.clone()) {
+            Some(p) => ui.colored_label(Color32::from_rgb(140, 200, 140), format!("✔ Using {}", p.display())),
+            None => ui.colored_label(
+                Color32::from_rgb(255, 170, 90),
+                "FreeRDP not found. Install FreeRDP 3 (wfreerdp.exe or sdl3-freerdp.exe), then put it on PATH, \
+                 next to rustremote.exe, or enter its full path above.",
+            ),
+        };
+        ui.checkbox(
+            &mut self.edit_settings.rdp_args_via_stdin,
+            "Pass RDP options through stdin (/args-from:stdin, FreeRDP 3): keeps the password off the command line",
+        );
+        ui.weak("Turn this off only if your FreeRDP build is older than version 3. FreeRDP then asks for the password itself.");
+    }
+
+    fn login_prompt(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.prompt.as_mut() else { return };
+        let mut go = false;
+        let mut cancel = false;
+        egui::Window::new(format!("Log in to {}", p.session.name))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.weak(format!("{}  {}:{}", p.session.protocol.label(), p.session.host, p.session.port));
+                ui.add_space(6.0);
+                egui::Grid::new("prompt_grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                    ui.label("Username");
+                    let hint = match p.session.protocol {
+                        Protocol::Vnc if p.session.vnc.live && cfg!(windows) => "Mac account (needed for live video)",
+                        Protocol::Vnc => "Mac account (blank = VNC password)",
+                        _ => "",
+                    };
+                    ui.add(egui::TextEdit::singleline(&mut p.username).hint_text(hint).desired_width(240.0));
+                    ui.end_row();
+                    if p.session.protocol == Protocol::Rdp {
+                        ui.label("Domain");
+                        ui.add(egui::TextEdit::singleline(&mut p.domain).hint_text("optional").desired_width(240.0));
+                        ui.end_row();
+                    }
+                    ui.label("Password");
+                    let r = ui.add(egui::TextEdit::singleline(&mut p.password).password(true).desired_width(240.0));
+                    if !p.focus_requested {
+                        r.request_focus();
+                        p.focus_requested = true;
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = true;
+                    }
+                    ui.end_row();
+                });
+                if p.remember_key.is_some() && !rustremote::policy::get().no_saved_passwords {
+                    ui.checkbox(&mut p.remember, "Remember password (saved in the encrypted vault)");
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Connect").clicked() {
+                        go = true;
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            self.prompt = None;
+            self.replace_tab = None;
+        } else if go {
+            let mut p = self.prompt.take().unwrap();
+            if p.remember {
+                if let Some(key) = &p.remember_key {
+                    match secrets::set(key, &p.password) {
+                        Ok(()) => {
+                            self.pw_cache.insert(key.clone(), true);
+                        }
+                        Err(e) => self.error(format!("{e:#}")),
+                    }
+                }
+            }
+            // Keep a typed username for next time on saved, non-shared sessions.
+            if p.session.credential_id.is_none() && p.username != p.session.username {
+                if let Some(s) = self.store.sessions.iter_mut().find(|s| s.id == p.session.id) {
+                    s.username = p.username.clone();
+                    s.domain = p.domain.clone();
+                    self.save_store();
+                }
+            }
+            let creds = ResolvedCreds {
+                username: std::mem::take(&mut p.username),
+                domain: std::mem::take(&mut p.domain),
+                password: std::mem::take(&mut p.password),
+            };
+            self.launch(&p.session, creds);
+        }
+    }
+
+    fn log_window(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.log_view else { return };
+        let Some(c) = self.connections.get(i) else {
+            self.log_view = None;
+            return;
+        };
+        let lines = c.log.lock().map(|l| l.clone()).unwrap_or_default();
+        let mut open = true;
+        egui::Window::new(format!("Log: {}", c.name)).open(&mut open).default_size([640.0, 360.0]).show(ctx, |ui| {
+            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                if lines.is_empty() {
+                    ui.weak("(no output yet)");
+                }
+                for l in &lines {
+                    ui.monospace(l);
+                }
+            });
+        });
+        if !open {
+            self.log_view = None;
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.gate.is_unlocked() {
+            self.autosave();
+        }
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        {
+            // At most 250 redraws a second, however fast the mouse reports.
+            std::thread::sleep(Duration::from_millis(4).saturating_sub(self.last_frame.elapsed()));
+            self.last_frame = std::time::Instant::now();
+        }
+        if self.gate.tick(ctx) {
+            // Locked: drop all decrypted UI state. Open tabs keep running.
+            self.store = Store::default();
+            self.edit_settings = self.store.settings.clone();
+            self.edit_session = None;
+            self.edit_cred = None;
+            self.pw_buffer.zeroize();
+            self.pw_cache.clear();
+            self.prompt = None;
+            self.transfer = Transfer::default();
+            self.selection = Selection::None;
+            // Text boxes keep undo history, which may hold passwords.
+            ctx.data_mut(|d| d.clear());
+        }
+        if let Some(s) = self.gate.show(ctx) {
+            self.edit_settings = s.settings.clone();
+            self.store = s;
+            self.pw_cache.clear();            self.pw_cache.clear();
+            if let Some(n) = crate::vault_ui::take_notice() {
+                self.error(n);
+            }
+        }
+        for t in &mut self.tabs {
+            let now = match t.inner.status() {
+                // For SSH we only know that ssh.exe is running, not that the login worked.
+                TabStatus::Connected if t.session.protocol == Protocol::Ssh => "session.ssh_running",
+                TabStatus::Connected => "session.connected",
+                TabStatus::Reconnecting(_) => "session.link_lost",
+                TabStatus::Closed(Some(_)) => "session.failed",
+                TabStatus::Closed(None) => "session.ended",
+                TabStatus::Connecting => "",
+            };
+            if now != t.logged {
+                t.logged = now;
+                if !now.is_empty() {
+                    audit::log(now, &format!("session={}", t.session.id));
+                }
+            }
+        }
+        if !self.gate.is_unlocked() {
+            // Keep native session windows (RDP) from covering the lock screen.
+            for t in &mut self.tabs {
+                t.inner.hidden();
+            }
+            return;
+        }
+        let mut actions = Vec::new();
+        // Shortcuts on the Home screen (in a session, keys go to the computer).
+        if self.active_tab.is_none() && self.prompt.is_none() && self.folder_dialog.is_none() {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
+                actions.push(Action::NewSession(None));
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                self.show_tree = true;
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new("session-search")));
+            }
+        }
+        if !self.focus_mode {
+            self.top_bar(ctx, &mut actions);
+            if self.show_tree || self.active_tab.is_none() {
+                self.side_panel(ctx, &mut actions);
+            }
+            if self.active_tab.is_none() {
+                self.bottom_panel(ctx);
+            }
+        }
+        self.central(ctx, &mut actions);
+        self.login_prompt(ctx);
+        self.log_window(ctx);
+        self.tab_log_window(ctx);
+        if let Some(msg) = self.transfer.show(ctx, frame) {
+            if let Some(s) = crate::vault::with(|v| v.store().clone()) {
+                self.store = s;
+            }
+            self.pw_cache.clear();
+            self.info(msg);
+        }
+
+        for a in actions {
+            match a {
+                Action::Select(sel) => self.select(sel),
+                Action::Edit(id) => {
+                    self.active_tab = None;
+                    self.select(Selection::Session(id));
+                }
+                Action::Connect(s) => self.connect(s),
+                Action::Toggle(s) => match self.tab_of(&s.id) {
+                    // A tab that ended starts again; a live one ends.
+                    Some(i) if matches!(self.tabs[i].inner.status(), TabStatus::Closed(_)) => self.reconnect_tab(i, false),
+                    Some(i) => self.close_tab(i),
+                    None => self.connect(s),
+                },
+                Action::Disconnect(id) => {
+                    if let Some(i) = self.tab_of(&id) {
+                        self.close_tab(i);
+                    }
+                }
+                Action::Reconnect(id) => {
+                    if let Some(i) = self.tab_of(&id) {
+                        self.reconnect_tab(i, false);
+                    }
+                }
+                Action::ConnectAs(s) => self.connect_with(s, true),
+                Action::Show(id) => {
+                    self.autosave();
+                    self.active_tab = self.tab_of(&id);
+                }
+                Action::Move(id, group) => self.move_session(&id, &group),
+                Action::ConnectAll(group) => {
+                    let mut list: Vec<Session> = self.store.sessions.iter().filter(|s| s.group == group && self.tab_of(&s.id).is_none()).cloned().collect();
+                    list.sort_by_key(|s| s.name.to_lowercase());
+                    self.queue.extend(list);
+                }
+                Action::DisconnectAll(group) => {
+                    while let Some(i) = self.tabs.iter().position(|t| t.session.group == group && self.store.sessions.iter().any(|s| s.id == t.session.id)) {
+                        self.close_tab(i);
+                    }
+                }
+                Action::FolderName(session, old) => self.folder_dialog = Some(FolderDialog { session, name: old.clone(), old }),
+                Action::AskDelete(id) => {
+                    self.active_tab = None;
+                    self.select(Selection::Session(id));
+                    self.confirm_delete = true;
+                }
+                Action::NewSession(_) | Action::EditNew(_) => {
+                    self.autosave();
+                    let s = match a {
+                        Action::EditNew(s) => s,
+                        Action::NewSession(group) => Session { group: group.unwrap_or_default(), ..Session::default() },
+                        _ => unreachable!(),
+                    };
+                    self.active_tab = None;
+                    self.selection = Selection::Session(s.id.clone());
+                    self.edit_session = Some(s);
+                    self.edit_cred = None;
+                    self.pw_buffer.zeroize();
+                    self.confirm_delete = false;
+                }
+                Action::Duplicate(id) => {
+                    if let Some(orig) = self.store.sessions.iter().find(|s| s.id == id).cloned() {
+                        let copy = Session { id: store::new_id(), name: format!("{} (copy)", orig.name), ..orig };
+                        self.store.sessions.push(copy.clone());
+                        self.save_store();
+                        self.select(Selection::Session(copy.id));
+                    }
+                }
+                Action::DeleteSession(id) => {
+                    let key = secrets::session_key(&id);
+                    secrets::delete(&key);
+                    #[cfg(windows)]
+                    crate::cloudpc::forget(&id);
+                    audit::log("session.deleted", &format!("session={id}"));
+                    self.pw_cache.remove(&key);
+                    self.store.sessions.retain(|s| s.id != id);
+                    self.edit_session = None; // nothing left to save
+                    self.save_store();
+                    self.info("Session deleted.");
+                    self.select(Selection::None);
+                }
+            }
+        }
+
+        // "Connect all": the next one once no login prompt is waiting.
+        if self.prompt.is_none() {
+            if let Some(s) = self.queue.pop_front() {
+                self.connect(s);
+                ctx.request_repaint();
+            }
+        }
+        self.folder_window(ctx);
+
+        // Keep connection status/timers fresh.
+        if !self.connections.is_empty() || !self.tabs.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+}
+
+/// Not a test: draws the app on a demo vault (RR_DEMO_DIR, see
+/// `vault_ui::tests::make_demo_vault`) and saves pictures to RR_SHOTS.
+#[cfg(all(test, windows))]
+mod shots {
+    use super::*;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    fn png(path: &std::path::Path, img: &egui::ColorImage) {
+        use std::io::Write;
+        fn crc(d: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for b in d {
+                c ^= *b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        let [w, h] = img.size;
+        let mut raw = Vec::new();
+        for y in 0..h {
+            raw.push(0);
+            for p in &img.pixels[y * w..(y + 1) * w] {
+                raw.extend([p.r(), p.g(), p.b()]);
+            }
+        }
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all(&raw).unwrap();
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |t: &[u8], d: &[u8]| {
+            out.extend((d.len() as u32).to_be_bytes());
+            let body = [t, d].concat();
+            out.extend(&body);
+            out.extend(crc(&body).to_be_bytes());
+        };
+        let mut ihdr = [(w as u32).to_be_bytes(), (h as u32).to_be_bytes()].concat();
+        ihdr.extend([8, 2, 0, 0, 0]);
+        chunk(b"IHDR", &ihdr);
+        chunk(b"IDAT", &z.finish().unwrap());
+        chunk(b"IEND", &[]);
+        std::fs::write(path, out).unwrap();
+    }
+
+    struct Shot {
+        app: App,
+        n: u32,
+        step: usize,
+        out: PathBuf,
+    }
+
+    impl eframe::App for Shot {
+        fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            self.app.update(ctx, frame);
+            self.n += 1;
+            for e in ctx.input(|i| i.raw.events.clone()) {
+                if let egui::Event::Screenshot { image, .. } = e {
+                    png(&self.out.join(format!("shot{}.png", self.step)), &image);
+                    self.step += 1;
+                    self.n = 0;
+                }
+            }
+            ctx.request_repaint();
+            if self.n != 40 {
+                return;
+            }
+            // Set the scene for the next picture.
+            let first = |a: &App, name: &str| a.store.sessions.iter().find(|s| s.name == name).cloned();
+            match self.step {
+                0 => self.app.gate.pick_no_lock(),
+                1 => {
+                    if let Some(mut s) = first(&self.app, "Test RDP") {
+                        self.app.select(Selection::Session(s.id.clone()));
+                        s.notes = "changed".into();
+                        self.app.edit_session = Some(s);
+                    }
+                }
+                2 => {
+                    if let Some(s) = first(&self.app, "Test SSH") {
+                        self.app.select(Selection::None);
+                        self.app.connect(s.clone());
+                        self.app.active_tab = None;
+                        self.app.select(Selection::Session(s.id));
+                    }
+                }
+                3 => self.app.select(Selection::Settings),
+                4 => {
+                    for name in ["Test RDP", "Test SSH"] {
+                        if let Some(x) = first(&self.app, name) {
+                            self.app.move_session(&x.id, "Office");
+                        }
+                    }
+                    self.app.select(Selection::None);
+                    self.app.folder_dialog = Some(FolderDialog { session: None, old: "Office".into(), name: "Office".into() });
+                }
+                5 => {
+                    self.app.folder_dialog = None;
+                    let _ = crate::vault::with(|v| v.set_lock_off(true));
+                    self.app.select(Selection::Settings);
+                }
+                _ => return ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn take_pictures() {
+        let (Some(dir), Some(out)) = (std::env::var_os("RR_DEMO_DIR"), std::env::var_os("RR_SHOTS")) else { return };
+        std::env::set_var("RUSTREMOTE_DATA_DIR", dir);
+        let o = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]).with_active(false),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        };
+        let out = PathBuf::from(out);
+        eframe::run_native("rr-shots", o, Box::new(move |cc| Ok(Box::new(Shot { app: App::new(cc), n: 0, step: 0, out })))).unwrap();
+    }
+}
