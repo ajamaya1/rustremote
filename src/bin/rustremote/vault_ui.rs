@@ -34,7 +34,7 @@ pub fn take_notice() -> Option<String> {
 
 /// A recovery code as it was shown, from however it was typed: case and
 /// dashes don't matter. None if it doesn't look like one.
-fn as_code(typed: &str) -> Option<zeroize::Zeroizing<String>> {
+pub(crate) fn as_code(typed: &str) -> Option<zeroize::Zeroizing<String>> {
     let clean: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(typed.chars().filter(|c| *c != '-' && *c != ' ').map(|c| c.to_ascii_uppercase()).collect());
     // Only the letters codes are made of: no I, O, 0 or 1.
     if clean.len() != 25 || !clean.chars().all(|c| c.is_ascii_alphanumeric() && !"IO01".contains(c)) {
@@ -333,13 +333,17 @@ impl VaultGate {
         if self.how != Unlock::Password {
             let never = self.how == Unlock::Never;
             let code = self.code.get_or_insert_with(new_code).clone();
+            let quick = if cfg!(windows) { "Windows Hello" } else { "Touch ID" };
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.label(RichText::new("Your recovery code").strong());
                 ui.label(if never {
                     "It opens the vault on another computer, or if your account on this one is reset. Write it down and keep it away from this computer. It is shown only now."
                 } else {
-                    "It opens the vault when Windows Hello can't, for example on a new PC. Write it down and keep it away from this computer. It is shown only now."
+                    "It opens the vault when your passkey can't, for example on a new computer. Write it down and keep it away from this computer. It is shown only now."
                 });
+                if !never {
+                    ui.weak(format!("You'll unlock with {quick}; this code is the way in without it."));
+                }
                 ui.label("It is also your master password. Keep it, even if you later turn on \"Require the passkey\" and get a second code.");
                 ui.add(egui::Label::new(RichText::new(code.as_str()).monospace().size(18.0)).selectable(true));
                 ui.checkbox(&mut self.code_saved, "I have saved the recovery code");
@@ -354,7 +358,8 @@ impl VaultGate {
             });
             if submit {
                 let dir = self.dir.clone();
-                self.spawn(ctx, if never { "Creating vault..." } else { "Creating vault... then follow the Windows Hello dialog" }, move || {
+                let working = if never { "Creating vault..." } else if cfg!(windows) { "Creating vault... then follow the Windows Hello dialog" } else { "Creating vault... then follow the Touch ID dialog" };
+                self.spawn(ctx, working, move || {
                     let mut v = Vault::create(&dir, &code, KdfParams::DEFAULT, migrating).map_err(|e| format!("{e:#}"))?;
                     audit::log("vault.created", if migrating { "imported=yes" } else { "imported=no" });
                     if never {
@@ -578,7 +583,11 @@ struct ChangePw {
     code_saved: bool,
     pk_msg: Option<(String, bool)>,
     /// Confirming with Windows Hello instead of the password.
-    hello_job: Option<Receiver<bool>>,
+    hello_job: Option<ProofJob>,
+    /// Trying the passkey before it becomes required.
+    prove_job: Option<ProofJob>,
+    /// A new recovery code in place of a lost master password.
+    renew: Option<Renew>,
     /// Turning the lock off: waiting for the user to confirm.
     off_ask: bool,
     off_msg: Option<(String, bool)>,
@@ -586,6 +595,37 @@ struct ChangePw {
 
 /// A new passkey, and the challenge it was made for.
 type PasskeyJob = (passkey::Place, Receiver<Result<([u8; 32], passkey::Created), String>>);
+
+type ProofJob = Receiver<Result<vault::Proof, String>>;
+
+/// Steps of replacing the master password with a new recovery code.
+enum Renew {
+    Confirming(ProofJob),
+    /// The code, and whether the user says it is saved.
+    Showing(zeroize::Zeroizing<String>, vault::Proof, bool),
+    Saving(Receiver<Result<NewKey, String>>, vault::Proof),
+}
+
+/// Shows the system's passkey dialog on another thread.
+fn prove(ui: &egui::Ui) -> ProofJob {
+    let (tx, rx) = channel();
+    let (dir, ctx) = (store::data_dir(), ui.ctx().clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(Vault::prove_passkey(&dir, passkey::open).map_err(|e| format!("{e:#}")));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// Does this change need the master password, and not only the passkey? It
+/// does when afterwards the password may be the only way in, or one of the two.
+fn needs_password(v: &Vault, what: PasskeyChange) -> bool {
+    match what {
+        PasskeyChange::Require(on) => on,
+        PasskeyChange::Remove(n) => v.is_last_local_passkey(n),
+        PasskeyChange::Add(_) => false,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum PasskeyChange {
@@ -595,6 +635,29 @@ enum PasskeyChange {
 }
 
 impl ChangePw {
+    /// Drops what was typed or asked for to confirm something: an answer that
+    /// arrives later must not confirm something else.
+    fn forget_confirmation(&mut self) {
+        self.hello_job = None;
+        self.pk_pw.zeroize();
+    }
+
+    /// The system dialog's answer, once there is one. It counts only where a
+    /// passkey is enough.
+    fn hello_answer(&mut self, allowed: bool) -> Option<bool> {
+        match self.hello_job.as_ref()?.try_recv() {
+            Ok(r) => {
+                self.hello_job = None;
+                allowed.then_some(r.is_ok())
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.hello_job = None;
+                None
+            }
+            Err(TryRecvError::Empty) => None,
+        }
+    }
+
     fn wipe(&mut self) {
         self.old.zeroize();
         self.new.zeroize();
@@ -640,35 +703,24 @@ fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool
         }
         let label = if cfg!(windows) { "Confirm with Windows Hello" } else { "Confirm with Touch ID" };
         if hello && st.hello_job.is_none() && ui.button(label).clicked() {
-            let (tx, rx) = channel();
-            let (dir, ctx) = (store::data_dir(), ui.ctx().clone());
-            std::thread::spawn(move || {
-                let _ = tx.send(Vault::open_passkey(&dir, passkey::open).is_ok());
-                ctx.request_repaint();
-            });
-            st.hello_job = Some(rx);
+            st.hello_job = Some(prove(ui));
         }
         if ui.button("Cancel").clicked() {
             *cancelled = true;
-            st.pk_pw.zeroize();
+            st.forget_confirmation();
         }
     });
-    match st.hello_job.as_ref().map(|r| r.try_recv()) {
-        Some(Ok(yes)) => {
-            st.hello_job = None;
-            ok |= yes;
-            if !yes {
-                st.pk_msg = Some(("That didn't work. Try again, or use the password.".into(), true));
-            }
+    if let Some(yes) = st.hello_answer(hello) {
+        ok |= yes;
+        if !yes {
+            st.pk_msg = Some(("That didn't work. Try again, or use the password.".into(), true));
         }
-        Some(Err(TryRecvError::Disconnected)) => st.hello_job = None,
-        Some(Err(TryRecvError::Empty)) => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Follow the system dialog...");
-            });
-        }
-        None => {}
+    }
+    if st.hello_job.is_some() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Follow the system dialog...");
+        });
     }
     ok
 }
@@ -680,7 +732,7 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
         st.asking = win;
         st.msg = None;
         if !win {
-            st.msg = Some(match v.set_windows_unlock(false) {
+            st.msg = Some(match v.turn_off_windows_unlock() {
                 Ok(()) => {
                     audit::log("vault.windows_unlock", "enabled=no");
                     (format!("Unlocking with {SYSTEM} is off."), false)
@@ -688,6 +740,9 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
                 Err(e) => (format!("{e:#}"), true),
             });
         }
+    }
+    if cfg!(target_os = "macos") {
+        ui.weak(MAC_KEYCHAIN_NOTE);
     }
     if st.asking {
         ui.weak("Any program running under your account could then open the vault. Enter the master password to turn it on:");
@@ -763,7 +818,7 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
         .changed()
     {
         (st.pk_ask, st.pk_msg, st.off_msg, st.msg, st.asking) = (None, None, None, None, false);
-        st.pk_pw.zeroize();
+        st.forget_confirmation();
         st.off_ask = off;
         if !off {
             let r = v.set_lock_off(false);
@@ -773,6 +828,9 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
     }
     if st.off_ask {
         ui.colored_label(AMBER, NO_LOCK_RISK);
+        if cfg!(target_os = "macos") {
+            ui.weak(MAC_KEYCHAIN_NOTE);
+        }
         ui.weak("The file itself stays encrypted. Confirm that it's you, just this once:");
         let mut cancelled = false;
         if confirm(ui, v, &mut st, &mut cancelled, true) {
@@ -883,6 +941,9 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
     lock
 }
 
+/// A Mac ties a keychain entry to the exact build of an app without a paid signature.
+const MAC_KEYCHAIN_NOTE: &str = "After an update, macOS may ask for your login password to allow this. Keep your master password or recovery code: it always works.";
+
 const AMBER: Color32 = Color32::from_rgb(230, 170, 60);
 
 fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
@@ -918,7 +979,7 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
             Err(TryRecvError::Empty) => {}
         }
     }
-    let idle = st.pk_job.is_none() && st.code.is_none();
+    let idle = st.pk_job.is_none() && st.code.is_none() && st.renew.is_none();
     let mut ask = None;
     for (n, s) in v.passkeys().iter().enumerate() {
         ui.horizontal(|ui| {
@@ -941,16 +1002,26 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
     }
     if !v.passkeys().is_empty() {
         let mut req = v.passkey_required();
-        if ui.add_enabled(idle, egui::Checkbox::new(&mut req, "Require the passkey (the master password alone no longer opens the vault)")).changed() {
+        let works_here = v.has_local_passkey() && passkey::unavailable().is_none();
+        if ui
+            .add_enabled(idle && (req || works_here), egui::Checkbox::new(&mut req, "Require the passkey (the master password alone no longer opens the vault)"))
+            .on_disabled_hover_text("Add a passkey on this computer first.")
+            .changed()
+        {
             ask = Some(PasskeyChange::Require(req));
         }
         if v.passkey_required() {
-            ui.weak("Without a passkey, you need both the master password (or first recovery code) and the recovery code made when you turned this on.");
+            ui.weak("Without a passkey, you need both the master password (or first recovery code) and the recovery code made when you turned this on. Older copies of the file (backups, synced folders) still open the old way.");
+        }
+        if works_here && ui.add_enabled(idle, egui::Button::new("New recovery code...")).on_hover_text("If you lost your master password or first recovery code: confirm with your passkey and get a new one.").clicked() {
+            st.forget_confirmation();
+            (st.pk_ask, st.pk_msg, st.off_ask) = (None, None, false);
+            st.renew = Some(Renew::Confirming(prove(ui)));
         }
     }
     if ask.is_some() {
-        (st.pk_ask, st.pk_msg, st.off_ask, st.hello_job) = (ask, None, false, None);
-        st.pk_pw.zeroize();
+        (st.pk_ask, st.pk_msg, st.off_ask) = (ask, None, false);
+        st.forget_confirmation();
     }
 
     if let (Some(what), true) = (st.pk_ask, idle) {
@@ -958,9 +1029,13 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
         // Without the passkey, the master password is needed again. A vault
         // made with Windows Hello has its first recovery code as that password:
         // make sure the user still has it, so Windows Hello won't do here.
-        let need_password = what == PasskeyChange::Require(true);
+        let need_password = needs_password(v, what);
         if need_password {
+            if matches!(what, PasskeyChange::Remove(_)) {
+                ui.colored_label(AMBER, "This is the last passkey for this computer. After this, only your master password or first recovery code opens the vault here.");
+            }
             ui.colored_label(AMBER, "Enter your master password. If you never chose one, it is the recovery code you got when the vault was created. You will still need it afterwards.");
+            ui.weak("Lost it? Cancel, and use \"New recovery code\" first.");
         }
         let ok = confirm(ui, v, st, &mut cancelled, !need_password);
         if cancelled {
@@ -984,14 +1059,19 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
                         st.code_saved = false;
                     }
                     PasskeyChange::Require(false) => finish(st, v.require_passkey(None), "vault.passkey_required", "enabled=no", "The master password opens the vault again."),
-                    PasskeyChange::Remove(n) => finish(st, v.remove_passkey(n), "vault.passkey_removed", "", "Passkey removed."),
+                    PasskeyChange::Remove(n) => {
+                        let required = v.passkey_required();
+                        let r = v.remove_passkey(n);
+                        let done = if required && !v.passkey_required() { "Passkey removed. \"Require the passkey\" is now off: the master password opens the vault." } else { "Passkey removed." };
+                        finish(st, r, "vault.passkey_removed", "", done);
+                    }
                 }
         }
     }
     if st.pk_job.is_some() {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Follow the system's passkey dialog. It asks twice: to make the passkey, and to try it. With a phone, that means scanning twice.");
+            ui.label(if cfg!(windows) { "Follow the system's passkey dialog. It asks twice: to make the passkey, and to try it. With a phone, that means scanning twice." } else { "Follow the system's dialog." });
         });
     }
     if let Some(code) = st.code.clone() {
@@ -1002,20 +1082,119 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
             ui.colored_label(AMBER, "This code does NOT replace your master password or first recovery code. Keep both: without a passkey, the vault opens only with the two together. If you lose your passkeys and either one, nobody can open it.");
             ui.checkbox(&mut st.code_saved, "I have saved this code, and I still have my master password or first recovery code");
             ui.horizontal(|ui| {
-                if ui.add_enabled(st.code_saved, egui::Button::new("Require the passkey")).clicked() {
-                    st.code = None;
-                    let r = if v.lock_off() { v.set_lock_off(false) } else { Ok(()) }.and_then(|()| v.require_passkey(Some(&code)));
-                    finish(st, r, "vault.passkey_required", "enabled=yes", "The passkey is now required.");
+                if ui.add_enabled(st.code_saved && st.prove_job.is_none(), egui::Button::new("Require the passkey")).on_hover_text("Your passkey is tried first.").clicked() {
+                    // Turning the lock off changes the vault's key, so before the proof.
+                    match if v.lock_off() { v.set_lock_off(false) } else { Ok(()) } {
+                        Ok(()) => st.prove_job = Some(prove(ui)),
+                        Err(e) => st.pk_msg = Some((format!("{e:#}"), true)),
+                    }
                 }
                 if ui.button("Cancel").clicked() {
                     st.code = None;
+                    st.prove_job = None;
                 }
             });
         });
     }
+    match st.prove_job.as_ref().map(|r| r.try_recv()) {
+        Some(Ok(proof)) => {
+            st.prove_job = None;
+            if let Some(code) = st.code.take() {
+                match proof {
+                    Ok(p) => finish(st, v.require_passkey(Some((&code, &p))), "vault.passkey_required", "enabled=yes", "The passkey is now required."),
+                    Err(e) => st.pk_msg = Some((format!("Not turned on, because the passkey didn't work: {e}"), true)),
+                }
+            }
+        }
+        Some(Err(TryRecvError::Disconnected)) => st.prove_job = None,
+        Some(Err(TryRecvError::Empty)) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Confirm with your passkey...");
+            });
+        }
+        None => {}
+    }
+    renew_code(ui, v, st);
     if let Some((m, err)) = &st.pk_msg {
         ui.colored_label(if *err { Color32::from_rgb(235, 90, 90) } else { Color32::from_rgb(110, 200, 120) }, m);
     }
+}
+
+const NOT_RENEWED: &str = "Nothing changed: your old master password or recovery code still works.";
+
+/// "New recovery code": passkey first, then the code, then it takes effect.
+fn renew_code(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
+    let fail = |e: String| Some((format!("{e} {NOT_RENEWED}"), true));
+    st.renew = match st.renew.take() {
+        None => None,
+        Some(Renew::Confirming(rx)) => match rx.try_recv() {
+            Ok(Ok(proof)) => Some(Renew::Showing(new_code(), proof, false)),
+            Ok(Err(e)) => {
+                st.pk_msg = fail(e);
+                None
+            }
+            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => {
+                let mut cancel = false;
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Confirm with your passkey...");
+                    cancel = ui.button("Cancel").clicked();
+                });
+                (!cancel).then_some(Renew::Confirming(rx))
+            }
+        },
+        Some(Renew::Showing(code, proof, mut saved)) => {
+            let (mut go, mut cancel) = (false, false);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new("Your new recovery code").strong());
+                ui.label("Write it down and keep it away from this computer. It is shown only now.");
+                ui.add(egui::Label::new(RichText::new(code.as_str()).monospace().size(18.0)).selectable(true));
+                ui.colored_label(AMBER, "It replaces your master password (or first recovery code), which stops working once you press the button.");
+                if v.passkey_required() {
+                    ui.colored_label(AMBER, "The \"Require the passkey\" recovery code stays as it is. Keep both.");
+                }
+                ui.checkbox(&mut saved, "I have saved this code");
+                ui.horizontal(|ui| {
+                    go = ui.add_enabled(saved, egui::Button::new("Use this code")).clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if go {
+                let (tx, rx) = channel();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(vault::derive_new(&code, KdfParams::DEFAULT).map_err(|e| format!("{e:#}")));
+                    ctx.request_repaint();
+                });
+                Some(Renew::Saving(rx, proof))
+            } else if cancel {
+                st.pk_msg = Some((NOT_RENEWED.into(), false));
+                None
+            } else {
+                Some(Renew::Showing(code, proof, saved))
+            }
+        }
+        Some(Renew::Saving(rx, proof)) => match rx.try_recv() {
+            Ok(r) => {
+                match r.map_err(anyhow::Error::msg).and_then(|nk| v.reset_password(nk, &proof)) {
+                    Ok(()) => {
+                        SHORT_PASSWORD.store(false, Ordering::Relaxed);
+                        audit::log("vault.password_changed", "method=passkey");
+                        st.pk_msg = Some(("Done. The new code is now your master password; the old one no longer works.".into(), false));
+                    }
+                    Err(e) => st.pk_msg = fail(format!("{e:#}")),
+                }
+                None
+            }
+            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => {
+                ui.spinner();
+                Some(Renew::Saving(rx, proof))
+            }
+        },
+    };
 }
 
 fn finish(st: &mut ChangePw, r: anyhow::Result<()>, event: &str, detail: &str, done: &str) {
@@ -1069,6 +1248,54 @@ mod tests {
         assert!(as_code("ABCDE-FGHJK").is_none());
     }
 
+    /// Stands in for the passkey hardware.
+    fn stand_in(_: &[u8; 32], _: &[&[u8]]) -> anyhow::Result<(usize, passkey::Secret)> {
+        Ok((0, zeroize::Zeroizing::new([7; 32])))
+    }
+
+    fn with_passkeys(n: u8) -> (PathBuf, Vault) {
+        let dir = std::env::temp_dir().join(format!("rr-ask-{}", store::new_id()));
+        let mut v = Vault::create(&dir, &new_code(), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap();
+        let c = v.passkey_challenge();
+        for i in 0..n {
+            v.add_passkey("Key", &c, &passkey::Created { id: vec![i; 40], secret: zeroize::Zeroizing::new([7; 32]) }).unwrap();
+        }
+        (dir, v)
+    }
+
+    #[test]
+    fn removing_the_last_passkey_needs_the_password() {
+        let (one, v) = with_passkeys(1);
+        assert!(needs_password(&v, PasskeyChange::Remove(0)));
+        assert!(needs_password(&v, PasskeyChange::Require(true)));
+        assert!(!needs_password(&v, PasskeyChange::Require(false)));
+        let (two, v) = with_passkeys(2);
+        assert!(!needs_password(&v, PasskeyChange::Remove(0)));
+        let _ = (std::fs::remove_dir_all(one), std::fs::remove_dir_all(two));
+    }
+
+    #[test]
+    fn a_late_passkey_answer_confirms_nothing_else() {
+        let (dir, _v) = with_passkeys(1);
+        let answered = || {
+            let (tx, rx) = channel();
+            tx.send(Vault::prove_passkey(&dir, stand_in).map_err(|e| e.to_string())).unwrap();
+            let mut st = ChangePw::default();
+            st.hello_job = Some(rx);
+            st
+        };
+        assert_eq!(answered().hello_answer(true), Some(true));
+        // Cancelled, or a new question: the waiting yes is gone.
+        let mut st = answered();
+        st.forget_confirmation();
+        assert_eq!(st.hello_answer(true), None);
+        // Where the password is needed, the passkey doesn't count.
+        let mut st = answered();
+        assert_eq!(st.hello_answer(false), None);
+        assert_eq!(st.hello_answer(true), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn both_codes_can_be_typed_loosely_when_the_passkey_is_required() {
         let dir = std::env::temp_dir().join(format!("rr-both-{}", store::new_id()));
@@ -1077,7 +1304,8 @@ mod tests {
         let c = v.passkey_challenge();
         let made = passkey::Created { id: vec![1; 40], secret: zeroize::Zeroizing::new([7; 32]) };
         v.add_passkey("One", &c, &made).unwrap();
-        v.require_passkey(Some(&second)).unwrap();
+        let proof = Vault::prove_passkey(&dir, stand_in).unwrap();
+        v.require_passkey(Some((&second, &proof))).unwrap();
         let loose = |s: &str| s.to_lowercase().replace('-', " ");
         assert!(is_master(&v, &loose(&first)) && !is_master(&v, &second));
         let (_, used) = open_typed(&dir, &loose(&first), Some(&loose(&second))).unwrap();

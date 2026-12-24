@@ -71,6 +71,51 @@ pub fn unavailable() -> Option<&'static str> {
     sys::unavailable()
 }
 
+/// Tries each key in turn, for a system that takes one at a time (the Mac).
+/// `open` answers 0: done, 1: cancelled, 2: made on another computer, else it
+/// failed. A broken key must not hide a working one behind it.
+#[cfg(any(target_os = "macos", test))]
+fn first_usable(ids: &[&[u8]], mut open: impl FnMut(&[u8], &mut Secret) -> i32) -> Result<(usize, Secret)> {
+    let mut failed = false;
+    for (n, id) in ids.iter().enumerate() {
+        let mut secret = Secret::new([0; 32]);
+        match open(id, &mut secret) {
+            0 => return Ok((n, secret)),
+            1 => bail!(CANCELLED),
+            2 => {}
+            _ => failed = true,
+        }
+    }
+    if failed {
+        bail!("The Secure Enclave could not use the key.");
+    }
+    bail!("None of this vault's passkeys were made on this Mac.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_key_does_not_hide_a_working_one() {
+        let ids: [&[u8]; 3] = [b"a", b"b", b"c"];
+        let run = |answers: [i32; 3]| {
+            let mut asked = 0;
+            let r = first_usable(&ids, |_, secret| {
+                secret[0] = asked as u8 + 1;
+                asked += 1;
+                answers[asked - 1]
+            });
+            (r.map(|(n, _)| n).map_err(|e| e.to_string()), asked)
+        };
+        assert_eq!(run([3, 0, 0]), (Ok(1), 2));
+        assert_eq!(run([2, 3, 0]), (Ok(2), 3));
+        assert_eq!(run([1, 0, 0]), (Err(CANCELLED.to_string()), 1), "cancel stops");
+        assert!(run([3, 2, 2]).0.unwrap_err().contains("could not use"));
+        assert!(run([2, 2, 2]).0.unwrap_err().contains("this Mac"));
+    }
+}
+
 #[cfg(windows)]
 mod sys {
     use super::*;
@@ -315,17 +360,8 @@ mod sys {
     pub fn forget(_id: &[u8]) {}
 
     pub fn open(salt: &[u8; 32], ids: &[&[u8]]) -> Result<(usize, Secret)> {
-        for (n, id) in ids.iter().enumerate() {
-            let mut secret = Secret::new([0; 32]);
-            // SAFETY: lengths match; the callee writes 32 bytes.
-            match unsafe { rr_enclave_open(id.as_ptr(), id.len(), salt.as_ptr(), secret.as_mut_ptr()) } {
-                0 => return Ok((n, secret)),
-                1 => bail!(CANCELLED),
-                2 => continue, // made on another Mac
-                _ => bail!("The Secure Enclave could not use the key."),
-            }
-        }
-        bail!("None of this vault's passkeys were made on this Mac.")
+        // SAFETY: lengths match; the callee writes 32 bytes.
+        super::first_usable(ids, |id, secret| unsafe { rr_enclave_open(id.as_ptr(), id.len(), salt.as_ptr(), secret.as_mut_ptr()) })
     }
 
     /// Without the Touch ID / password question, so it runs unattended.

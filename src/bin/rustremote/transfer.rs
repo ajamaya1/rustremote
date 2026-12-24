@@ -1,6 +1,7 @@
 //! Export and import dialogs: sessions, credentials and passwords in one
 //! encrypted file, to back up or to move to another computer.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
@@ -9,6 +10,7 @@ use eframe::egui::{self, Color32, RichText};
 use zeroize::Zeroizing;
 
 use crate::vault::{self, Import, KdfParams, MIN_PASSWORD_LEN};
+use crate::vault_ui::as_code;
 use crate::{audit, store};
 
 const EXT: &str = "rrexport";
@@ -30,8 +32,9 @@ enum Step {
     /// Wrong passwords and the like show under the form, which is kept.
     Exporting(ExportForm, Receiver<Result<(), String>>),
     Exported(PathBuf, bool),
-    ImportPassword(PathBuf, Secret),
-    Opening(PathBuf, Receiver<Result<Import, String>>),
+    /// The second field is for a copied vault that also needs its recovery code.
+    ImportPassword(PathBuf, Secret, Option<Secret>),
+    Opening(PathBuf, bool, Receiver<Result<Import, String>>),
     Review(Import, bool),
 }
 
@@ -52,31 +55,52 @@ pub struct Transfer {
 
 /// Checks the master password, then writes the encrypted file.
 fn export_to(path: &Path, job: vault::ChangeJob, plain: &[u8], master: &str, pw: &str, kdf: KdfParams) -> Result<()> {
-    if !job.check(master) {
+    // A recovery code that serves as the master password may be typed any way.
+    if !job.check(master) && !as_code(master).is_some_and(|c| job.check(&c)) {
         audit::log("vault.export_refused", "reason=wrong-password");
         bail!("The master password is wrong.");
     }
     let bytes = vault::seal_export(plain, pw, kdf)?;
     // Written next to the target first: a full disk must not ruin an older export.
     // Normal permissions on purpose: the file has to open on another computer.
+    // Under a new name: never over, or through a link to, a file that is there.
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.tmp", store::new_id()));
     let tmp = PathBuf::from(tmp);
-    let r = std::fs::File::create(&tmp)
+    let r = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
         .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes).and_then(|()| f.sync_all()))
         .and_then(|()| std::fs::rename(&tmp, path));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
+    // On a Mac the new name is only safe once the folder is on disk too.
+    #[cfg(unix)]
+    if let Some(Ok(d)) = path.parent().map(std::fs::File::open) {
+        let _ = d.sync_all();
+    }
     r.with_context(|| format!("Could not write {}", path.display()))
 }
 
-fn read_export(path: &Path, pw: &str) -> Result<Import> {
-    let size = std::fs::metadata(path).with_context(|| format!("Could not read {}", path.display()))?.len();
-    if size > MAX_FILE {
+fn read_export(path: &Path, pw: &str, code: Option<&str>) -> Result<Import> {
+    let ctx = || format!("Could not read {}", path.display());
+    // A device or a pipe has no size to check and may never end.
+    if !std::fs::metadata(path).with_context(ctx)?.is_file() {
+        bail!("That isn't a file.");
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut bytes)).with_context(ctx)?;
+    if bytes.len() as u64 > MAX_FILE {
         bail!("That file is too large to be a RustRemote export.");
     }
-    vault::open_export(&std::fs::read(path)?, pw)
+    // The master password of a copied vault may be a recovery code typed loosely.
+    vault::open_export(&bytes, pw, code).or_else(|e| match as_code(pw).filter(|c| **c != pw) {
+        // The other spelling may be right and still need the code.
+        Some(c) => vault::open_export(&bytes, &c, code).map_err(|second| if second.to_string() == vault::NEEDS_CODE { second } else { e }),
+        None => Err(e),
+    })
 }
 
 /// The app's own data folder must not be overwritten by an export.
@@ -182,11 +206,15 @@ impl Transfer {
                     ui.add_space(8.0);
                     close = ui.button("Done").clicked();
                 }
-                Step::ImportPassword(path, pw) => {
+                Step::ImportPassword(path, pw, code) => {
                     ui.label(path.display().to_string());
                     ui.add_space(6.0);
                     let r = secret_field(ui, pw, "Export password (or the master password of a copied vault)");
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let mut enter = r.lost_focus();
+                    if let Some(code) = code {
+                        enter |= secret_field(ui, code, "\"Require the passkey\" recovery code").lost_focus();
+                    }
+                    let enter = enter && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if pw.is_empty() && self.error.is_none() {
                         r.request_focus();
                     }
@@ -194,8 +222,8 @@ impl Transfer {
                     ui.horizontal(|ui| {
                         if (ui.button("Open").clicked() || enter) && !pw.is_empty() {
                             self.error = None;
-                            let (p, pw) = (path.clone(), pw.clone());
-                            next = Some(Step::Opening(path.clone(), run(ctx, move || read_export(&p, &pw))));
+                            let (p, pw, code) = (path.clone(), pw.clone(), code.clone());
+                            next = Some(Step::Opening(path.clone(), code.is_some(), run(ctx, move || read_export(&p, &pw, code.as_ref().map(|c| c.as_str())))));
                         }
                         close = ui.button("Cancel").clicked();
                     });
@@ -270,12 +298,13 @@ impl Transfer {
                 }
             }
             .or_else(|| self.saved.take().map(|(p, with)| Step::Exported(p, with))),
-            Some(Step::Opening(path, rx)) => match poll(&rx) {
-                None => Some(Step::Opening(path, rx)),
+            Some(Step::Opening(path, with_code, rx)) => match poll(&rx) {
+                None => Some(Step::Opening(path, with_code, rx)),
                 Some(Ok(i)) => Some(Step::Review(i, false)),
                 Some(Err(e)) => {
+                    let code = (with_code || e == vault::NEEDS_CODE).then(Secret::default);
                     self.error = Some(e);
-                    Some(Step::ImportPassword(path, Secret::default()))
+                    Some(Step::ImportPassword(path, Secret::default(), code))
                 }
             },
             other => other,
@@ -288,7 +317,7 @@ impl Transfer {
             Pick::Open => {
                 let picked = d.set_title("Import from").add_filter("RustRemote export or vault", &[EXT, "rrv", "bak"]).add_filter("All files", &["*"]).pick_file();
                 if let Some(p) = picked {
-                    self.step = Some(Step::ImportPassword(p, Secret::default()));
+                    self.step = Some(Step::ImportPassword(p, Secret::default(), None));
                 }
             }
             Pick::Save => {
@@ -390,9 +419,9 @@ mod tests {
         for s in ["pw-one", "root", "One", MASTER, EXPORT] {
             assert!(!bytes.windows(s.len()).any(|w| w == s.as_bytes()), "{s} is readable in the file");
         }
-        assert!(read_export(&file, MASTER).err().unwrap().to_string().contains("Wrong password"));
+        assert!(read_export(&file, MASTER, None).err().unwrap().to_string().contains("Wrong password"));
 
-        let import = read_export(&file, EXPORT).unwrap();
+        let import = read_export(&file, EXPORT, None).unwrap();
         let mut b = d.vault("b");
         let c = b.compare(&import);
         assert_eq!((c.sessions, c.credentials, c.passwords, c.existing), (2, 1, 2, 0), "without the orphan");
@@ -411,7 +440,7 @@ mod tests {
     fn keeps_or_replaces_what_is_already_there() {
         let d = Dir::new();
         let mut a = filled(&d);
-        let import = vault::open_export(&vault::seal_export(&a.export_plain(false).unwrap(), EXPORT, FAST).unwrap(), EXPORT).unwrap();
+        let import = vault::open_export(&vault::seal_export(&a.export_plain(false).unwrap(), EXPORT, FAST).unwrap(), EXPORT, None).unwrap();
         assert_eq!(a.compare(&import).passwords, 0, "exported without passwords");
         a.store_mut().sessions[0].name = "Renamed".into();
         let m = a.merge(&import, false).unwrap();
@@ -427,7 +456,7 @@ mod tests {
         let d = Dir::new();
         filled(&d);
         let copy = d.0.join("a").join(vault::VAULT_FILE);
-        assert_eq!(d.vault("b").compare(&read_export(&copy, MASTER).unwrap()).sessions, 2);
+        assert_eq!(d.vault("b").compare(&read_export(&copy, MASTER, None).unwrap()).sessions, 2);
     }
 
     #[test]
@@ -443,10 +472,10 @@ mod tests {
         for i in [0, 3, 20, 40, good.len() / 2, good.len() - 1] {
             let mut bad = good.clone();
             bad[i] ^= 1;
-            assert!(vault::open_export(&bad, EXPORT).is_err(), "changed at {i}");
+            assert!(vault::open_export(&bad, EXPORT, None).is_err(), "changed at {i}");
         }
         for n in [0, 4, 44, good.len() - 1] {
-            assert!(vault::open_export(&good[..n], EXPORT).is_err(), "cut at {n}");
+            assert!(vault::open_export(&good[..n], EXPORT, None).is_err(), "cut at {n}");
         }
         assert!(export_to(&d.0.join("no/such/folder"), a.change_job(), &plain, MASTER, EXPORT, FAST).is_err());
         assert!(std::fs::read_dir(&d.0).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
@@ -464,7 +493,7 @@ mod tests {
             a.store_mut().sessions.push(s);
         }
         a.store_mut().sessions[0].ssh.extra_args = "-o ProxyCommand=calc".into();
-        let import = vault::open_export(&vault::seal_export(&a.export_plain(true).unwrap(), EXPORT, FAST).unwrap(), EXPORT).unwrap();
+        let import = vault::open_export(&vault::seal_export(&a.export_plain(true).unwrap(), EXPORT, FAST).unwrap(), EXPORT, None).unwrap();
         let mut b = d.vault("b");
         assert_eq!(b.compare(&import).extra_args, 1);
         b.merge(&import, true).unwrap();
@@ -474,6 +503,39 @@ mod tests {
         assert!(ids.iter().all(|i| i.len() == 16 && i.chars().all(|c| c.is_ascii_hexdigit())), "{ids:?}");
         assert!(s.iter().all(|s| s.credential_id.is_none()), "no link to a credential that isn't there");
         assert_eq!(b.get_secret(&session_key(&s[0].id)).as_deref(), Some("pw"), "the password moves along");
+    }
+
+    /// A vault made with Windows Hello has its recovery code as master password.
+    #[test]
+    fn a_recovery_code_typed_loosely_is_the_master_password() {
+        let d = Dir::new();
+        let code = loop {
+            let c = vault::new_recovery_code();
+            if vault::check_new_password(&c).is_ok() {
+                break c;
+            }
+        };
+        let loose = code.to_lowercase().replace('-', " ");
+        let a = Vault::create(&d.0.join("a"), &code, FAST, false).unwrap();
+        let file = d.0.join("x.rrexport");
+        export_to(&file, a.change_job(), &a.export_plain(true).unwrap(), &loose, EXPORT, FAST).unwrap();
+        assert!(read_export(&file, EXPORT, None).is_ok());
+        // And for opening a copy of that vault.
+        assert!(read_export(&d.0.join("a").join(vault::VAULT_FILE), &loose, None).is_ok());
+        assert!(read_export(&d.0.join("a").join(vault::VAULT_FILE), &loose[..loose.len() - 1], None).is_err());
+    }
+
+    #[test]
+    fn export_leaves_other_files_alone_and_reads_only_files() {
+        let d = Dir::new();
+        let a = d.vault("a");
+        let file = d.0.join("x.rrexport");
+        std::fs::write(d.0.join("x.rrexport.tmp"), "someone's").unwrap();
+        export_to(&file, a.change_job(), &a.export_plain(true).unwrap(), MASTER, EXPORT, FAST).unwrap();
+        assert_eq!(std::fs::read_to_string(d.0.join("x.rrexport.tmp")).unwrap(), "someone's");
+        assert!(read_export(&d.0, EXPORT, None).is_err());
+        std::fs::File::create(&file).unwrap().set_len(MAX_FILE + 1).unwrap();
+        assert!(read_export(&file, EXPORT, None).err().unwrap().to_string().contains("too large"));
     }
 
     #[test]
