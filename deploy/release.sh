@@ -1,0 +1,78 @@
+#!/bin/sh
+# Makes a release on your own computers: builds and tests this commit on this
+# Windows PC and on a Mac, and posts both downloads to GitHub together. If
+# anything fails on either one, nothing is posted. GitHub builds nothing.
+#
+# Run it in Git Bash, from a commit with a new version in Cargo.toml:
+#   MAC=user@host sh deploy/release.sh                      build and test only
+#   MAC=user@host KEY_FILE=key.pem sh deploy/release.sh --post    and post it
+#
+# MAC_KEY     SSH key for the Mac (default: ssh's own choice)
+# KEY_FILE    the release signing key. Keep it out of this folder.
+# TARGET_DIR  build folder on this PC (default: C:/build/rustremote)
+# Needs: Rust on both, Xcode's command line tools on the Mac, WiX, PowerShell 7
+# and the GitHub CLI (gh, signed in) here.
+set -eu
+cd "$(dirname "$0")/.."
+post=0
+case "${1:-}" in --post) post=1 ;; '') ;; *) echo "unknown option $1" >&2; exit 1 ;; esac
+: "${MAC:?set MAC=user@host}"
+REPO=ajamaya1/rustremote
+GH=${GH:-gh}
+CARGO=$(command -v cargo || echo "$(cygpath "$USERPROFILE")/.cargo/bin/cargo.exe")
+stop() { echo "STOPPED, nothing was posted: $1" >&2; exit 1; }
+mac() { ssh -o BatchMode=yes ${MAC_KEY:+-i "$MAC_KEY"} "$MAC" "$@"; }
+
+[ -z "$(git status --porcelain)" ] || stop "there are changes that aren't committed"
+commit=$(git rev-parse HEAD)
+V=$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' Cargo.toml | head -1)
+[ -n "$V" ] || stop "Cargo.toml has no plain version number"
+if [ $post = 1 ]; then
+    [ -f "${KEY_FILE:-}" ] || stop "set KEY_FILE to the release signing key"
+    [ "$(git branch --show-current)" = main ] || stop "not on main"
+    git fetch -q origin main
+    git merge-base --is-ancestor origin/main HEAD || stop "GitHub has newer code: merge it first"
+    # Only a clear "not found" counts, not a failed connection.
+    if said=$("$GH" release view "v$V" -R "$REPO" 2>&1); then stop "v$V is already on GitHub: raise the version"; fi
+    case "$said" in *"release not found"*) ;; *) stop "can't ask GitHub: $said" ;; esac
+fi
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+
+echo "== Mac: checks, tests and build of $V"
+mac 'rm -rf rustremote-release/src && mkdir -p rustremote-release/src'
+git -c core.autocrlf=false archive "$commit" | mac 'tar -xmf - -C rustremote-release/src'
+mac 'cd rustremote-release/src && export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/rustremote-release/target" &&
+    cargo clippy --locked --all-targets --color never -- -D warnings && sh release-mac.sh' || stop "the Mac version failed"
+mac "cat rustremote-release/src/dist/RustRemote-$V-mac-arm64.zip" > "$out/RustRemote-$V-mac-arm64.zip"
+want=$(mac "shasum -a 256 rustremote-release/src/dist/RustRemote-$V-mac-arm64.zip" | cut -c1-64)
+[ "$want" = "$(sha256sum "$out/RustRemote-$V-mac-arm64.zip" | cut -c1-64)" ] || stop "the Mac file didn't arrive whole"
+
+echo "== Windows: checks, tests and build of $V"
+export CARGO_TARGET_DIR="${TARGET_DIR:-C:/build/rustremote}"
+"$CARGO" clippy --locked --all-targets --color never -- -D warnings || stop "the Windows version failed"
+pwsh -NoProfile -File release.ps1 -TargetDir "$CARGO_TARGET_DIR" || stop "the Windows version failed"
+cp "RustRemote-$V-x64.msi" "$out/"
+
+# The whole of Cargo.lock, licenses and sources, if the tool is there. (Known
+# holes in what ships were already checked by both builds above.)
+if "$CARGO" deny --version >/dev/null 2>&1; then
+    "$CARGO" deny --locked check -W unmaintained licenses sources bans || stop "cargo-deny found something"
+else
+    echo "NOTE: cargo-deny isn't installed, so licenses and sources were not checked"
+fi
+[ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain)" ] || stop "the code changed during the build"
+
+(cd "$out" && sha256sum RustRemote-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+if [ $post = 0 ]; then
+    mkdir -p dist && cp "$out"/* dist/
+    echo "Both versions of $V are built and tested, in dist/. Nothing was posted."
+    exit 0
+fi
+sh deploy/sign-sums.sh "$out" || stop "signing failed"
+git push origin "$commit:refs/heads/main"
+# A draft until every file is up, so nobody is offered half a release.
+"$GH" release create "v$V" -R "$REPO" --draft --target "$commit" --title "RustRemote $V" \
+    --notes "Windows and Mac. In RustRemote, click Check for updates." "$out"/RustRemote-* "$out"/SHA256SUMS*
+"$GH" release edit "v$V" -R "$REPO" --draft=false --latest
+echo "RustRemote $V is posted for Windows and Mac."

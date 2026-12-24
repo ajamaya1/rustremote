@@ -3,7 +3,7 @@
 # With -SignThumbprint, the programs and the installer are signed with that code
 # signing certificate from your certificate store (needs the Windows SDK).
 # The vulnerability check sends only public package names and versions to osv.dev.
-# -SkipHardwareTests (for GitHub's build machines): tests that need a graphics card
+# -SkipHardwareTests (for a PC without them): tests that need a graphics card
 # or the Windows Remote Desktop control skip themselves.
 param([string]$TargetDir = "C:\build\rustremote", [string]$SignThumbprint = "", [switch]$SkipHardwareTests)
 $ErrorActionPreference = "Stop"

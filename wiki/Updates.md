@@ -20,20 +20,18 @@ Each release has a list of file fingerprints, **signed** with a private key that
 ## For the owner: making a release
 
 1. Raise `version` in `Cargo.toml`.
-2. Push to `main`.
-3. GitHub builds, tests and posts the release. The **Windows** file is posted first. The **Mac** file is added when its build finishes.
+2. On the Windows PC, run `deploy/release.sh --post` in Git Bash (its first lines explain the settings).
 
-If GitHub's Mac machines were busy, the next push (or **Run workflow** on the Actions page) adds the missing Mac file.
+It builds and tests on that PC and on a Mac, then posts both files together. If anything fails on either one, nothing is posted. GitHub only keeps the code and the downloads; it builds nothing.
 
 ### The signing key
 
-GitHub signs releases with the secret **`RELEASE_SIGNING_KEY`** (an Ed25519 private key in PEM form). Its public half is built into the app. Keep a safe backup of the private key, offline. Never put it in the code.
+Releases are signed on the owner's PC with an Ed25519 private key (a PEM file). Its public half is built into the app. Keep a safe backup of the private key, offline. Never put it in the code.
 
 **If the key is lost**, existing copies can't accept updates signed by a new key. You would need to:
 
 1. Make a new key pair.
 2. Put the new public key in `src/bin/rustremote/update.rs` (`RELEASE_KEY`) and in `deploy/sign-sums.sh` (`EXPECTED`).
-3. Replace the GitHub secret.
-4. Release a new version, and ask everyone to **download and install it by hand** once.
+3. Release a new version, and ask everyone to **download and install it by hand** once.
 
 If the key is ever **stolen**, do the same right away.

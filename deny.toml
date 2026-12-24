@@ -1,4 +1,4 @@
-# Dependency policy, checked by .github/workflows/security.yml.
+# Dependency policy, checked by deploy/release.sh.
 # Run locally: cargo deny --locked check -W unmaintained
 
 # Only what is shipped. RustRemote has no Linux build, so Linux-only crates in
