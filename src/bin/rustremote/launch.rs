@@ -801,6 +801,7 @@ fn remove_leftover_files(dir: &Path) {
 /// The script of the SSH window: runs ssh, and again after a dropped link,
 /// waiting 3 s longer each time (30 s at most). ssh writes its errors to `log`
 /// (-E), which is shown after it ends and says whether trying again is any use.
+#[allow(clippy::too_many_arguments)]
 fn window_script(title: &str, line: &str, auto: &str, stop: &str, log: &str, start: &str, notice: Option<&str>, login_known: bool) -> Result<String> {
     // Full paths: cmd would take a program from the current folder or PATH first.
     let tool = |n: &str| batch_quote(&crate::winsec::system32().join(n).to_string_lossy());
