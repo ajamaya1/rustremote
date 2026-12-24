@@ -317,8 +317,13 @@ fn install(zip: &Path) -> Result<()> {
         bail!("couldn't put the new version in place: {e}");
     }
     let _ = std::fs::remove_dir_all(&old);
-    // Start the new version once this one has quit.
-    Command::new("/bin/sh").args(["-c", "sleep 1; exec /usr/bin/open -n \"$0\""]).arg(&bundle).spawn()?;
+    // Start the new version once this one has quit (it would otherwise find
+    // the data folder still in use), waiting at most a minute.
+    Command::new("/bin/sh")
+        .args(["-c", "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done; exec /usr/bin/open -n \"$0\""])
+        .arg(&bundle)
+        .arg(std::process::id().to_string())
+        .spawn()?;
     Ok(())
 }
 

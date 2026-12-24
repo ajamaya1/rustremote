@@ -216,7 +216,10 @@ mod tests {
         assert!(matches!(first, Ok(Some(_))));
         assert!(claim_data_dir(&dir, now).is_err());
         drop(first);
-        assert!(matches!(claim_data_dir(&dir, now), Ok(Some(_))));
+        // Another test starting a process (fork, then exec) can keep the lock
+        // for a moment: the child holds the file until it execs. The app
+        // waits too (5 s), so wait a little here as well.
+        assert!(matches!(claim_data_dir(&dir, std::time::Duration::from_secs(3)), Ok(Some(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
