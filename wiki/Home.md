@@ -1,0 +1,43 @@
+# RustRemote
+
+RustRemote keeps all your remote computers in one place, on **Windows** and **Mac**. Pick a computer from the list, double-click it, and it opens in a tab.
+
+It connects to:
+
+- **Windows PCs** with Remote Desktop ([RDP](RDP))
+- **Macs** with Screen Sharing ([VNC](Connecting-to-a-Mac))
+- **Linux, servers and network gear** with a text terminal ([SSH](SSH))
+- **[Windows 365](Windows-365) Cloud PCs** (Windows only for now)
+
+Your list and passwords are kept in one encrypted file, called [the vault](The-vault).
+
+## Start here
+
+1. [Install it](Installing)
+2. [Get started](Getting-started)
+3. Stuck? See [Troubleshooting](Troubleshooting)
+
+## What's new
+
+This guide was written for version **0.6.8**.
+
+- **0.6.8**: after an update on the Mac, the new version waits for the old one to close before it starts.
+- **0.6.7**: a round of bug and security fixes. Unsaved edits are no longer lost, and reconnecting uses your latest settings.
+- **0.6.6**: the **Check for updates** button.
+
+Newest download: [Releases](https://github.com/ajamaya1/rustremote/releases/latest)
+
+## Windows and Mac at a glance
+
+Most things work the same. These are the differences today:
+
+| Feature | Windows | Mac |
+|---|---|---|
+| RDP, VNC, SSH in tabs | Yes | Yes |
+| Live video from a Mac | Yes, with a suitable NVIDIA card | No |
+| Windows 365 | Yes | No |
+| Use all monitors, H.264 graphics, RDP "Full screen" option | Yes | No |
+| "Send keys" menu in RDP | No | Yes |
+| Phone or security key as a passkey | Yes | No |
+| Open sessions in separate windows | Yes | No, always tabs |
+| Company rules (Group Policy) | Yes | No |
