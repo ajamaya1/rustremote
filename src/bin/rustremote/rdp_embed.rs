@@ -7,11 +7,13 @@
 //! MsTscAx version is installed (newest tried first).
 
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use eframe::egui;
+use zeroize::Zeroize;
 use windows::core::{implement, w, IUnknown, Interface, BSTR, VARIANT, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{
@@ -80,6 +82,7 @@ impl Disp {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         let names = [PCWSTR(wide.as_ptr())];
         let mut id = 0i32;
+        // SAFETY: one terminated name and room for one id; all outlive the call.
         unsafe { self.0.GetIDsOfNames(&GUID::zeroed(), names.as_ptr(), 1, LOCALE, &mut id) }
             .map_err(|e| anyhow!("{name}: {e}"))?;
         Ok(id)
@@ -99,8 +102,15 @@ impl Disp {
         let mut result = VARIANT::default();
         let mut exc = EXCEPINFO::default();
         let mut argerr = 0u32;
-        unsafe { self.0.Invoke(id, &GUID::zeroed(), LOCALE, flags, &params, Some(&mut result), Some(&mut exc), Some(&mut argerr)) }
-            .map_err(|e| anyhow!("{name}: {e}"))?;
+        // SAFETY: `params` points at `rev` and `named`, which outlive the call.
+        let r = unsafe { self.0.Invoke(id, &GUID::zeroed(), LOCALE, flags, &params, Some(&mut result), Some(&mut exc), Some(&mut argerr)) };
+        // SAFETY: the strings of an exception are the caller's to free, once.
+        unsafe {
+            ManuallyDrop::drop(&mut exc.bstrSource);
+            ManuallyDrop::drop(&mut exc.bstrDescription);
+            ManuallyDrop::drop(&mut exc.bstrHelpFile);
+        }
+        r.map_err(|e| anyhow!("{name}: {e}"))?;
         Ok(result)
     }
 
@@ -119,10 +129,12 @@ impl Disp {
     fn get_disp(&self, name: &str) -> Result<Disp> {
         let v = self.get(name)?;
         let raw = v.as_raw();
+        // SAFETY: the pointer member is only used once `vt` says it is one.
         let (vt, p) = unsafe { (raw.Anonymous.Anonymous.vt, raw.Anonymous.Anonymous.Anonymous.pdispVal) };
         if vt != 9 || p.is_null() {
             bail!("{name}: not an object");
         }
+        // SAFETY: borrowed from `v`; the clone takes its own reference.
         let d = unsafe { IDispatch::from_raw_borrowed(&p) }.ok_or_else(|| anyhow!("{name}: null"))?.clone();
         Ok(Disp(d))
     }
@@ -162,14 +174,22 @@ impl IDispatch_Impl for Sink_Impl {
         _: *mut EXCEPINFO,
         _: *mut u32,
     ) -> windows::core::Result<()> {
+        if pdispparams.is_null() {
+            return Err(windows::Win32::Foundation::E_POINTER.into());
+        }
         // Arguments arrive in reverse order: rgvarg[0] is the last parameter.
+        // SAFETY: the control passes `cArgs` valid VARIANTs for this call.
         let args: Vec<i32> = unsafe {
             let p = &*pdispparams;
             (0..p.cArgs as usize)
                 .map(|i| {
                     let v = &*p.rgvarg.add(i);
                     let inner = &v.as_raw().Anonymous.Anonymous;
-                    if inner.vt & VT_BYREF.0 != 0 {
+                    // By reference, only 32-bit values are read: some events
+                    // pass a 16-bit VARIANT_BOOL that way.
+                    if inner.vt & VT_BYREF.0 != 0 && inner.vt != (VT_BYREF.0 | VT_I4.0) {
+                        0
+                    } else if inner.vt & VT_BYREF.0 != 0 {
                         inner.Anonymous.plVal.as_ref().copied().unwrap_or(0)
                     } else {
                         i32::try_from(v).unwrap_or(0)
@@ -197,12 +217,14 @@ impl IDispatch_Impl for Sink_Impl {
             10 => st.log(format!("event: fatal error {:#x}", arg(0))),
             11 => st.log(format!("event: warning {:#x}", arg(0))),
             17 => {
-                // OnAutoReconnecting(disconnectReason, attemptCount, maxAttemptCount, *continue)
-                let (reason, n, max) = (arg(0), arg(1), arg(2));
-                st.log(format!("event: auto-reconnecting {n}/{max} (reason {reason:#x})"));
+                // OnAutoReconnecting(disconnectReason, attemptCount, *continue)
+                let (reason, n) = (arg(0), arg(1));
+                st.log(format!("event: auto-reconnecting, attempt {n} (reason {reason:#x})"));
                 if !matches!(st.status, TabStatus::Closed(_)) {
-                    st.status = TabStatus::Reconnecting(format!("attempt {n} of {max}"));
+                    st.status = TabStatus::Reconnecting(format!("attempt {n}"));
                 }
+                // SAFETY: the out value is written only when it is a 32-bit
+                // reference, which stays valid until this call returns.
                 unsafe {
                     let p = &*pdispparams;
                     if p.cArgs >= 1 {
@@ -215,7 +237,15 @@ impl IDispatch_Impl for Sink_Impl {
                     }
                 }
             }
-            31 => {
+            34 => {
+                // OnAutoReconnecting2(disconnectReason, networkAvailable, attemptCount, maxAttemptCount)
+                let (n, max) = (arg(2), arg(3));
+                st.log(format!("event: auto-reconnecting {n}/{max}"));
+                if !matches!(st.status, TabStatus::Closed(_)) {
+                    st.status = TabStatus::Reconnecting(format!("attempt {n} of {max}"));
+                }
+            }
+            33 => {
                 st.log("event: auto-reconnected");
                 st.disconnect_reason = None;
                 if !matches!(st.status, TabStatus::Closed(_)) {
@@ -238,16 +268,21 @@ struct Atl {
 }
 
 fn load_atl() -> Result<Atl> {
+    type Proc = unsafe extern "system" fn() -> isize;
+    type Init = unsafe extern "system" fn() -> BOOL;
+    type GetControl = unsafe extern "system" fn(HWND, *mut *mut c_void) -> HRESULT;
+    // SAFETY: the two exports of System32's atl.dll have these documented
+    // signatures; the library is never unloaded, so they stay callable.
     unsafe {
         let _ = OleInitialize(None); // no-op if winit already did (S_FALSE)
         let lib = LoadLibraryExW(w!("atl.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).map_err(|e| anyhow!("atl.dll: {e}"))?;
         let init = GetProcAddress(lib, windows::core::s!("AtlAxWinInit")).ok_or_else(|| anyhow!("AtlAxWinInit missing"))?;
         let get = GetProcAddress(lib, windows::core::s!("AtlAxGetControl")).ok_or_else(|| anyhow!("AtlAxGetControl missing"))?;
-        let init: unsafe extern "system" fn() -> BOOL = std::mem::transmute(init);
+        let init = std::mem::transmute::<Proc, Init>(init);
         if !init().as_bool() {
             bail!("AtlAxWinInit failed");
         }
-        Ok(Atl { get_control: std::mem::transmute(get) })
+        Ok(Atl { get_control: std::mem::transmute::<Proc, GetControl>(get) })
     }
 }
 
@@ -274,6 +309,7 @@ impl Live {
     fn give_back_keyboard(&self) {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
         use windows_sys::Win32::UI::WindowsAndMessaging::IsChild;
+        // SAFETY: focus calls on window handles; a stale handle only fails.
         unsafe {
             let f = GetFocus();
             let me = self.hwnd.0 as isize;
@@ -281,6 +317,22 @@ impl Live {
                 SetFocus(self.parent.0 as isize);
             }
         }
+    }
+
+    /// Lets go of the control, then destroys its window (on the UI thread,
+    /// which the control belongs to).
+    fn destroy(self) {
+        if let Some((cp, cookie)) = &self.cp {
+            // SAFETY: the cookie came from this connection point's Advise.
+            let _ = unsafe { cp.Unadvise(*cookie) };
+        }
+        self.give_back_keyboard();
+        let Live { hwnd, control, ext, cp, .. } = self;
+        drop(cp);
+        drop(ext);
+        drop(control);
+        // SAFETY: our own child window; fails harmlessly if already gone.
+        let _ = unsafe { DestroyWindow(hwnd) };
     }
 }
 
@@ -466,11 +518,14 @@ impl RdpTab {
             pending_since: None,
             connect_sent: false,
         };
-        self.configure(&live, &unk, (w, h), ppp);
+        if let Err(e) = self.configure(&live, &unk, (w, h), ppp) {
+            live.destroy();
+            return Err(e);
+        }
         Ok(live)
     }
 
-    fn configure(&mut self, live: &Live, unk: &IUnknown, size: (i32, i32), ppp: f32) {
+    fn configure(&mut self, live: &Live, unk: &IUnknown, size: (i32, i32), ppp: f32) -> Result<()> {
         let o = self.opts.clone();
         let c = &live.control;
         let log = |what: &str, r: Result<()>| {
@@ -520,10 +575,7 @@ impl RdpTab {
         } else {
             self.log("password: none given");
         }
-        for b in unsafe { self.password.as_bytes_mut() } {
-            *b = 0;
-        }
-        self.password.clear();
+        self.password.zeroize();
 
         let (mut w, mut h) = size;
         if !o.dynamic_resolution && !o.fullscreen && o.width >= 200 && o.height >= 200 {
@@ -537,8 +589,8 @@ impl RdpTab {
             self.log("setting RDPPort failed");
         }
         // Security: CredSSP/NLA, warn on unverified server.
-        set(&[&adv], "EnableCredSspSupport", VARIANT::from(true));
-        set(&[&adv], "AuthenticationLevel", VARIANT::from(o.auth_level()));
+        require(adv.as_ref(), "EnableCredSspSupport", VARIANT::from(true))?;
+        require(adv.as_ref(), "AuthenticationLevel", VARIANT::from(o.auth_level()))?;
         set(&[&adv], "PromptForCredentials", VARIANT::from(false));
         set(&[&adv], "NegotiateSecurityLayer", VARIANT::from(true));
         set(&[&adv], "GrabFocusOnConnect", VARIANT::from(true));
@@ -597,6 +649,7 @@ impl RdpTab {
             let _ = ext_put(ext, "DeviceScaleFactor", VARIANT::from(100i32));
         }
         self.log(format!("configured: {}x{}, network {:?}, dynamic={}", w, h, o.network, o.dynamic_resolution));
+        Ok(())
     }
 
     fn start_connect(&mut self, live: &mut Live) {
@@ -612,9 +665,8 @@ impl RdpTab {
 
     fn describe_disconnect(&self, live: &Live, reason: i32) -> Option<String> {
         // 1 = local disconnect, 2 = remote disconnect by user, 3 = by server (e.g. logoff)
-        match reason {
-            0 | 1 | 2 | 3 => return None,
-            _ => {}
+        if let 0..=3 = reason {
+            return None;
         }
         let ext = live.control.get_i32("ExtendedDisconnectReason").unwrap_or(0);
         let text = live
@@ -631,93 +683,6 @@ impl RdpTab {
             msg.push_str(" - Right-click the tab > \"Reconnect as…\" to retype the login. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.");
         }
         Some(msg)
-    }
-}
-
-#[cfg(test)]
-mod user_tests {
-    use super::*;
-    use crate::store::Protocol;
-    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, WS_OVERLAPPEDWINDOW};
-
-    /// The real Remote Desktop control, loaded under the hardened DLL rules,
-    /// with the secure settings read back from it. Nothing is shown.
-    #[test]
-    fn real_control_loads_and_is_locked_down() {
-        if std::env::var_os("SKIP_HARDWARE_TESTS").is_some() {
-            return eprintln!("skipped: SKIP_HARDWARE_TESTS");
-        }
-        crate::winsec::harden_process();
-        let s = Session {
-            host: "127.0.0.1".into(),
-            port: 1,
-            protocol: Protocol::Rdp,
-            rdp: crate::store::RdpOptions { strict_cert: true, auto_reconnect: false, clipboard: false, ..Default::default() },
-            ..Session::default()
-        };
-        let c = ResolvedCreds { username: "tester".into(), domain: String::new(), password: "not-a-real-password".into() };
-        let mut tab = RdpTab::new(&s, &c).unwrap();
-        let parent = unsafe {
-            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 900, 700, None, None, None, None)
-        }
-        .unwrap();
-        let mut live = tab.create(parent, (0, 0, 800, 600), 1.0).unwrap();
-        assert!(tab.password.is_empty(), "our copy of the password is wiped");
-        let adv = sub(&live.control, "AdvancedSettings", 9).unwrap();
-        assert_eq!(adv.get_i32("AuthenticationLevel").unwrap(), 1);
-        for k in ["RedirectDrives", "RedirectPrinters", "RedirectPorts", "RedirectSmartCards", "RedirectClipboard"] {
-            assert_eq!(adv.get_i32(k).unwrap(), 0, "{k}");
-        }
-        assert_ne!(adv.get_i32("EnableCredSspSupport").unwrap(), 0, "NLA on");
-        tab.start_connect(&mut live);
-        assert!(live.connect_sent);
-        // The refused connection has to come back as an event.
-        let start = Instant::now();
-        let connected = |l: &Live| l.control.get_i32("Connected").unwrap_or(0);
-        while connected(&live) != 0 && start.elapsed() < Duration::from_secs(25) {
-            let mut m = MSG::default();
-            while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
-                unsafe { DispatchMessageW(&m) };
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(connected(&live), 0, "{:?}", tab.shared.lock().unwrap().log);
-        // Hiding the tab hands the keyboard back to the app's window.
-        unsafe {
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
-            let _ = ShowWindow(parent, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
-            SetFocus(live.hwnd.0 as isize);
-            let had = GetFocus();
-            live.shown = true;
-            tab.live = Some(live);
-            tab.hidden();
-            live = tab.live.take().unwrap();
-            if had == live.hwnd.0 as isize {
-                assert_eq!(GetFocus(), parent.0 as isize, "the keyboard came back");
-            }
-        }
-        unsafe {
-            let _ = DestroyWindow(live.hwnd);
-            let _ = DestroyWindow(parent);
-        }
-    }
-
-    #[test]
-    fn a_disconnect_ends_the_tab_once_retrying_stops() {
-        let retrying = TabStatus::Reconnecting("attempt 20 of 20".into());
-        assert!(!ends_session(&retrying, 2));
-        assert!(ends_session(&retrying, 0), "auto-reconnect gave up");
-        assert!(ends_session(&TabStatus::Connected, 0));
-        assert!(ends_session(&TabStatus::Connecting, 0));
-    }
-
-    #[test]
-    fn splits_domain_backslash_user() {
-        assert_eq!(split_user("CORP\\amy", ""), ("amy".into(), "CORP".into()));
-        assert_eq!(split_user(".\\amy", ""), (".\\amy".into(), "".into()));
-        assert_eq!(split_user("amy@outlook.com", ""), ("amy@outlook.com".into(), "".into()));
-        assert_eq!(split_user("amy", "PC1"), ("amy".into(), "PC1".into()));
-        assert_eq!(split_user("X\\amy", "PC1"), ("X\\amy".into(), "PC1".into()));
     }
 }
 
@@ -743,6 +708,20 @@ fn sub(c: &Disp, base: &str, newest: u32) -> Option<Disp> {
     c.get_disp(base).ok()
 }
 
+/// Sets a security option and reads it back: a control that refuses it must
+/// not be allowed to connect with its own default instead.
+fn require(settings: Option<&Disp>, name: &str, wanted: VARIANT) -> Result<()> {
+    let refused = || anyhow!("This version of Remote Desktop refused the security setting {name}, so nothing was connected");
+    let settings = settings.ok_or_else(refused)?;
+    let want = i32::try_from(&wanted).map_err(|_| refused())?;
+    // Whether it took is decided by what reads back, not by what put returns.
+    let _ = settings.put(name, wanted);
+    match settings.get_i32(name) {
+        Ok(got) if got == want => Ok(()),
+        _ => Err(refused()),
+    }
+}
+
 fn clamp_size(w: i32, h: i32) -> (i32, i32) {
     (((w.clamp(200, 8192)) & !1), h.clamp(200, 8192))
 }
@@ -755,6 +734,8 @@ fn scale_factor(ppp: f32) -> i32 {
 
 fn query(unk: &IUnknown, iid: &GUID) -> Option<IUnknown> {
     let mut out: *mut c_void = std::ptr::null_mut();
+    // SAFETY: QueryInterface on a live object; on success `out` holds one
+    // reference, which the new IUnknown owns.
     let hr = unsafe { (Interface::vtable(unk).QueryInterface)(Interface::as_raw(unk), iid, &mut out) };
     if hr.is_ok() && !out.is_null() {
         Some(unsafe { IUnknown::from_raw(out) })
@@ -767,6 +748,8 @@ fn query(unk: &IUnknown, iid: &GUID) -> Option<IUnknown> {
 fn put_clear_text_password(control: &IUnknown, password: &str) -> Result<()> {
     let ns = query(control, &IID_NONSCRIPT).ok_or_else(|| anyhow!("IMsTscNonScriptable not available"))?;
     let bstr = BSTR::from(password);
+    // SAFETY: `ns` is an IMsTscNonScriptable, whose vtable slot 3 (after
+    // IUnknown) is put_ClearTextPassword(BSTR).
     unsafe {
         let this = Interface::as_raw(&ns);
         let vtbl = *(this as *const *const usize);
@@ -778,6 +761,8 @@ fn put_clear_text_password(control: &IUnknown, password: &str) -> Result<()> {
 /// IMsRdpExtendedSettings::put_Property(BSTR, VARIANT*) (first method after IUnknown).
 fn ext_put(ext: &IUnknown, name: &str, v: VARIANT) -> Result<()> {
     let b = BSTR::from(name);
+    // SAFETY: `ext` came from querying IMsRdpExtendedSettings, whose vtable
+    // slot 3 is put_Property(BSTR, VARIANT*).
     unsafe {
         let this = Interface::as_raw(ext);
         let vtbl = *(this as *const *const usize);
@@ -849,7 +834,7 @@ impl TabSession for RdpTab {
                 // Make sure the ActiveX in-place site follows the new size.
                 let mut r = RECT::default();
                 if GetClientRect(live.hwnd, &mut r).is_ok() {
-                    SendMessageW(live.hwnd, WM_SIZE, WPARAM(0), LPARAM(((r.bottom as isize) << 16 | (r.right as isize & 0xffff)) as isize));
+                    SendMessageW(live.hwnd, WM_SIZE, WPARAM(0), LPARAM((r.bottom as isize) << 16 | (r.right as isize & 0xffff)));
                 }
             }
             live.last_rect = px;
@@ -957,22 +942,150 @@ impl TabSession for RdpTab {
 
 impl Drop for RdpTab {
     fn drop(&mut self) {
-        if let Some(l) = self.live.take() {
-            unsafe {
-                if let Some((cp, cookie)) = &l.cp {
-                    let _ = cp.Unadvise(*cookie);
-                }
-                if !self.disconnect_requested && l.connect_sent && l.control.get_i32("Connected").unwrap_or(0) != 0 {
-                    let _ = l.control.call("Disconnect", &[]);
-                }
-                l.give_back_keyboard();
-                let Live { hwnd, control, ext, cp, .. } = l;
-                drop(cp);
-                drop(ext);
-                drop(control);
-                let _ = DestroyWindow(hwnd);
+        if let Some(mut l) = self.live.take() {
+            // Stop listening before the disconnect below raises events.
+            if let Some((cp, cookie)) = l.cp.take() {
+                // SAFETY: the cookie came from this connection point's Advise.
+                let _ = unsafe { cp.Unadvise(cookie) };
             }
+            if !self.disconnect_requested && l.connect_sent && l.control.get_i32("Connected").unwrap_or(0) != 0 {
+                let _ = l.control.call("Disconnect", &[]);
+            }
+            l.destroy();
         }
     }
 }
 
+#[cfg(test)]
+mod user_tests {
+    use super::*;
+    use crate::store::Protocol;
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, WS_OVERLAPPEDWINDOW};
+
+    /// The real Remote Desktop control, loaded under the hardened DLL rules,
+    /// with the secure settings read back from it. Nothing is shown.
+    #[test]
+    fn real_control_loads_and_is_locked_down() {
+        if std::env::var_os("SKIP_HARDWARE_TESTS").is_some() {
+            return eprintln!("skipped: SKIP_HARDWARE_TESTS");
+        }
+        crate::winsec::harden_process();
+        let s = Session {
+            host: "127.0.0.1".into(),
+            port: 1,
+            protocol: Protocol::Rdp,
+            rdp: crate::store::RdpOptions { strict_cert: true, auto_reconnect: false, clipboard: false, ..Default::default() },
+            ..Session::default()
+        };
+        let c = ResolvedCreds { username: "tester".into(), domain: String::new(), password: "not-a-real-password".into() };
+        let mut tab = RdpTab::new(&s, &c).unwrap();
+        let parent = unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 900, 700, None, None, None, None)
+        }
+        .unwrap();
+        let mut live = tab.create(parent, (0, 0, 800, 600), 1.0).unwrap();
+        assert!(tab.password.is_empty(), "our copy of the password is wiped");
+        let adv = sub(&live.control, "AdvancedSettings", 9).unwrap();
+        assert_eq!(adv.get_i32("AuthenticationLevel").unwrap(), 1);
+        for k in ["RedirectDrives", "RedirectPrinters", "RedirectPorts", "RedirectSmartCards", "RedirectClipboard"] {
+            assert_eq!(adv.get_i32(k).unwrap(), 0, "{k}");
+        }
+        assert_ne!(adv.get_i32("EnableCredSspSupport").unwrap(), 0, "NLA on");
+        tab.start_connect(&mut live);
+        assert!(live.connect_sent);
+        // The refused connection has to come back as an event.
+        let start = Instant::now();
+        let connected = |l: &Live| l.control.get_i32("Connected").unwrap_or(0);
+        while connected(&live) != 0 && start.elapsed() < Duration::from_secs(25) {
+            let mut m = MSG::default();
+            while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&m) };
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(connected(&live), 0, "{:?}", tab.shared.lock().unwrap().log);
+        // Hiding the tab hands the keyboard back to the app's window.
+        unsafe {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+            let _ = ShowWindow(parent, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
+            SetFocus(live.hwnd.0 as isize);
+            let had = GetFocus();
+            live.shown = true;
+            tab.live = Some(live);
+            tab.hidden();
+            live = tab.live.take().unwrap();
+            if had == live.hwnd.0 as isize {
+                assert_eq!(GetFocus(), parent.0 as isize, "the keyboard came back");
+            }
+        }
+        unsafe {
+            let _ = DestroyWindow(live.hwnd);
+            let _ = DestroyWindow(parent);
+        }
+    }
+
+    /// Stands in for a control's settings object: takes every put without
+    /// complaint and always reads back `self.0`.
+    #[implement(IDispatch)]
+    struct Stubborn(i32);
+
+    #[allow(non_snake_case)]
+    impl IDispatch_Impl for Stubborn_Impl {
+        fn GetTypeInfoCount(&self) -> windows::core::Result<u32> {
+            Ok(0)
+        }
+        fn GetTypeInfo(&self, _: u32, _: u32) -> windows::core::Result<ITypeInfo> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, id: *mut i32) -> windows::core::Result<()> {
+            // SAFETY: `Disp::id` passes room for one id.
+            unsafe { *id = 1 };
+            Ok(())
+        }
+        fn Invoke(
+            &self,
+            _: i32,
+            _: *const GUID,
+            _: u32,
+            flags: DISPATCH_FLAGS,
+            _: *const DISPPARAMS,
+            result: *mut VARIANT,
+            _: *mut EXCEPINFO,
+            _: *mut u32,
+        ) -> windows::core::Result<()> {
+            if flags == DISPATCH_PROPERTYGET {
+                // SAFETY: a get has a result to fill, an initialised VARIANT.
+                unsafe { *result = VARIANT::from(self.0) };
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_refused_security_setting_stops_the_connection() {
+        let stubborn = Disp(Stubborn(0).into());
+        let e = require(Some(&stubborn), "AuthenticationLevel", VARIANT::from(2i32)).unwrap_err();
+        assert!(e.to_string().contains("AuthenticationLevel"), "{e}");
+        assert!(require(Some(&stubborn), "EnableCredSspSupport", VARIANT::from(true)).is_err());
+        assert!(require(Some(&stubborn), "AuthenticationLevel", VARIANT::from(0i32)).is_ok());
+        assert!(require(None, "AuthenticationLevel", VARIANT::from(0i32)).is_err());
+    }
+
+    #[test]
+    fn a_disconnect_ends_the_tab_once_retrying_stops() {
+        let retrying = TabStatus::Reconnecting("attempt 20 of 20".into());
+        assert!(!ends_session(&retrying, 2));
+        assert!(ends_session(&retrying, 0), "auto-reconnect gave up");
+        assert!(ends_session(&TabStatus::Connected, 0));
+        assert!(ends_session(&TabStatus::Connecting, 0));
+    }
+
+    #[test]
+    fn splits_domain_backslash_user() {
+        assert_eq!(split_user("CORP\\amy", ""), ("amy".into(), "CORP".into()));
+        assert_eq!(split_user(".\\amy", ""), (".\\amy".into(), "".into()));
+        assert_eq!(split_user("amy@outlook.com", ""), ("amy@outlook.com".into(), "".into()));
+        assert_eq!(split_user("amy", "PC1"), ("amy".into(), "PC1".into()));
+        assert_eq!(split_user("X\\amy", "PC1"), ("X\\amy".into(), "PC1".into()));
+    }
+}

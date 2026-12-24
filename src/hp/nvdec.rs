@@ -175,7 +175,7 @@ api! {
     create_decoder: "nvcuvid.dll" "cuvidCreateDecoder" fn(*mut Handle, *mut CreateInfo);
     destroy_decoder: "nvcuvid.dll" "cuvidDestroyDecoder" fn(Handle);
     decode: "nvcuvid.dll" "cuvidDecodePicture" fn(Handle, Handle);
-    map: "nvcuvid.dll" "cuvidMapVideoFrame64" fn(Handle, c_int, *mut u64, *mut c_uint, *mut [c_uint; 80]);
+    map: "nvcuvid.dll" "cuvidMapVideoFrame64" fn(Handle, c_int, *mut u64, *mut c_uint, *mut [u64; 40]);
     unmap: "nvcuvid.dll" "cuvidUnmapVideoFrame64" fn(Handle, u64);
     status: "nvcuvid.dll" "cuvidGetDecodeStatus" fn(Handle, c_int, *mut [u64; 32]);
 }
@@ -192,6 +192,8 @@ fn library(name: &str) -> Result<Library> {
     Ok(h)
 }
 
+/// # Safety
+/// `name` must end in a NUL.
 unsafe fn symbol(lib: Library, name: &str) -> Result<unsafe extern "system" fn() -> isize> {
     GetProcAddress(lib, name.as_ptr()).ok_or_else(|| anyhow!("the NVIDIA driver is too old ({} is missing)", name.trim_end_matches('\0')))
 }
@@ -293,9 +295,10 @@ impl Nvdec {
                 ok((self.api.alloc_host)(&mut self.host, need), "reserving memory")?;
                 self.host_len = need;
             }
-            // CUVIDPROCPARAMS: progressive_frame = 1, the rest zero.
-            let mut params = [0 as c_uint; 80];
-            params[0] = 1;
+            // CUVIDPROCPARAMS: progressive_frame = 1, the rest zero. It holds
+            // pointers, so it is 8-byte aligned (and larger than the driver's).
+            let mut params = [0u64; 40];
+            params[0] = 1; // little-endian: the first int
             let (mut frame, mut src_pitch) = (0u64, 0);
             ok((self.api.map)(self.state.decoder, index, &mut frame, &mut src_pitch, &mut params), "fetching the picture")?;
             let copy = Copy2d {
@@ -329,6 +332,7 @@ fn guarded(user: Handle, f: impl FnOnce(&mut State) -> Result<c_int>) -> c_int {
     }
 }
 
+// SAFETY: called by the parser with the `user` pointer given to it.
 unsafe extern "system" fn on_sequence(user: Handle, format: Handle) -> c_int {
     guarded(user, |s| {
         // SAFETY: the parser passes a CUVIDEOFORMAT.
@@ -365,6 +369,7 @@ unsafe extern "system" fn on_sequence(user: Handle, format: Handle) -> c_int {
     })
 }
 
+// SAFETY: called by the parser with the `user` pointer given to it.
 unsafe extern "system" fn on_decode(user: Handle, picture: Handle) -> c_int {
     guarded(user, |s| {
         if s.decoder.is_null() {
