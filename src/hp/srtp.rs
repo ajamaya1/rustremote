@@ -11,6 +11,9 @@ use sha1::Sha1;
 
 pub const KEY: usize = 46;
 const TAG: usize = 10;
+/// Senders remembered per direction: a screen has at most 16 strips, and
+/// without a limit every new number would take memory for good.
+const MAX_SOURCES: usize = 64;
 
 /// Keys for one direction of either RTP or RTCP.
 struct Keys {
@@ -149,6 +152,7 @@ impl Receiver {
         let Some(header) = header_len(p).filter(|h| p.len() >= h + TAG) else { return Opened::Invalid };
         let (ssrc, seq) = (u32_at(p, 8), u16_at(p, 2));
         let (body, tag) = p.split_at_mut(p.len() - TAG);
+        let room = self.sources.len() < MAX_SOURCES;
         let source = self.sources.get_mut(&ssrc);
         // The first packet we see may already be past a rollover.
         let (first, more) = source.as_ref().map_or((0, 1), |s| (s.rollover(seq), 0));
@@ -160,9 +164,10 @@ impl Receiver {
                     return Opened::Repeated;
                 }
             }
-            None => {
+            None if room => {
                 self.sources.insert(ssrc, Source { highest: index, window: 1 });
             }
+            None => return Opened::Invalid,
         }
         self.rtp.crypt(&mut body[header..], ssrc, index);
         Opened::Packet(body.len(), index)
@@ -182,7 +187,7 @@ impl Receiver {
         let word = u32_at(body, end);
         let ssrc = u32_at(body, 4);
         let index = (word & 0x7fff_ffff) as u64;
-        let room = self.reports.len() < 64;
+        let room = self.reports.len() < MAX_SOURCES;
         match self.reports.get_mut(&ssrc) {
             Some(s) => {
                 if !s.accept(index) {

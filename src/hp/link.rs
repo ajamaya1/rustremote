@@ -29,6 +29,8 @@ const MAX_CURSOR: usize = 1024;
 const MAX_CURSOR_CACHE: usize = 32 << 20;
 const MAX_SHAPES: usize = 256;
 const MAX_CLIPBOARD: usize = 32 << 20;
+/// Kinds of content in one clipboard message; a Mac sends a handful.
+const MAX_FLAVOURS: usize = 1024;
 pub const TEXT: &str = "public.utf8-plain-text";
 /// Part of the message when the session should simply start again.
 pub const RESIZED: &str = "the Mac's screen changed";
@@ -42,8 +44,8 @@ const ENC_LAYOUT: u32 = 0x451;
 /// wake the thread that reads from it.
 pub struct Watch {
     pub ended: AtomicBool,
-    shared: OnceLock<Arc<Shared>>,
-    until: Mutex<Option<Instant>>,
+    pub(super) shared: OnceLock<Arc<Shared>>,
+    pub(super) until: Mutex<Option<Instant>>,
 }
 
 struct Patient(TcpStream, Arc<Watch>);
@@ -136,7 +138,7 @@ pub fn connect(mut s: TcpStream, user: &str, password: &str, key: String, make: 
 /// The video can be smaller than the Mac's screen, where the mouse moves.
 /// Four 16-bit numbers: size of the video, size of the screen.
 #[derive(Clone)]
-struct Scale(Arc<AtomicU64>);
+pub(super) struct Scale(pub(super) Arc<AtomicU64>);
 impl Scale {
     fn set(&self, video: (usize, usize), screen: (usize, usize)) {
         let v = [video.0, video.1, screen.0, screen.1].iter().fold(0u64, |a, b| a << 16 | (*b).min(65535) as u64);
@@ -228,7 +230,7 @@ fn watch_clipboard(on: bool) -> [u8; 8] {
 // --------------------------------------------------------------- incoming --
 
 /// The flavours in a clipboard message: name and content.
-fn flavours(list: &[u8]) -> Result<Vec<(String, &[u8])>> {
+pub(super) fn flavours(list: &[u8]) -> Result<Vec<(String, &[u8])>> {
     let mut f = Fields(list);
     let mut out = Vec::new();
     while !f.0.is_empty() {
@@ -241,18 +243,19 @@ fn flavours(list: &[u8]) -> Result<Vec<(String, &[u8])>> {
                 f.take(n)?;
             }
             let n = f.u32()? as usize;
+            ensure!(out.len() < MAX_FLAVOURS, "a damaged clipboard message");
             out.push((name, f.take(n)?));
         }
     }
     Ok(out)
 }
 
-struct Layout {
-    size: (usize, usize),
-    displays: usize,
+pub(super) struct Layout {
+    pub(super) size: (usize, usize),
+    pub(super) displays: usize,
 }
 
-fn layout(b: &[u8]) -> Option<Layout> {
+pub(super) fn layout(b: &[u8]) -> Option<Layout> {
     if b.len() < 10 || u16_at(b, 0) != 5 {
         return None;
     }
@@ -266,7 +269,7 @@ fn layout(b: &[u8]) -> Option<Layout> {
     Some(Layout { size: (w as usize, h as usize), displays: ids.len().max(1) })
 }
 
-fn cursor(hot: (usize, usize), w: usize, h: usize, packed: &[u8]) -> Result<Cursor> {
+pub(super) fn cursor(hot: (usize, usize), w: usize, h: usize, packed: &[u8]) -> Result<Cursor> {
     ensure!(w <= MAX_CURSOR && h <= MAX_CURSOR, "server sent an unreasonable cursor size");
     let mut d = vec![0; w * h * 5];
     ZlibDecoder::new(packed).read_exact(&mut d).context("a damaged pointer shape")?;
@@ -341,7 +344,7 @@ pub fn run(c: Connection, shared: &Arc<Shared>, tx: &Sender<NetEvent>) -> Result
 }
 
 #[allow(clippy::too_many_arguments)]
-fn serve<R: Read>(
+pub(super) fn serve<R: Read>(
     r: &mut R,
     stream: &TcpStream,
     records: &Mutex<Records>,
