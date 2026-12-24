@@ -132,7 +132,8 @@ fn askpass(key: &str, prompt: &str) -> i32 {
     // Only the temporary entry made for this connection, never a saved one.
     let Some(id) = launch::askpass_id(key) else { return 1 };
     let host = std::env::var(launch::ASKPASS_HOST_ENV).ok();
-    match launch::askpass_kind(prompt, host.as_deref()) {
+    let key_file = std::env::var(launch::ASKPASS_KEY_ENV).ok();
+    match launch::askpass_kind(prompt, host.as_deref(), key_file.as_deref()) {
         launch::Askpass::HostKey => {
             let yes = confirm_dialog("RustRemote - new SSH host key", prompt);
             if !yes {
@@ -141,9 +142,7 @@ fn askpass(key: &str, prompt: &str) -> i32 {
             println!("{}", if yes { "yes" } else { "no" });
             return 0;
         }
-        launch::Askpass::Password if !launch::askpass_may_send(id) => {
-            eprintln!("[RustRemote] The saved password was just tried; not sending it again for a while.");
-        }
+        launch::Askpass::Password if !launch::askpass_in_time(id) => {}
         launch::Askpass::Password | launch::Askpass::Passphrase => {
             if let Some(p) = secrets::get(key) {
                 println!("{p}");

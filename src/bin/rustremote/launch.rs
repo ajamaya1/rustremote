@@ -110,10 +110,23 @@ pub fn enforce(p: &Policies, s: &mut Session) -> Result<()> {
             if !s.ssh.extra_args.trim().is_empty() {
                 bail!("Extra ssh args {BLOCKED}");
             }
+            // ssh starts a second ssh for a jump host, without our options.
+            if !s.ssh.jump_host.trim().is_empty() || config_jumps(s) {
+                bail!("Jump hosts (also ProxyJump in the ssh config file) {BLOCKED}");
+            }
         }
         Protocol::Ssh | Protocol::CloudPc => {}
     }
     Ok(())
+}
+
+/// Does ~/.ssh/config send this session through a jump host?
+fn config_jumps(s: &Session) -> bool {
+    let nobody = ResolvedCreds { username: String::new(), domain: String::new(), password: String::new() };
+    // Only ask ssh about values that are safe to give it.
+    !s.host.is_empty()
+        && validate(s, &nobody).is_ok()
+        && find_ssh().is_some_and(|ssh| ssh_route(&ssh, &ssh_args(s, &nobody), &s.host).jump)
 }
 
 pub enum Status {
@@ -210,6 +223,11 @@ fn spawn(mut cmd: Command, stdin_data: Zeroizing<String>, s: &Session) -> Result
 }
 
 pub fn launch_vnc(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
+    // The separate window only knows the older Mac login, which can't check
+    // that it really is your Mac. Never use it instead of the one asked for.
+    if cfg!(windows) && s.vnc.live {
+        bail!("Live video only works in tabs, so nothing was sent. Turn on opening sessions in tabs (Settings), or turn Live video off for this session.");
+    }
     let exe = std::env::current_exe().context("locating rustremote.exe")?;
     let mut cmd = Command::new(exe);
     cmd.arg("--vnc-viewer")
@@ -318,6 +336,20 @@ pub fn launch_rdp(s: &Session, c: &ResolvedCreds, settings: &Settings) -> Result
     }
 }
 
+/// Starts `cmd`; `cleanup` runs when it ends, or at once if it can't start.
+fn start_then_clean(cmd: Command, s: &Session, cleanup: impl FnOnce() + Send + 'static) -> Result<Connection> {
+    match spawn(cmd, Zeroizing::default(), s) {
+        Ok(mut conn) => {
+            conn.on_exit = Some(Box::new(cleanup));
+            Ok(conn)
+        }
+        Err(e) => {
+            cleanup();
+            Err(e)
+        }
+    }
+}
+
 /// Built-in Windows Remote Desktop client: always available, and the best
 /// choice on high-latency links (UDP transport, network auto-detect).
 fn launch_mstsc(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
@@ -327,20 +359,26 @@ fn launch_mstsc(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
     let mut created = false;
     if !c.password.is_empty() {
         let user = if c.domain.is_empty() { c.username.clone() } else { format!("{}\\{}", c.domain, c.username) };
-        created = !winrdp::store_credential(&target, &user, &c.password)?;
+        match winrdp::store_credential(&target, &user, &c.password) {
+            Ok(existed) => created = !existed,
+            Err(e) => {
+                let _ = std::fs::remove_file(&rdp);
+                return Err(e);
+            }
+        }
     }
     let mut cmd = Command::new(exe);
     cmd.arg(&rdp);
-    let mut conn = spawn(cmd, Zeroizing::default(), s)?;
-    if let Ok(mut l) = conn.log.lock() {
-        l.push(format!("Started Windows Remote Desktop with {}", rdp.display()));
-    }
-    conn.on_exit = Some(Box::new(move || {
+    let note = format!("Started Windows Remote Desktop with {}", rdp.display());
+    let conn = start_then_clean(cmd, s, move || {
         if created {
             winrdp::delete_credential(&target);
         }
         let _ = std::fs::remove_file(&rdp);
-    }));
+    })?;
+    if let Ok(mut l) = conn.log.lock() {
+        l.push(note);
+    }
     Ok(conn)
 }
 
@@ -375,23 +413,33 @@ pub fn find_freerdp(settings: &Settings) -> Option<PathBuf> {
         let p = PathBuf::from(p);
         return p.is_file().then_some(p);
     }
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    search_dirs(std::env::var_os("PATH"), exe_dir.as_deref())
+        .iter()
+        .flat_map(|d| FREERDP_NAMES.iter().map(move |n| d.join(n)))
+        .find(|p: &PathBuf| Path::is_file(p))
+}
+
+/// Where FreeRDP is looked for: Program Files, then PATH. Never the current
+/// folder or beside this program, where a download could plant one.
+fn search_dirs(path: Option<std::ffi::OsString>, exe_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
     for base in ["C:\\Program Files\\FreeRDP", "C:\\Program Files (x86)\\FreeRDP"] {
         dirs.push(PathBuf::from(base).join("bin"));
         dirs.push(PathBuf::from(base));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(d) = exe.parent() {
-            dirs.push(d.to_path_buf());
-            dirs.push(d.join("freerdp"));
-        }
-    }
-    dirs.iter()
-        .filter(|d| d.is_absolute()) // never the current folder
-        .flat_map(|d| FREERDP_NAMES.iter().map(move |n| d.join(n)))
-        .find(|p: &PathBuf| Path::is_file(p))
+    dirs.extend(path_dirs(path, exe_dir));
+    dirs.retain(|d| d.is_absolute());
+    dirs
+}
+
+fn path_dirs(path: Option<std::ffi::OsString>, exe_dir: Option<&Path>) -> Vec<PathBuf> {
+    let beside = |d: &Path| exe_dir.is_some_and(|e| d.to_string_lossy().to_lowercase().starts_with(&e.to_string_lossy().to_lowercase()));
+    path.map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| d.is_absolute() && !beside(d))
+        .collect()
 }
 
 // ---------------------------------------------------------------- SSH ----
@@ -425,11 +473,9 @@ pub fn find_ssh() -> Option<PathBuf> {
     if builtin.is_file() {
         return Some(builtin);
     }
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .unwrap_or_default()
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    path_dirs(std::env::var_os("PATH"), exe_dir.as_deref())
         .into_iter()
-        .filter(|d| d.is_absolute())
         .map(|d| d.join("ssh.exe"))
         .find(|p| p.is_file())
 }
@@ -498,6 +544,9 @@ pub fn ssh_args(s: &Session, c: &ResolvedCreds) -> Vec<String> {
         opt(&mut a, "KexAlgorithms=-*sha1");
         opt(&mut a, "MACs=-hmac-sha1*,umac-64*");
         opt(&mut a, "HostKeyAlgorithms=-ssh-rsa*,ssh-dss*");
+        // Signing in with a key, too. This older name of PubkeyAcceptedAlgorithms
+        // is understood by every version.
+        opt(&mut a, "PubkeyAcceptedKeyTypes=-ssh-rsa*,ssh-dss*");
     }
     let tmux = o.tmux_session.trim();
     let command = if !tmux.is_empty() {
@@ -516,18 +565,33 @@ pub fn ssh_args(s: &Session, c: &ResolvedCreds) -> Vec<String> {
     a
 }
 
-/// The machine ssh will really log in to (`ssh -G`, which connects to nothing),
-/// since ~/.ssh/config can rename hosts. Its password prompts use that name.
-pub fn ssh_real_host(ssh: &Path, args: &[String], host: &str) -> String {
+/// How ssh will get there (`ssh -G`, which connects to nothing), since
+/// ~/.ssh/config can rename hosts and add jump hosts.
+pub struct Route {
+    /// The machine ssh logs in to: its password prompts use this name.
+    pub host: String,
+    /// A jump host or proxy command is in between. It writes to the same
+    /// terminal and can imitate the machine's prompt, so a saved password is
+    /// never given out by itself then.
+    pub proxied: bool,
+    /// It is a jump host (ProxyJump), which is a second ssh.
+    pub jump: bool,
+}
+
+/// Shown when that stops a saved password.
+pub const PROXY_NOTICE: &str = "Type the password yourself: saved passwords aren't sent through a jump host or proxy, which could imitate the prompt.";
+
+pub fn ssh_route(ssh: &Path, args: &[String], host: &str) -> Route {
     let mut cmd = Command::new(ssh);
     cmd.arg("-G").args(args).stdin(Stdio::null());
     no_console(&mut cmd);
-    cmd.output()
-        .ok()
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("hostname ").map(|h| h.trim().to_string()))
-        })
-        .unwrap_or_else(|| host.to_string())
+    let out = cmd.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    // No answer: assume the worst.
+    let Some(out) = out else { return Route { host: host.to_string(), proxied: true, jump: false } };
+    let value = |key: &str| out.lines().find_map(|l| l.strip_prefix(key).map(str::trim));
+    let set = |k: &str| value(k).is_some_and(|v| !v.eq_ignore_ascii_case("none"));
+    let jump = set("proxyjump ");
+    Route { host: value("hostname ").unwrap_or(host).to_string(), proxied: jump || set("proxycommand "), jump }
 }
 
 /// Does this ssh prompt ("me@host's password:", "(me@host) Password:") belong
@@ -571,45 +635,41 @@ pub enum Askpass {
     Refuse,
 }
 
+/// Is this ssh's own question for the passphrase of `key_file`? ssh puts
+/// "(user@host) " in front of anything a server asks.
+fn passphrase_for(prompt: &str, key_file: &str) -> bool {
+    let norm = |p: &str| p.replace('\\', "/").to_lowercase();
+    let lower = prompt.trim().to_lowercase();
+    let asked = lower.strip_prefix("enter passphrase for key '").and_then(|r| r.rsplit_once('\'')).map(|(p, _)| norm(p));
+    let mine = norm(key_file.trim().trim_matches('"').trim_start_matches('~'));
+    !mine.is_empty() && asked.is_some_and(|a| a.ends_with(&mine))
+}
+
 /// What an SSH_ASKPASS prompt is asking for. `host` is the only machine the
-/// password may go to; without it none is given out. A server can word its own
-/// questions, but ssh puts "(user@host) " in front of those.
-pub fn askpass_kind(prompt: &str, host: Option<&str>) -> Askpass {
+/// password may go to (without it none is given out), `key_file` the session's.
+pub fn askpass_kind(prompt: &str, host: Option<&str>, key_file: Option<&str>) -> Askpass {
     let lower = prompt.trim().to_lowercase();
     if lower.contains("(yes/no") {
         Askpass::HostKey
-    } else if lower.starts_with("enter passphrase for ") {
+    } else if key_file.is_some_and(|k| passphrase_for(prompt, k)) {
         Askpass::Passphrase
-    } else if lower.contains("password") && host.is_some_and(|h| prompt_names_host(prompt, h)) {
+    } else if lower.contains("password") && !lower.contains("passphrase") && host.is_some_and(|h| prompt_names_host(prompt, h)) {
         Askpass::Password
     } else {
         Askpass::Refuse
     }
 }
 
-/// A wrong saved password must not be sent again and again by the reconnect
-/// loop (accounts get locked): at most two answers in two minutes. Two, since a
-/// server may ask both "keyboard-interactive" and "password".
-pub fn may_send_password(stamp: &Path, now: u64) -> bool {
-    let mut recent: Vec<u64> = std::fs::read_to_string(stamp)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.parse().ok())
-        .filter(|t| now.saturating_sub(*t) < 120)
-        .collect();
-    if recent.len() >= 2 {
-        return false;
-    }
-    recent.push(now);
-    let text: Vec<String> = recent.iter().map(u64::to_string).collect();
-    let _ = std::fs::write(stamp, text.join("\n"));
-    true
+/// As in a tab, the saved password is only given this soon after ssh starts.
+/// The window script writes `stamp` before every start.
+pub fn started_lately(stamp: &Path) -> bool {
+    let age = std::fs::metadata(stamp).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    age.is_some_and(|a| a.as_secs() < 120)
 }
 
-/// `may_send_password` for the askpass key `id`.
-pub fn askpass_may_send(id: &str) -> bool {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    may_send_password(&ssh_temp_dir().join(format!("ssh-{id}.asked")), now)
+/// `started_lately` for the askpass key `id`.
+pub fn askpass_in_time(id: &str) -> bool {
+    started_lately(&ssh_temp_dir().join(format!("ssh-{id}.start")))
 }
 
 /// The user turned down the host key: the SSH window must not reconnect and ask again.
@@ -617,52 +677,133 @@ pub fn askpass_stop(id: &str) {
     let _ = std::fs::write(ssh_temp_dir().join(format!("ssh-{id}.stop")), b"");
 }
 
-/// After a crash the temporary passwords of SSH windows would stay in the
-/// credential store. Called at start-up, when no other copy is running.
-pub fn forget_leftover_passwords() {
-    forget_leftovers_in(&ssh_temp_dir(), crate::secrets::delete);
+/// Marks an mstsc login as made by this app, in the entry's comment.
+const MSTSC_MARK: &str = "RustRemote";
+
+/// Saves the password askpass will read: kept only until you sign out of
+/// Windows, unlike what the `keyring` crate writes.
+#[cfg(windows)]
+fn write_temp_password(service: &str, key: &str, password: &str) -> Result<()> {
+    use windows_sys::Win32::Security::Credentials::{CredWriteW, CREDENTIALW, CRED_PERSIST_SESSION, CRED_TYPE_GENERIC};
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    // The names `keyring` uses, so that it reads and deletes this entry.
+    let (mut target, mut user) = (wide(&format!("{key}.{service}")), wide(key));
+    let blob: Zeroizing<Vec<u8>> = Zeroizing::new(password.encode_utf16().flat_map(u16::to_le_bytes).collect());
+    // SAFETY: an all-zero CREDENTIALW is valid; the pointers outlive the call.
+    let ok = unsafe {
+        let mut cred: CREDENTIALW = std::mem::zeroed();
+        cred.Type = CRED_TYPE_GENERIC;
+        cred.TargetName = target.as_mut_ptr();
+        cred.UserName = user.as_mut_ptr();
+        cred.CredentialBlobSize = blob.len() as u32;
+        cred.CredentialBlob = blob.as_ptr() as *mut u8;
+        cred.Persist = CRED_PERSIST_SESSION;
+        CredWriteW(&cred, 0)
+    };
+    if ok == 0 {
+        bail!("could not hand the password to ssh: {}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+fn write_temp_password(_: &str, key: &str, password: &str) -> Result<()> {
+    crate::secrets::set(key, password)
 }
 
-fn forget_leftovers_in(dir: &Path, mut delete: impl FnMut(&str)) {
+/// Deletes the credentials matching `filter` that `ours` accepts.
+/// `ours` gets the type, target, user name and comment.
+#[cfg(windows)]
+fn delete_credentials(filter: &str, ours: impl Fn(u32, &str, &str, &str) -> bool) {
+    use windows_sys::Win32::Security::Credentials::{CredDeleteW, CredEnumerateW, CredFree, CREDENTIALW};
+    let filter: Vec<u16> = filter.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: Windows returns `count` valid entries, freed once with CredFree;
+    // their strings are null or zero-terminated.
+    unsafe {
+        let text = |p: *const u16| {
+            if p.is_null() {
+                return String::new();
+            }
+            let n = (0..).take_while(|&i| *p.add(i) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+        };
+        let (mut count, mut list) = (0u32, std::ptr::null_mut::<*mut CREDENTIALW>());
+        if CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut list) == 0 {
+            return;
+        }
+        for &c in std::slice::from_raw_parts(list, count as usize) {
+            let c = &*c;
+            if ours(c.Type, &text(c.TargetName), &text(c.UserName), &text(c.Comment)) {
+                CredDeleteW(c.TargetName, c.Type, 0);
+            }
+        }
+        CredFree(list.cast());
+    }
+}
+
+#[cfg(windows)]
+fn forget_temp_passwords(service: &str) {
+    use windows_sys::Win32::Security::Credentials::CRED_TYPE_GENERIC;
+    delete_credentials("temp:*", |kind, target, user, _| {
+        kind == CRED_TYPE_GENERIC && askpass_id(user).is_some() && target == format!("{user}.{service}")
+    });
+}
+
+#[cfg(windows)]
+fn forget_mstsc_logins(mark: &str) {
+    use windows_sys::Win32::Security::Credentials::CRED_TYPE_DOMAIN_PASSWORD;
+    delete_credentials("TERMSRV/*", |kind, _, _, comment| kind == CRED_TYPE_DOMAIN_PASSWORD && comment == mark);
+}
+
+/// Removes what a crash or sign-out left behind: temporary passwords, mstsc
+/// logins marked as ours, and old files. Called at start-up, when no other
+/// copy is running.
+pub fn forget_leftover_passwords() {
+    #[cfg(windows)]
+    {
+        forget_temp_passwords("RustRemote");
+        forget_mstsc_logins(MSTSC_MARK);
+    }
+    remove_leftover_files(&ssh_temp_dir());
+}
+
+fn remove_leftover_files(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some((id, ext)) = name.strip_prefix("ssh-").and_then(|n| n.split_once('.')) else { continue };
-        match ext {
-            "cmd" => {
-                let key = format!("temp:{id}");
-                if askpass_id(&key).is_some() {
-                    delete(&key);
-                }
-                // A window still open reads its script as it goes: only old ones go.
-                let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-                if old.is_some_and(|a| a.as_secs() > 30 * 24 * 3600) {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
-            "asked" | "stop" => {
-                let _ = std::fs::remove_file(e.path());
-            }
-            _ => {}
+        let Some((_, ext)) = name.strip_prefix("ssh-").and_then(|n| n.split_once('.')) else { continue };
+        // A window still open reads its script as it goes: only old ones go.
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if matches!(ext, "stop" | "log" | "start") || (ext == "cmd" && old.is_some_and(|a| a.as_secs() > 30 * 24 * 3600)) {
+            let _ = std::fs::remove_file(e.path());
         }
     }
 }
 
 /// The script of the SSH window: runs ssh, and again after a dropped link,
-/// waiting 3 s longer each time (30 s at most).
-fn window_script(title: &str, line: &str, auto: &str, stop: &str) -> Result<String> {
-    // Full path: cmd would take a "timeout" from the current folder or PATH first.
-    let timeout = batch_quote(&crate::winsec::system32().join("timeout.exe").to_string_lossy())?;
+/// waiting 3 s longer each time (30 s at most). ssh writes its errors to `log`
+/// (-E), which is shown after it ends and says whether trying again is any use.
+fn window_script(title: &str, line: &str, auto: &str, stop: &str, log: &str, start: &str, notice: Option<&str>) -> Result<String> {
+    // Full paths: cmd would take a program from the current folder or PATH first.
+    let tool = |n: &str| batch_quote(&crate::winsec::system32().join(n).to_string_lossy());
+    let (timeout, findstr) = (tool("timeout.exe")?, tool("findstr.exe")?);
+    let notice = notice.map_or(String::new(), |n| format!("echo [RustRemote] {n}\r\n"));
     Ok(format!(
         "@echo off\r\n\
          title {title}\r\n\
          set n=0\r\n\
          :loop\r\n\
+         if exist {log} del {log}\r\n\
+         {notice}\
+         echo x>{start}\r\n\
          {line}\r\n\
          set rc=%errorlevel%\r\n\
+         if exist {log} type {log}\r\n\
          if %rc%==0 exit /b 0\r\n\
          if not %rc%==255 goto done\r\n\
          if exist {stop} goto done\r\n\
+         {findstr} /c:\"Host key verification failed\" {log} >nul 2>nul && goto hostkey\r\n\
+         {findstr} /c:\"Permission denied (\" /c:\"Too many authentication failures\" {log} >nul 2>nul && goto refused\r\n\
+         {findstr} /c:\"Unable to negotiate with\" {log} >nul 2>nul && goto done\r\n\
          if not \"{auto}\"==\"1\" goto done\r\n\
          set /a n+=1\r\n\
          if %n% geq 30 goto done\r\n\
@@ -672,6 +813,13 @@ fn window_script(title: &str, line: &str, auto: &str, stop: &str) -> Result<Stri
          echo [RustRemote] Connection failed or lost. Reconnecting in %w% seconds (attempt %n%, Ctrl+C to stop)...\r\n\
          {timeout} /t %w% /nobreak >nul\r\n\
          goto loop\r\n\
+         :hostkey\r\n\
+         echo.\r\n\
+         echo [RustRemote] This server's host key has changed or was not accepted. Not reconnecting.\r\n\
+         goto done\r\n\
+         :refused\r\n\
+         echo.\r\n\
+         echo [RustRemote] Login refused: check the username, password or key. Not trying again, so the account isn't locked.\r\n\
          :done\r\n\
          echo.\r\n\
          echo [RustRemote] SSH ended (exit code %rc%).\r\n\
@@ -686,38 +834,47 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
     let ssh = find_ssh().ok_or_else(|| {
         anyhow!(NO_SSH)
     })?;
-    let mut line = batch_quote(&ssh.to_string_lossy())?;
     let args = ssh_args(s, c);
-    for arg in &args {
-        line.push(' ');
-        line.push_str(&batch_quote(arg)?);
-    }
+    // Through a jump host or proxy, ssh asks in its window and you type.
+    let route = (!c.password.is_empty()).then(|| ssh_route(&ssh, &args, &s.host));
+    let (route, notice) = match route {
+        Some(r) if r.proxied => (None, Some(PROXY_NOTICE)),
+        r => (r, None),
+    };
     let title = format!("{} - RustRemote SSH", s.name).replace(['&', '|', '<', '>', '^', '%', '"'], " ");
     let auto = if s.ssh.auto_reconnect { "1" } else { "0" };
     let dir = ssh_temp_dir();
     std::fs::create_dir_all(&dir)?;
     crate::winsec::make_private(&dir);
     let id = crate::store::new_id();
-    let batch = dir.join(format!("ssh-{id}.cmd"));
-    let (asked, stop) = (dir.join(format!("ssh-{id}.asked")), dir.join(format!("ssh-{id}.stop")));
-    let script = window_script(&title, &line, auto, &batch_quote(&stop.to_string_lossy())?)?;
+    let file = |ext: &str| dir.join(format!("ssh-{id}.{ext}"));
+    let (batch, stop, log_file, start) = (file("cmd"), file("stop"), file("log"), file("start"));
+    let (stop_q, log_q) = (batch_quote(&stop.to_string_lossy())?, batch_quote(&log_file.to_string_lossy())?);
+    let mut line = format!("{} -E {log_q}", batch_quote(&ssh.to_string_lossy())?);
+    for arg in &args {
+        line.push(' ');
+        line.push_str(&batch_quote(arg)?);
+    }
+    let script = window_script(&title, &line, auto, &stop_q, &log_q, &batch_quote(&start.to_string_lossy())?, notice)?;
     crate::winsec::write_private(&batch, script.as_bytes())?;
 
     let mut cmd = Command::new(crate::winsec::system32().join("cmd.exe"));
     cmd.arg("/d").arg("/c").arg(&batch); // /d: no AutoRun commands from the registry
 
-    let temp_key = if c.password.is_empty() {
-        None
-    } else {
-        let key = format!("temp:{id}");
-        let exe = std::env::current_exe().context("locating rustremote.exe")?;
-        crate::secrets::set(&key, &c.password)?;
-        cmd.env("SSH_ASKPASS", exe)
-            .env("SSH_ASKPASS_REQUIRE", "force")
-            .env("DISPLAY", "localhost:0")
-            .env(ASKPASS_ENV, &key)
-            .env(ASKPASS_HOST_ENV, ssh_real_host(&ssh, &args, &s.host));
-        Some(key)
+    let temp_key = match route {
+        None => None,
+        Some(route) => {
+            let key = format!("temp:{id}");
+            let exe = std::env::current_exe().context("locating rustremote.exe")?;
+            write_temp_password("RustRemote", &key, &c.password)?;
+            cmd.env("SSH_ASKPASS", exe)
+                .env("SSH_ASKPASS_REQUIRE", "force")
+                .env("DISPLAY", "localhost:0")
+                .env(ASKPASS_ENV, &key)
+                .env(ASKPASS_HOST_ENV, route.host)
+                .env(ASKPASS_KEY_ENV, s.ssh.identity_file.trim());
+            Some(key)
+        }
     };
 
     #[cfg(windows)]
@@ -752,7 +909,8 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
             }
             if !APP_EXITING.load(Ordering::Relaxed) {
                 let _ = std::fs::remove_file(&batch);
-                let _ = std::fs::remove_file(&asked);
+                let _ = std::fs::remove_file(&log_file);
+                let _ = std::fs::remove_file(&start);
                 let _ = std::fs::remove_file(&stop);
             }
         })),
@@ -763,6 +921,8 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
 pub const ASKPASS_ENV: &str = "RUSTREMOTE_ASKPASS";
 /// The only machine askpass may give that password to.
 pub const ASKPASS_HOST_ENV: &str = "RUSTREMOTE_ASKPASS_HOST";
+/// The session's key file: the only one whose passphrase askpass answers.
+pub const ASKPASS_KEY_ENV: &str = "RUSTREMOTE_ASKPASS_KEY";
 
 impl Connection {
     /// Ends the connection, including child processes (e.g. ssh under cmd).
@@ -770,7 +930,7 @@ impl Connection {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let ok = Command::new(crate::winsec::system32().join("taskkill.exe"))
+            let ok = Command::new(taskkill_path())
                 .args(["/PID", &self.child.id().to_string(), "/T", "/F"])
                 .creation_flags(0x0800_0000)
                 .stdout(Stdio::null())
@@ -784,6 +944,11 @@ impl Connection {
         }
         let _ = self.child.kill();
     }
+}
+
+#[cfg(windows)]
+fn taskkill_path() -> PathBuf {
+    crate::winsec::system32().join("taskkill.exe")
 }
 
 #[cfg(test)]
@@ -838,7 +1003,8 @@ mod security_tests {
             for l in t.lines().filter(|l| l.starts_with("macs ") || l.starts_with("kexalgorithms ") || l.starts_with("hostkeyalgorithms ")) {
                 assert!(!l.contains("sha1") && !l.contains("umac-64") && !l.contains("ssh-rsa,") && !l.ends_with("ssh-rsa"), "{l}");
             }
-            assert_eq!(ssh_real_host(&exe, &a, "?"), "h");
+            let r = ssh_route(&exe, &["-F".into(), "none".into(), "--".into(), "h".into()], "?");
+            assert!(r.host == "h" && !r.proxied);
         }
     }
 
@@ -886,61 +1052,218 @@ mod security_tests {
     #[test]
     fn askpass_only_answers_what_it_should() {
         use Askpass::*;
-        let h = Some("host");
-        assert_eq!(askpass_kind("Are you sure you want to continue connecting (yes/no/[fingerprint])? ", h), HostKey);
-        assert_eq!(askpass_kind("me@host's password: ", h), Password);
-        assert_eq!(askpass_kind("Enter passphrase for key '/k': ", h), Passphrase);
-        // A jump host wording its own question.
-        assert_eq!(askpass_kind("(me@bastion) Enter passphrase for key: ", h), Refuse);
-        assert_eq!(askpass_kind("(me@bastion) Password or passphrase: ", h), Refuse);
-        assert_eq!(askpass_kind("me@host's password: ", None), Refuse);
-        assert_eq!(askpass_kind("Please type 'yes', 'no' or the fingerprint: ", h), Refuse);
+        let ask = |p: &str| askpass_kind(p, Some("host"), Some("\"C:\\keys\\id\""));
+        assert_eq!(ask("Are you sure you want to continue connecting (yes/no/[fingerprint])? "), HostKey);
+        assert_eq!(ask("me@host's password: "), Password);
+        assert_eq!(ask("(me@host) Password: "), Password);
+        assert_eq!(ask("Enter passphrase for key 'C:\\keys\\id': "), Passphrase);
+        // A jump host wording its own question, with or without line breaks.
+        for p in [
+            "(me@bastion) Passphrase:",
+            "(me@bastion) Enter passphrase for key 'C:\\keys\\id': ",
+            "(me@bastion) Password or passphrase: ",
+            "(me@bastion) \r\nx@host's password: ",
+            "Enter passphrase",
+            "Enter passphrase for key 'C:\\other': ",
+            "Please type 'yes', 'no' or the fingerprint: ",
+        ] {
+            assert_eq!(ask(p), Refuse, "{p}");
+        }
+        assert_eq!(askpass_kind("me@host's password: ", None, None), Refuse);
+        assert_eq!(askpass_kind("Enter passphrase for key 'C:\\keys\\id': ", Some("host"), Some("")), Refuse);
+        assert!(passphrase_for("Enter passphrase for key '/Users/me/.ssh/id': ", "~/.ssh/id"));
         assert_eq!(askpass_id("temp:0a1b"), Some("0a1b"));
         for k in ["session:0a", "temp:", "temp:..\\x", "temp:a/b"] {
             assert_eq!(askpass_id(k), None, "{k}");
         }
     }
 
+    /// `ssh -G` only reads settings; nothing is connected.
     #[test]
-    fn a_wrong_password_is_not_hammered() {
-        let p = std::env::temp_dir().join(format!("rr-asked-{}", crate::store::new_id()));
-        assert!(may_send_password(&p, 1000) && may_send_password(&p, 1001));
-        assert!(!may_send_password(&p, 1005) && !may_send_password(&p, 1119));
-        assert!(may_send_password(&p, 1120), "a later drop reconnects");
+    fn jump_hosts_and_proxies_are_noticed() {
+        let Some(exe) = find_ssh() else { return };
+        let route = |extra: &[&str]| {
+            let a: Vec<String> = ["-F", "none"].iter().chain(extra).chain(&["--", "h"]).map(|a| a.to_string()).collect();
+            ssh_route(&exe, &a, "h").proxied
+        };
+        assert!(!route(&[]) && !route(&["-o", "ProxyCommand=none"]));
+        assert!(route(&["-J", "me@bastion.invalid"]));
+        assert!(route(&["-o", "ProxyJump=bastion.invalid"]));
+        assert!(route(&["-o", "ProxyCommand=nc %h %p"]));
+        assert!(route(&["-o", "NoSuchOption=1"]), "no answer counts as proxied");
+        // From a config file, as in ~/.ssh/config.
+        let conf = std::env::temp_dir().join(format!("rr-conf-{}", crate::store::new_id()));
+        std::fs::write(&conf, "Host h\n  ProxyJump bastion.invalid\n").unwrap();
+        let a = ["-F".to_string(), conf.to_string_lossy().into_owned(), "--".into(), "h".into()];
+        assert!(ssh_route(&exe, &a, "h").proxied);
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    #[test]
+    fn live_video_never_falls_back_to_a_separate_window() {
+        if cfg!(windows) {
+            let mut s = Session { host: "mac.invalid".into(), ..Session::default() };
+            s.vnc.live = true;
+            let e = launch_vnc(&s, &creds("me", "x")).err().expect("refused").to_string();
+            assert!(e.contains("nothing was sent"), "{e}");
+        }
+    }
+
+    #[test]
+    fn helpers_are_not_taken_from_beside_the_app() {
+        let root = if cfg!(windows) { "C:\\apps" } else { "/apps" };
+        let app = Path::new(root).join("rr");
+        let path = std::env::join_paths([app.clone(), app.join("freerdp"), PathBuf::from("."), Path::new(root).join("ok")]).unwrap();
+        assert_eq!(path_dirs(Some(path.clone()), Some(&app)), [Path::new(root).join("ok")]);
+        assert!(!search_dirs(Some(path), Some(&app)).iter().any(|d| d.starts_with(&app)));
+        #[cfg(windows)]
+        assert!(taskkill_path().is_absolute() && taskkill_path().starts_with(crate::winsec::system32()) && taskkill_path().is_file());
+    }
+
+    #[test]
+    fn a_failed_start_cleans_up_at_once() {
+        let done = Arc::new(AtomicBool::new(false));
+        let d = done.clone();
+        let s = Session::default();
+        assert!(start_then_clean(Command::new("rr-no-such-program"), &s, move || d.store(true, Ordering::SeqCst)).is_err());
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    /// Uses made-up entry names, removed again; never the app's real ones.
+    #[cfg(windows)]
+    #[test]
+    fn leftover_passwords_are_session_only_and_removed() {
+        use windows_sys::Win32::Security::Credentials::*;
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let persist = |target: &str, kind| unsafe {
+            let mut p: *mut CREDENTIALW = std::ptr::null_mut();
+            (CredReadW(wide(target).as_ptr(), kind, 0, &mut p) != 0).then(|| {
+                let v = (*p).Persist;
+                CredFree(p.cast());
+                v
+            })
+        };
+        let id = crate::store::new_id();
+        let service = format!("RustRemoteTest-{id}");
+        let key = format!("temp:{id}");
+        let (temp, other) = (format!("{key}.{service}"), format!("{key}.{service}-other"));
+        write_temp_password(&service, &key, "dummy").unwrap();
+        write_temp_password(&format!("{service}-other"), &key, "dummy").unwrap();
+        assert_eq!(keyring::Entry::new(&service, &key).unwrap().get_password().unwrap(), "dummy", "askpass can read it");
+        assert_eq!(persist(&temp, CRED_TYPE_GENERIC), Some(CRED_PERSIST_SESSION));
+        forget_temp_passwords(&service);
+        assert_eq!(persist(&temp, CRED_TYPE_GENERIC), None);
+        assert!(persist(&other, CRED_TYPE_GENERIC).is_some(), "other entries stay");
+        unsafe { CredDeleteW(wide(&other).as_ptr(), CRED_TYPE_GENERIC, 0) };
+
+        // An mstsc login with this test's own mark, and one without.
+        let targets = [format!("TERMSRV/rr-test-{id}.invalid"), format!("TERMSRV/rr-test-{id}-mine.invalid")];
+        for (i, t) in targets.iter().enumerate() {
+            let (mut tw, mut user, mut mark) = (wide(t), wide("nobody"), wide(&service));
+            unsafe {
+                let mut c: CREDENTIALW = std::mem::zeroed();
+                c.Type = CRED_TYPE_DOMAIN_PASSWORD;
+                c.TargetName = tw.as_mut_ptr();
+                c.UserName = user.as_mut_ptr();
+                if i == 0 {
+                    c.Comment = mark.as_mut_ptr();
+                }
+                c.Persist = CRED_PERSIST_SESSION;
+                assert!(CredWriteW(&c, 0) != 0);
+            }
+        }
+        forget_mstsc_logins(&service);
+        assert_eq!(persist(&targets[0], CRED_TYPE_DOMAIN_PASSWORD), None);
+        assert!(persist(&targets[1], CRED_TYPE_DOMAIN_PASSWORD).is_some(), "the user's own stays");
+        unsafe { CredDeleteW(wide(&targets[1]).as_ptr(), CRED_TYPE_DOMAIN_PASSWORD, 0) };
+    }
+
+    #[test]
+    fn the_password_window_closes() {
+        let p = std::env::temp_dir().join(format!("rr-start-{}", crate::store::new_id()));
+        assert!(!started_lately(&p), "no stamp, no password");
+        std::fs::write(&p, b"x").unwrap();
+        assert!(started_lately(&p));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(121);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+        assert!(!started_lately(&p));
         let _ = std::fs::remove_file(&p);
     }
 
+    /// `ssh -G` with the app's arguments and a config that asks for SHA-1.
     #[test]
-    fn leftover_temporary_passwords_are_forgotten() {
+    fn sha1_signatures_stay_off_and_jump_hosts_are_noticed() {
+        let Some(exe) = find_ssh() else { return };
+        let conf = std::env::temp_dir().join(format!("rr-conf-{}", crate::store::new_id()));
+        std::fs::write(&conf, "PubkeyAcceptedAlgorithms +ssh-rsa\nHost far\n  ProxyJump bastion.invalid\n").unwrap();
+        let mut s = ssh("h");
+        let accepted = |s: &Session| {
+            let mut a = vec!["-F".to_string(), conf.to_string_lossy().into_owned()];
+            a.extend(ssh_args(s, &creds("me", "")));
+            let o = Command::new(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            let t = String::from_utf8_lossy(&o.stdout).to_lowercase();
+            let line = t.lines().find(|l| l.starts_with("pubkeyaccepted")).unwrap().to_string();
+            line.split([' ', ',']).any(|x| x == "ssh-rsa")
+        };
+        assert!(!accepted(&s));
+        s.ssh.legacy_algorithms = true;
+        assert!(accepted(&s), "\"Allow old algorithms\" leaves the config's choice");
+        let a = ["-F".to_string(), conf.to_string_lossy().into_owned(), "--".into(), "far".into()];
+        assert!(ssh_route(&exe, &a, "far").jump);
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    #[test]
+    fn leftover_files_are_removed() {
         let d = std::env::temp_dir().join(format!("rr-left-{}", crate::store::new_id()));
         std::fs::create_dir(&d).unwrap();
-        for n in ["ssh-ab12.cmd", "ssh-ab12.asked", "ssh-ab12.stop", "other.cmd"] {
+        for n in ["ssh-ab12.cmd", "ssh-ab12.log", "ssh-ab12.stop", "other.log"] {
             std::fs::write(d.join(n), b"").unwrap();
         }
-        let mut gone = Vec::new();
-        forget_leftovers_in(&d, |k| gone.push(k.to_string()));
-        assert_eq!(gone, ["temp:ab12"]);
-        assert!(d.join("ssh-ab12.cmd").exists() && d.join("other.cmd").exists(), "a running window keeps its script");
-        assert!(!d.join("ssh-ab12.asked").exists() && !d.join("ssh-ab12.stop").exists());
+        remove_leftover_files(&d);
+        assert!(d.join("ssh-ab12.cmd").exists() && d.join("other.log").exists(), "a running window keeps its script");
+        assert!(!d.join("ssh-ab12.log").exists() && !d.join("ssh-ab12.stop").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The real window script, with a harmless stand-in for ssh.
     #[cfg(windows)]
     #[test]
     fn window_script_quotes_and_stops() {
         assert_eq!(batch_quote("C:\\keys\\").unwrap(), "\"C:\\keys\\\\\"");
         assert_eq!(batch_quote("50%").unwrap(), "\"50%%\"");
-        // The real script, with a harmless command in place of ssh.
         let d = std::env::temp_dir().join(format!("rr-scr-{}", crate::store::new_id()));
         std::fs::create_dir(&d).unwrap();
-        let stop = d.join("s.stop");
-        std::fs::write(&stop, b"").unwrap();
-        let script = window_script("t", "cmd /c exit 255", "1", &batch_quote(&stop.to_string_lossy()).unwrap()).unwrap();
-        let bat = d.join("t.cmd");
-        std::fs::write(&bat, script).unwrap();
-        let o = Command::new(crate::winsec::system32().join("cmd.exe")).arg("/d").arg("/c").arg(&bat).stdin(Stdio::null()).output().unwrap();
-        let t = String::from_utf8_lossy(&o.stdout).into_owned();
-        assert!(t.contains("SSH ended (exit code 255)") && !t.contains("Reconnecting"), "{t}");
+        let q = |n: &str| batch_quote(&d.join(n).to_string_lossy()).unwrap();
+        let run = |messages: &[&str]| {
+            // Says one message per run, the last one from then on.
+            let mut fake = String::from("@echo off\r\nset /a k+=1\r\n");
+            for (i, m) in messages.iter().enumerate() {
+                let test = if i + 1 == messages.len() { "geq" } else { "equ" };
+                fake += &format!("if %k% {test} {} echo {m}>>{}\r\n", i + 1, q("s.log"));
+            }
+            fake += "echo ran\r\nexit /b 255\r\n";
+            std::fs::write(d.join("fake.cmd"), fake).unwrap();
+            let line = format!("call {}", q("fake.cmd"));
+            let script = window_script("t", &line, "1", &q("s.stop"), &q("s.log"), &q("s.start"), Some("a notice")).unwrap();
+            std::fs::write(d.join("t.cmd"), script).unwrap();
+            let o = Command::new(crate::winsec::system32().join("cmd.exe")).arg("/d").arg("/c").arg(d.join("t.cmd")).stdin(Stdio::null()).output().unwrap();
+            let t = String::from_utf8_lossy(&o.stdout).into_owned();
+            assert!(started_lately(&d.join("s.start")));
+            assert!(t.contains("a notice") && t.contains("SSH ended (exit code 255)") && t.contains(&messages[messages.len() - 1].replace('^', "")), "{t}");
+            (t.matches("ran\r\n").count(), t)
+        };
+        let (runs, t) = run(&["Host key verification failed."]);
+        assert!(runs == 1 && t.contains("host key has changed"), "{t}");
+        let (runs, t) = run(&["me@h: Permission denied ^(publickey,password^)."]);
+        assert!(runs == 1 && t.contains("Login refused"), "{t}");
+        // A dropped link is retried; a refusal on the retry ends it.
+        let (runs, t) = run(&["ssh: connect to host h port 22: Connection timed out", "me@h: Permission denied ^(password^)."]);
+        assert!(runs == 2 && t.contains("Reconnecting"), "{t}");
+        std::fs::write(d.join("s.stop"), b"").unwrap();
+        let (runs, t) = run(&["declined"]);
+        assert!(runs == 1 && !t.contains("Reconnecting"), "{t}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -977,6 +1300,12 @@ mod policy_tests {
         assert!(!s.ssh.legacy_algorithms);
         s.ssh.extra_args = "-o HostKeyAlgorithms=+ssh-rsa".into();
         assert!(enforce(&all, &mut s).is_err());
+        s.ssh.extra_args.clear();
+        s.ssh.jump_host = "me@bastion".into();
+        assert!(enforce(&all, &mut s).is_err(), "a jump host would not get the rules");
+        assert!(enforce(&Policies::default(), &mut s).is_ok());
+        s.ssh.jump_host.clear();
+        s.ssh.extra_args = "-o HostKeyAlgorithms=+ssh-rsa".into();
         assert!(enforce(&Policies::default(), &mut s).is_ok(), "no policy, no limits");
     }
 }

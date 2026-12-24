@@ -335,6 +335,8 @@ struct Shared {
     pty: Mutex<Option<Pty>>,
     size: Mutex<(u16, u16)>,
     stop: AtomicBool,
+    /// A line shown above the terminal.
+    notice: Mutex<Option<&'static str>>,
 }
 
 impl Shared {
@@ -433,13 +435,20 @@ fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -
     diagnose(&text)
 }
 
-fn supervise(sh: Arc<Shared>, ctx: egui::Context, cfg: Launch) {
+fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
     let mut attempt = 0u32;
     let mut was_connected = false;
-    let host = match &cfg.target {
-        Some((ssh, args, host)) if !cfg.password.is_empty() => launch::ssh_real_host(ssh, args, host),
-        _ => String::new(),
-    };
+    let mut host = String::new();
+    if let Some((ssh, args, name)) = cfg.target.as_ref().filter(|_| !cfg.password.is_empty()) {
+        let route = launch::ssh_route(ssh, args, name);
+        if route.proxied {
+            // The saved password stays here: the user types it.
+            cfg.password = Zeroizing::default();
+            *lock(&sh.notice) = Some(launch::PROXY_NOTICE);
+            sh.log(launch::PROXY_NOTICE.to_string());
+        }
+        host = route.host;
+    }
     loop {
         if sh.stop.load(Ordering::SeqCst) {
             return;
@@ -567,6 +576,7 @@ impl SshTab {
             pty: Mutex::new(None),
             size: Mutex::new((cols, rows)),
             stop: AtomicBool::new(false),
+            notice: Mutex::new(None),
         });
         {
             let (sh, ctx) = (sh.clone(), ctx.clone());
@@ -908,6 +918,9 @@ impl TabSession for SshTab {
     fn ui(&mut self, ui: &mut egui::Ui, _host: &TabHost) {
         let font = FontId::monospace(FONT_SIZE);
         let (cw, ch) = ui.fonts(|f| (f.glyph_width(&font, 'M').max(1.0), f.row_height(&font).max(1.0)));
+        if let Some(n) = *lock(&self.sh.notice) {
+            ui.label(egui::RichText::new(n).color(ui.visuals().warn_fg_color));
+        }
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());
         let resp = ui.interact(rect, self.id, Sense::click_and_drag());
@@ -1227,6 +1240,46 @@ mod tests {
         let tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: false, target: None }, &ctx);
         wait_for(&tab, "close", |s| matches!(s, TabStatus::Closed(_)));
         assert!(matches!(tab.status(), TabStatus::Closed(Some(_))));
+    }
+
+    /// A stand-in for ssh writes a password prompt and repeats what it reads.
+    /// `ssh -G` (which connects to nothing) says how the session is routed.
+    #[test]
+    fn saved_password_is_not_typed_through_a_jump_host() {
+        let Some(ssh) = launch::find_ssh() else { return };
+        let dir = std::env::temp_dir().join(format!("rr-pw-{}", crate::store::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        // A banner that reads like the target's own prompt.
+        let cmdline: Vec<String> = if cfg!(windows) {
+            let bat = dir.join("fake.cmd");
+            std::fs::write(&bat, "@echo off\r\necho (me@bastion) \r\nset \"x=\"\r\nset /p x=\"x@target's password: \"\r\necho GOT:%x%:\r\n").unwrap();
+            vec!["cmd.exe".into(), "/d".into(), "/c".into(), bat.to_string_lossy().into_owned()]
+        } else {
+            vec!["/bin/sh".into(), "-c".into(), "printf \"(me@bastion) \\nx@target's password: \"; read x; echo GOT:$x:".into()]
+        };
+        let ctx = egui::Context::default();
+        let start = |extra: &[&str]| {
+            let args = ["-F", "none"].iter().chain(extra).chain(&["--", "target"]).map(|a| a.to_string()).collect();
+            SshTab::launch(Launch { cmdline: cmdline.clone(), password: Zeroizing::new("sekret".into()), auto_reconnect: false, target: Some((ssh.clone(), args, "target".into())) }, &ctx)
+        };
+        let shows = |tab: &SshTab, want: &str| {
+            let t = Instant::now();
+            while !screen_text(tab).contains(want) {
+                assert!(t.elapsed() < Duration::from_secs(15), "no {want:?}: {}", screen_text(tab));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let mut proxied = start(&["-J", "me@bastion.invalid"]);
+        shows(&proxied, "password:");
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!screen_text(&proxied).contains("GOT:") && !screen_text(&proxied).contains("sekret"), "{}", screen_text(&proxied));
+        assert_eq!(*lock(&proxied.sh.notice), Some(launch::PROXY_NOTICE));
+        proxied.user_input(b"typed\r".to_vec()); // typing it still works
+        shows(&proxied, "GOT:typed:");
+        let direct = start(&[]);
+        shows(&direct, "GOT:sekret:");
+        assert_eq!(*lock(&direct.sh.notice), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
