@@ -502,7 +502,38 @@ fn open2(p: &Parsed2, password: &str, code: Option<&str>) -> Result<Key, OpenErr
     }
 }
 
+/// Shows that a passkey of this vault was just used on this computer. Stops
+/// being good as soon as the vault gets a new key.
+pub struct Proof(Key);
+
 impl Vault {
+    /// Asks for a passkey and opens the file with it, to prove that it works.
+    pub fn prove_passkey(dir: &Path, ask: impl FnOnce(&[u8; 32], &[&[u8]]) -> Result<(usize, Key)>) -> Result<Proof> {
+        Ok(Proof(Self::open_passkey(dir, ask)?.key.clone()))
+    }
+
+    fn check_proof(&self, proof: &Proof) -> Result<()> {
+        anyhow::ensure!(proof.0 == self.key, "The vault changed in the meantime. Try again.");
+        Ok(())
+    }
+
+    /// Is there a passkey made on this kind of computer?
+    pub fn has_local_passkey(&self) -> bool {
+        self.passkeys().iter().any(|s| s.kind == crate::passkey::KIND)
+    }
+
+    /// Would removing passkey `n` leave none for this kind of computer?
+    pub fn is_last_local_passkey(&self, n: usize) -> bool {
+        !self.passkeys().iter().enumerate().any(|(i, s)| i != n && s.kind == crate::passkey::KIND)
+    }
+
+    /// A new master password without the old one, which may be lost: for
+    /// whoever has just used a passkey.
+    pub fn reset_password(&mut self, nk: NewKey, proof: &Proof) -> Result<()> {
+        self.check_proof(proof)?;
+        self.apply_new_key(nk)
+    }
+
     pub fn open_recovery(dir: &Path, password: &str, code: &str) -> Result<Vault, OpenError> {
         let bytes = fs::read(vault_path(dir)).map_err(|e| OpenError::Io(e.to_string()))?;
         let p = parse2(&bytes)?;
@@ -595,7 +626,9 @@ impl Vault {
         let before = self.keys();
         let Some(k) = self.passkeys.as_mut().filter(|k| n < k.slots.len()) else { bail!("no such passkey") };
         let gone = k.slots.remove(n);
-        k.required &= !k.slots.is_empty();
+        // Required with no passkey that works here would leave only the two
+        // codes, without anyone having been asked for them.
+        k.required &= k.slots.iter().any(|s| s.kind == crate::passkey::KIND);
         self.commit(before)?;
         if let (true, Some(id)) = (gone.kind == crate::passkey::KIND, unhex(&gone.id)) {
             crate::passkey::forget(&id);
@@ -605,11 +638,16 @@ impl Vault {
 
     /// With `Some(code)`, the password alone no longer opens the vault; the
     /// code is the way back in when every passkey is lost.
-    pub fn require_passkey(&mut self, code: Option<&str>) -> Result<()> {
+    /// Turning it on takes a passkey that has just worked here.
+    pub fn require_passkey(&mut self, code: Option<(&str, &Proof)>) -> Result<()> {
+        if let Some((_, proof)) = code {
+            anyhow::ensure!(self.has_local_passkey(), "Add a passkey on this computer first.");
+            self.check_proof(proof)?;
+        }
         let before = self.keys();
         let k = self.passkeys.as_mut().filter(|k| !k.slots.is_empty()).context("Add a passkey first.")?;
         k.required = code.is_some();
-        if let Some(c) = code {
+        if let Some((c, _)) = code {
             k.recovery = hex(&public_half(&recovery_key(c))[..]);
             // Files or keys kept from before must not open it without the passkey.
             if let Err(e) = self.set_windows_unlock(false) {
@@ -737,12 +775,16 @@ pub fn seal_export(plain: &[u8], password: &str, kdf: KdfParams) -> Result<Vec<u
     encrypt(EXPORT_MAGIC, &k.key, k.kdf, &k.salt, plain)
 }
 
-pub fn open_export(bytes: &[u8], password: &str) -> Result<Import> {
+/// What `open_export` says when a copied vault also needs its recovery code.
+pub const NEEDS_CODE: &str = "That copy of a vault needs its passkey. Enter the \"Require the passkey\" recovery code as well.";
+
+/// `code` is for a copied vault that requires a passkey.
+pub fn open_export(bytes: &[u8], password: &str, code: Option<&str>) -> Result<Import> {
     if bytes.starts_with(MAGIC2) {
-        let opened = parse2(bytes).and_then(|p| p.decrypt(&open2(&p, password, None)?));
+        let opened = parse2(bytes).and_then(|p| p.decrypt(&open2(&p, password, code)?));
         return import_from(&opened.map_err(|e| match e {
             OpenError::BadPassword => anyhow!("Wrong password (or the file has been modified)."),
-            OpenError::NeedsPasskey => anyhow!("That copy of a vault needs its passkey. Use Export on the other computer instead."),
+            OpenError::NeedsPasskey => anyhow!(NEEDS_CODE),
             _ => anyhow!("The file is damaged."),
         })?);
     }
@@ -1184,9 +1226,14 @@ impl Vault {
     /// Turns the lock off or on. The file stays encrypted either way.
     pub fn set_lock_off(&mut self, off: bool) -> Result<()> {
         anyhow::ensure!(!off || lock_off_allowed(), "Your organization's policy doesn't allow this.");
-        self.set_windows_unlock(off)?;
+        if off {
+            self.set_windows_unlock(true)?;
+        }
         self.auto_lock_minutes = if off { 0 } else { 15 };
         self.lock_with_windows = !off;
+        if !off {
+            self.turn_off_windows_unlock()?;
+        }
         self.save()
     }
     /// Is this the master password? (Runs the slow key derivation.)
@@ -1205,6 +1252,20 @@ impl Vault {
     }
     pub fn windows_unlock_enabled(&self) -> bool {
         dpapi_path(&self.dir).exists()
+    }
+
+    /// Turns unlock with Windows (or the keychain) off at the user's request.
+    /// With passkeys the vault also gets a new key, so a copy of the old
+    /// unlock file opens nothing saved from now on. (A vault without them
+    /// takes its key from the password, which isn't at hand here.)
+    pub fn turn_off_windows_unlock(&mut self) -> Result<()> {
+        let was_on = self.windows_unlock_enabled();
+        self.set_windows_unlock(false)?;
+        if was_on && self.passkeys.is_some() {
+            let before = self.keys();
+            self.commit(before)?;
+        }
+        Ok(())
     }
 
     /// Atomically persist (fresh nonce each time); keeps one `.bak`.
@@ -1391,6 +1452,114 @@ mod tests {
         }
     }
 
+    fn prove(d: &Path, key: u8) -> Proof {
+        Vault::prove_passkey(d, ask(key)).unwrap()
+    }
+
+    #[test]
+    fn requiring_needs_a_passkey_that_works_here() {
+        let pw = "correct horse battery";
+        let d = tmpdir("prove");
+        let mut v = Vault::create(&d, pw, FAST, false).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        // A stand-in passkey that fails, or that isn't this vault's: no proof.
+        assert!(Vault::prove_passkey(&d, |_, _| bail!("no")).is_err());
+        assert!(Vault::prove_passkey(&d, ask(9)).is_err());
+        // A proof from before the latest change is no proof.
+        let stale = prove(&d, 1);
+        v.add_passkey("Two", &c, &fake(2, &c)).unwrap();
+        assert!(v.require_passkey(Some((&new_recovery_code(), &stale))).is_err());
+        // Only a passkey of another kind of computer.
+        v.passkeys.as_mut().unwrap().slots.iter_mut().for_each(|s| s.kind = "elsewhere".into());
+        v.save().unwrap();
+        assert!(!v.has_local_passkey());
+        assert!(v.require_passkey(Some((&new_recovery_code(), &Proof(v.key.clone())))).is_err());
+        assert!(!v.passkey_required() && Vault::open(&d, pw).is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn removing_the_last_local_passkey_stops_requiring_one() {
+        let pw = "correct horse battery";
+        let d = tmpdir("lastlocal");
+        let mut v = Vault::create(&d, pw, FAST, false).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("Here", &c, &fake(1, &c)).unwrap();
+        v.add_passkey("Other computer", &c, &fake(2, &c)).unwrap();
+        v.passkeys.as_mut().unwrap().slots[1].kind = "elsewhere".into();
+        v.save().unwrap();
+        assert!(v.is_last_local_passkey(0) && !v.is_last_local_passkey(1));
+        v.require_passkey(Some((&new_recovery_code(), &prove(&d, 1)))).unwrap();
+        v.remove_passkey(0).unwrap();
+        assert!(!v.passkey_required() && Vault::open(&d, pw).is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_lost_password_is_replaced_after_using_a_passkey() {
+        let (old, new) = ("correct horse battery", "another fine password");
+        let d = tmpdir("reset");
+        let mut v = Vault::create(&d, old, FAST, false).unwrap();
+        v.set_secret("session:a", "pw1");
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        let second = new_recovery_code();
+        v.require_passkey(Some((&second, &prove(&d, 1)))).unwrap();
+        let mut v = Vault::open_passkey(&d, ask(1)).unwrap();
+        v.reset_password(derive_new(new, FAST).unwrap(), &prove(&d, 1)).unwrap();
+        assert!(v.verify(new) && !v.verify(old));
+        assert!(Vault::open_recovery(&d, old, &second).is_err());
+        assert_eq!(Vault::open_recovery(&d, new, &second).unwrap().get_secret("session:a").as_deref(), Some("pw1"));
+        assert!(Vault::open_passkey(&d, ask(1)).is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_copied_vault_that_requires_a_passkey_imports_with_both_secrets() {
+        let pw = "correct horse battery";
+        let d = tmpdir("copyreq");
+        let mut v = Vault::create(&d, pw, FAST, false).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        let code = new_recovery_code();
+        v.require_passkey(Some((&code, &prove(&d, 1)))).unwrap();
+        let bytes = fs::read(vault_path(&d)).unwrap();
+        assert!(open_export(&bytes, pw, Some(&code)).is_ok());
+        assert_eq!(open_export(&bytes, pw, None).err().unwrap().to_string(), NEEDS_CODE);
+        assert!(open_export(&bytes, "another fine password", Some(&code)).is_err());
+        assert!(open_export(&bytes, pw, Some(&new_recovery_code())).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// On a Mac this would write to the real keychain.
+    #[cfg(windows)]
+    #[test]
+    fn turning_unlock_off_changes_the_key_when_there_are_passkeys() {
+        let d = tmpdir("offkey");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        let c = v.passkey_challenge();
+        v.add_passkey("One", &c, &fake(1, &c)).unwrap();
+        for lock_off in [false, true] {
+            if lock_off {
+                v.set_lock_off(true).unwrap();
+            } else {
+                v.set_windows_unlock(true).unwrap();
+            }
+            let kept = v.key.clone();
+            if lock_off {
+                v.set_lock_off(false).unwrap();
+            } else {
+                v.turn_off_windows_unlock().unwrap();
+            }
+            for file in [vault_path(&d), bak_path(&d)] {
+                assert!(parse2(&fs::read(file).unwrap()).unwrap().decrypt(&kept).is_err());
+            }
+            assert!(Vault::open_passkey(&d, ask(1)).is_ok());
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn passkeys_from_optional_to_required_and_back() {
         let pw = "correct horse battery";
@@ -1415,13 +1584,13 @@ mod tests {
 
         // Required: the password alone opens neither the file nor its backup.
         let code = new_recovery_code();
-        v.require_passkey(Some(&code)).unwrap();
+        v.require_passkey(Some((&code, &prove(&d, 2)))).unwrap();
         assert!(!methods(&d).password);
         assert!(matches!(Vault::open(&d, pw), Err(OpenError::NeedsPasskey)));
         assert_eq!(fs::read(bak_path(&d)).unwrap(), fs::read(vault_path(&d)).unwrap());
         assert_ne!(fs::read(bak_path(&d)).unwrap(), old_file);
         assert!(v.set_windows_unlock(true).is_err() && !windows_unlock_available(&d));
-        assert!(open_export(&fs::read(vault_path(&d)).unwrap(), pw).err().unwrap().to_string().contains("passkey"));
+        assert!(open_export(&fs::read(vault_path(&d)).unwrap(), pw, None).err().unwrap().to_string().contains("passkey"));
         assert!(Vault::open_passkey(&d, ask(2)).is_ok());
         assert!(Vault::open_recovery(&d, pw, &code.to_lowercase().replace('-', " ")).is_ok());
         assert!(Vault::open_recovery(&d, pw, &new_recovery_code()).is_err(), "the password with a wrong code");
@@ -1439,7 +1608,7 @@ mod tests {
         assert!(Vault::open_passkey(&d, ask(1)).is_err() && Vault::open_passkey(&d, ask(2)).is_ok());
         v.remove_passkey(0).unwrap();
         assert!(!v.passkey_required() && methods(&d).password);
-        assert!(v.require_passkey(Some(&code)).is_err(), "there is none to require");
+        assert!(v.require_passkey(Some((&code, &Proof(v.key.clone())))).is_err(), "there is none to require");
         assert_eq!(Vault::open(&d, "another fine password").unwrap().get_secret("session:a").as_deref(), Some("pw1"));
         let _ = fs::remove_dir_all(&d);
     }
@@ -1474,7 +1643,7 @@ mod tests {
         };
         change("password", &|v| v.change_password(first, second));
         change("removed passkey", &|v| v.remove_passkey(0));
-        change("required", &|v| v.require_passkey(Some(&new_recovery_code())));
+        change("required", &|v| v.require_passkey(Some((&new_recovery_code(), &prove(&d, 2)))));
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1754,7 +1923,7 @@ mod tests {
         fs::write(vault_path(d), bytes).unwrap();
         let _ = methods(d);
         let code = "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2";
-        [Vault::open(d, password).is_ok(), Vault::open_recovery(d, password, code).is_ok(), Vault::open_passkey(d, ask(passkey)).is_ok(), open_export(bytes, password).is_ok()].contains(&true)
+        [Vault::open(d, password).is_ok(), Vault::open_recovery(d, password, code).is_ok(), Vault::open_passkey(d, ask(passkey)).is_ok(), open_export(bytes, password, Some(code)).is_ok()].contains(&true)
     }
 
     #[test]
@@ -1769,7 +1938,7 @@ mod tests {
         let c = v.passkey_challenge();
         v.add_passkey("One", &c, &fake(1, &c)).unwrap();
         let v2 = fs::read(vault_path(&d)).unwrap();
-        v.require_passkey(Some(&new_recovery_code())).unwrap();
+        v.require_passkey(Some((&new_recovery_code(), &prove(&d, 1)))).unwrap();
         let required = fs::read(vault_path(&d)).unwrap();
 
         let mut rng = StdRng::seed_from_u64(0x5eed);
