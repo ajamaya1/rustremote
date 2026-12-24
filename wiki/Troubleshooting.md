@@ -16,14 +16,18 @@ Hold the mouse over the button to see why.
 |---|---|
 | couldn't reach GitHub | Check your internet or company firewall |
 | has no download for this computer yet | The Mac file may still be building. Try later |
-| signature is not valid / doesn't match the signed hash | It was **not** installed. Try again; if it repeats, report it |
+| signature is not valid / doesn't match the signed hash / was changed after it was checked | It was **not** installed. Try again; if it repeats, report it |
 | isn't signed / no SHA256SUMS.txt | The release is incomplete. Try later |
 | this copy isn't inside RustRemote.app | Mac: move the app to Applications and use that copy |
-| couldn't move the old version aside | Mac: make sure you can change the Applications folder, or [install by hand](Installing) |
+| can't write next to the app / couldn't move the old version aside | Mac: make sure you can change the Applications folder, or [install by hand](Installing) |
 
 ## Live video won't start
 
 Check the list in [Connecting to a Mac](Connecting-to-a-Mac). The usual causes: no suitable NVIDIA card, no Mac account name, a Mac with two screens, or blocked UDP ports 5900/5901. Untick **Live video** to use standard mode.
+
+## A Mac is refused that worked before 0.6.9
+
+See "This computer can't prove it is your Mac" in [Connecting to a Mac](Connecting-to-a-Mac).
 
 ## Can't log in with RDP
 

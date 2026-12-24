@@ -40,6 +40,8 @@ Tick **Require the passkey** so the master password alone no longer opens the va
 
 If all your passkeys are lost, you need **both**: your master password (or the first recovery code, if you never chose a password) **and** this second code. Without them, nobody can open the vault.
 
+Your passkey is tried before this turns on, so you can't lock yourself out with one that doesn't work. Removing the last passkey for a computer asks for your master password and turns this off.
+
 A passkey only works on the computer (or phone or key) it was made with. To move to another computer, use [Export](Import-and-export).
 
 ## Recovery codes
@@ -47,6 +49,7 @@ A passkey only works on the computer (or phone or key) it was made with. To move
 - Shown once. Write them down and keep them away from the computer.
 - Capitals, spaces and dashes don't matter when you type them.
 - If you set up with Windows Hello, Touch ID or No lock, the first code is also your master password.
+- **Lost it?** If your passkey still works, click **New recovery code...** under the passkey settings. The new code replaces your old master password or first code.
 - If the passkey is required, click **Use the recovery code instead** on the locked screen.
 
 ## Changing your password

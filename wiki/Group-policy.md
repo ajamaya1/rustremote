@@ -14,14 +14,14 @@ Rules can be set for the computer or the user; the computer's rule wins. Users c
 | Policy name | Registry value | What it does |
 |---|---|---|
 | Longest time before the vault locks | `MaxAutoLockMinutes` | Caps auto-lock (1 to 1440 minutes) |
-| Turn off "Unlock with Windows" | `DisableWindowsUnlock` | The vault can't be opened that way; a saved key is deleted |
+| Turn off "Unlock with Windows" | `DisableWindowsUnlock` | The vault can't be opened that way; a saved key is deleted. Passkeys such as Windows Hello still work |
 | Lock the vault when Windows is locked | `RequireLockWithWindows` | Users can't turn this off |
-| Do not save passwords | `DisablePasswordSaving` | No new saved passwords; Windows 365 asks to sign in every time |
+| Do not save passwords | `DisablePasswordSaving` | No new saved passwords, and ones saved earlier are no longer used; Windows 365 asks to sign in every time |
 | Require a valid certificate for RDP | `RequireValidRdpCertificate` | Self-signed PCs and extra FreeRDP arguments are refused |
 | Turn off clipboard sharing | `DisableClipboard` | For RDP and VNC (SSH copy still works) |
 | Block VNC to public internet addresses | `BlockPublicVnc` | Always refused |
 | Block exporting sessions and passwords | `DisableExport` | No export (the encrypted vault file can still be copied) |
-| Block old SSH algorithms | `BlockLegacySsh` | No SHA-1; extra ssh arguments refused |
+| Block old SSH algorithms | `BlockLegacySsh` | No SHA-1; extra ssh arguments and jump hosts refused |
 
 Registry key: `Software\Policies\RustRemote` (under HKLM or HKCU). Values are numbers (DWORD); 1 turns a rule on.
 

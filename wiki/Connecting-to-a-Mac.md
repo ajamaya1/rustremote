@@ -36,8 +36,17 @@ If it can't start, the tab tells you why. It does **not** switch to standard mod
 - **Share clipboard (both ways)**. Only plain Western (Latin-1) text.
 - **Use Ctrl as Command (Windows key becomes Control)** (Windows). Alt acts as Option.
 - **Allow unencrypted VNC over the internet (not recommended)**. Leave it off.
+- **Allow the old Mac login (can't check that it's really your Mac)**. Leave it off, unless an older Mac is refused without it.
 
 > Standard VNC doesn't encrypt the screen or what you type. Away from home, use a VPN such as [Tailscale](Tailscale), or an [SSH](SSH) port forward.
+
+## "This computer can't prove it is your Mac"
+
+RustRemote only gives your Mac login to a Mac that proves it already knows your account. If you see this message, check the address first. If it really is an older Mac on your own network, untick **Live video** and tick **Allow the old Mac login**.
+
+## "Tailscale is off"
+
+The session uses a Tailscale address, but Tailscale isn't running on this computer. Turn it on and try again.
 
 ## Buttons above the screen
 

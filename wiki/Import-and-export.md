@@ -20,7 +20,7 @@ Delete the file when you no longer need it.
 4. You see what's inside. If some items already exist, choose **Keep what's in this vault** or **Replace it with what's in the file**.
 5. Click **Import**.
 
-You can also import a copied `vault.rrv`, unless it requires a passkey.
+You can also import a copied `vault.rrv`. If it requires a passkey, you need both its master password and its recovery code.
 
 **Only import files you trust.** RustRemote warns you if sessions contain extra command-line settings, which can run programs.
 

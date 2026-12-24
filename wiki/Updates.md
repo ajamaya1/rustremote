@@ -6,7 +6,7 @@
 2. If there is a new one, click **⬇ Get version …**.
 3. Click **⟳ Restart to install …**.
 
-Open sessions are closed by the restart.
+Open sessions are closed by the restart. An edit you haven't saved is saved first.
 
 - **Windows:** Windows asks for permission, installs it, and starts the new version.
 - **Mac:** RustRemote replaces the app and starts the new one. It must be inside RustRemote.app (keep it in Applications).

@@ -19,8 +19,9 @@ Your list and passwords are kept in one encrypted file, called [the vault](The-v
 
 ## What's new
 
-This guide was written for version **0.6.8**.
+This guide was written for version **0.6.9**.
 
+- **0.6.9**: a big security round. A Mac must now prove it's really yours before it gets your login, SSH errors are in plain words, and you can get a new recovery code with your passkey.
 - **0.6.8**: after an update on the Mac, the new version waits for the old one to close before it starts.
 - **0.6.7**: a round of bug and security fixes. Unsaved edits are no longer lost, and reconnecting uses your latest settings.
 - **0.6.6**: the **Check for updates** button.

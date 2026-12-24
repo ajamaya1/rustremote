@@ -27,6 +27,7 @@ Login tips:
 - **Only connect if the server's certificate is valid** (refuses self-signed PCs)
 - **Ignore certificate errors (not recommended)**
 - **RD Gateway** (for company gateways)
+- **Mac only:** **Allow PCs without Network Level Authentication (not recommended)**. Without it, a PC that doesn't offer this check never gets your password.
 - **Windows only:** **Full screen**, **Use all monitors**, **Extra FreeRDP args**, and H.264 graphics with FreeRDP.
 
 ## "Do you trust this PC?" (Mac)
@@ -44,4 +45,4 @@ On Windows, Windows shows its own certificate warnings.
 
 ## Separate windows (Windows only)
 
-**⚙ Settings → Where sessions open** lets you use separate windows instead of tabs, with Windows Remote Desktop (recommended) or FreeRDP 3 (install it yourself). Then click **💾 Save settings**.
+**⚙ Settings → Where sessions open** lets you use separate windows instead of tabs, with Windows Remote Desktop (recommended) or FreeRDP 3 (install it yourself; it accepts a PC's first certificate without asking). Live video and Windows 365 always open in a tab. Then click **💾 Save settings**.
