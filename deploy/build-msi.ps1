@@ -4,7 +4,7 @@
 # The package installs for all users into Program Files, adds a Start menu
 # shortcut and an Installed apps entry, replaces older versions, and rolls back
 # if something fails. Each user's vault (%APPDATA%\RustRemote) is never touched.
-param([Parameter(Mandatory)][string]$Version, [string]$OutDir = (Split-Path $PSScriptRoot))
+param([Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version, [string]$OutDir = (Split-Path $PSScriptRoot))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $msi = Join-Path $OutDir "RustRemote-$Version-x64.msi"
