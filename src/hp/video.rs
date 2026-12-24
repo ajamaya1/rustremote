@@ -40,7 +40,11 @@ pub trait Decoder {
 pub fn decoder() -> Result<Box<dyn Decoder>> {
     Ok(Box::new(super::nvdec::Nvdec::new()?))
 }
-#[cfg(not(windows))]
+#[cfg(target_vendor = "apple")]
+pub fn decoder() -> Result<Box<dyn Decoder>> {
+    Ok(Box::new(super::videotoolbox::VideoToolbox::new()?))
+}
+#[cfg(not(any(windows, target_vendor = "apple")))]
 pub fn decoder() -> Result<Box<dyn Decoder>> {
     anyhow::bail!("live video isn't available on this system yet")
 }
@@ -62,6 +66,9 @@ pub struct Picture {
     pub h: usize,
     channels: [Channel; 3],
     data: Vec<u8>,
+    /// Instead of `data`: still in the memory of Apple's decoder.
+    #[cfg(target_vendor = "apple")]
+    pixels: Option<super::videotoolbox::Pixels>,
 }
 
 impl Picture {
@@ -78,6 +85,28 @@ impl Picture {
         (self.w, self.h, self.channels) = (w, h, channels);
         self.data.clear();
         self.data.extend_from_slice(data);
+        #[cfg(target_vendor = "apple")]
+        (self.pixels = None);
+    }
+
+    #[cfg(target_vendor = "apple")]
+    pub(super) fn set_pixels(&mut self, w: usize, h: usize, channels: [Channel; 3], pixels: super::videotoolbox::Pixels) {
+        (self.w, self.h, self.channels, self.pixels) = (w, h, channels, Some(pixels));
+    }
+
+    /// The decoder's own memory, to draw it without a copy.
+    #[cfg(target_vendor = "apple")]
+    pub fn pixels(&self) -> Option<&super::videotoolbox::Pixels> {
+        self.pixels.as_ref()
+    }
+
+    /// The bytes that hold channel `i`.
+    fn bytes(&self, _i: usize) -> &[u8] {
+        #[cfg(target_vendor = "apple")]
+        if let Some(p) = &self.pixels {
+            return p.bytes(_i);
+        }
+        &self.data
     }
 
     /// One row as 0x00RRGGBB.
@@ -87,12 +116,23 @@ impl Picture {
             return;
         }
         let out = &mut out[..n];
-        let [a, b, c] = self.channels.map(|c| &self.data[c.at + y * c.stride..][..(n - 1) * c.step + 1]);
+        let samples = |i: usize| {
+            let c = &self.channels[i];
+            &self.bytes(i)[c.at + y * c.stride..][..(n - 1) * c.step + 1]
+        };
+        let [a, b, c] = [0, 1, 2].map(samples);
         // The usual arrangements get loops the compiler can make fast.
         match self.channels.map(|c| c.step) {
             [1, 1, 1] => {
                 for (((o, &y), &u), &v) in out.iter_mut().zip(a).zip(b).zip(c) {
                     *o = rgb(y, u, v);
+                }
+            }
+            // Cb and Cr in turn.
+            [1, 2, 2] if self.channels[2].at == self.channels[1].at + 1 && self.channels[1].stride == self.channels[2].stride => {
+                let cc = &self.bytes(1)[self.channels[1].at + y * self.channels[1].stride..][..2 * n];
+                for ((o, &y), c) in out.iter_mut().zip(a).zip(cc.as_chunks::<2>().0) {
+                    *o = rgb(y, c[0], c[1]);
                 }
             }
             [s, t, u] => {
