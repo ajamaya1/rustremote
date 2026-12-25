@@ -102,6 +102,8 @@ pub struct Sync {
     versions: Vec<Old>,
     /// While a code is shown. `None` inside: the system can't.
     announced: Option<Option<Announcement>>,
+    #[cfg(test)]
+    pretended: Option<Status>,
 }
 
 impl Sync {
@@ -158,7 +160,19 @@ impl Sync {
         None
     }
 
+    /// For pictures: nothing really runs.
+    #[cfg(test)]
+    pub fn pretend(&mut self, joining: bool, st: Option<Status>) {
+        self.name = "Office PC".into();
+        self.page = if joining { Page::Join } else { Page::None };
+        self.pretended = st;
+    }
+
     fn status(&self) -> Status {
+        #[cfg(test)]
+        if let Some(s) = &self.pretended {
+            return s.clone();
+        }
         self.service.as_ref().map(|s| s.status()).unwrap_or_default()
     }
 
