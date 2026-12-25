@@ -56,16 +56,16 @@ public final class SessionPicture: @unchecked Sendable {
         init?(width: Int, height: Int) {
             let page = Int(getpagesize())
             let length = (width * height * 4 + page - 1) / page * page
-            var p: UnsafeMutableRawPointer?
-            guard posix_memalign(&p, page, length) == 0, let p else { return nil }
-            memset(p, 0, length)
+            // Whole memory pages of its own, which Metal needs; they start out black.
+            guard let p = mmap(nil, length, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0), p != MAP_FAILED
+            else { return nil }
             base = p
             self.width = width
             self.height = height
             self.length = length
         }
 
-        deinit { free(base) }
+        deinit { munmap(base, length) }
     }
 
     /// One view's list of what it hasn't drawn yet.

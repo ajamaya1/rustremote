@@ -160,6 +160,8 @@ public final class TerminalView: KeyInputView, UIEditMenuInteractionDelegate, UI
         ctx.setFillColor(theme.background)
         ctx.fill(rect)
         guard !controller.isSuspended else { return }
+        // No slivers of older lines in the margin above the first row.
+        ctx.clip(to: CGRect(x: 0, y: inset, width: bounds.width, height: bounds.height - inset))
 
         let h = font.cell.height, w = font.cell.width
         let first = contents.firstScreenLine + Int(((rect.minY - inset - scroll.above) / h).rounded(.down))
