@@ -1535,7 +1535,7 @@ mod user_tests {
             live.hide();
             frame(vec![], &mut live);
             assert!(live.has_keyboard(), "back on screen");
-         else {
+        } else {
             eprintln!("skipped: this desktop gives no window the keyboard");
         }
         live.destroy();
