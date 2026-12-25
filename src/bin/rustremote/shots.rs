@@ -1,4 +1,4 @@
-//! Not tests: pictures of every screen, light and dark, small and large, in
+//! Pictures of every screen, light and dark, small and large, in
 //! the look of Windows and of the Mac, with made-up data. Drawn without a
 //! window, so also on a Mac whose screen is locked.
 //!
@@ -341,22 +341,44 @@ const SCENES: &[Scene] = &[
     }),
 ];
 
-/// The vault and the data folder belong to the whole process, so the pictures
-/// are taken in one of their own.
+/// The vault and the data folder belong to the whole process, so the screens
+/// are drawn in one of their own. Without `out`, only drawn, not saved.
+fn draw_all(out: Option<std::ffi::OsString>, most: Duration) {
+    let dir = std::env::temp_dir().join(format!("rr-shots-{}", store::new_id()));
+    let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+    run.args(["--exact", "app::shots::pictures", "--ignored", "--nocapture"]).env("RUSTREMOTE_DATA_DIR", &dir).env(CHILD, "1").env_remove("RR_SHOTS");
+    if let Some(out) = out {
+        run.env("RR_SHOTS", out);
+    }
+    let mut run = run.spawn().unwrap();
+    let start = std::time::Instant::now();
+    let done = loop {
+        match run.try_wait().unwrap() {
+            Some(s) => break Some(s.success()),
+            None if start.elapsed() > most => {
+                let _ = run.kill();
+                let _ = run.wait();
+                break None;
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(done, Some(true), "None: a screen hangs");
+}
+
 #[test]
 #[ignore]
 fn take_pictures() {
-    let Some(out) = std::env::var_os("RR_SHOTS") else { return };
-    let dir = std::env::temp_dir().join(format!("rr-shots-{}", store::new_id()));
-    let run = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "app::shots::pictures", "--ignored", "--nocapture"])
-        .env("RUSTREMOTE_DATA_DIR", &dir)
-        .env("RR_SHOTS", out)
-        .env(CHILD, "1")
-        .status()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(run.success());
+    if let Some(out) = std::env::var_os("RR_SHOTS") {
+        draw_all(Some(out), Duration::from_secs(1800));
+    }
+}
+
+/// egui waits for ever if its state is asked for while it is being changed.
+#[test]
+fn every_screen_can_be_drawn() {
+    draw_all(None, Duration::from_secs(300));
 }
 
 #[test]
@@ -365,8 +387,10 @@ fn pictures() {
     if std::env::var_os(CHILD).is_none() {
         return;
     }
-    let out = PathBuf::from(std::env::var_os("RR_SHOTS").unwrap());
-    std::fs::create_dir_all(&out).unwrap();
+    let out = std::env::var_os("RR_SHOTS").map(PathBuf::from);
+    if let Some(out) = &out {
+        std::fs::create_dir_all(out).unwrap();
+    }
     let only = std::env::var("RR_ONLY").unwrap_or_default();
     let dir = store::data_dir();
     std::fs::create_dir_all(&dir).unwrap();
@@ -387,7 +411,10 @@ fn pictures() {
                     vault::install(v);
                     let mut s = Studio::new(mac, dark, scale, vec2(1180.0, *height));
                     set(&mut s);
-                    s.save(&out.join(file));
+                    match &out {
+                        Some(out) => s.save(&out.join(file)),
+                        None => (0..3).for_each(|_| drop(s.frame(vec![]))),
+                    }
                     vault::lock();
                 }
             }
