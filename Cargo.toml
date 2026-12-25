@@ -71,7 +71,7 @@ rfd = { version = "0.15", default-features = false }
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [target.'cfg(not(windows))'.dev-dependencies]
-ironrdp = { version = "0.19", features = ["server"] }
+ironrdp = { version = "0.19", features = ["server", "displaycontrol"] }
 async-trait = "0.1"
 
 [profile.release]
