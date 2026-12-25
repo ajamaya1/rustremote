@@ -24,6 +24,8 @@ enum Picture {
 struct GfxPc {
     size: (u16, u16),
     pictures: Arc<Vec<Picture>>,
+    /// The part that changed, from the top left; the whole picture if zero.
+    part: (u16, u16),
     /// Pictures to send in all, starting over at the first when they run out.
     total: usize,
     events: Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>,
@@ -71,7 +73,8 @@ impl Sending {
             s
         });
         if self.n < self.pc.total && !g.should_backpressure() {
-            let all = [Avc420Region::full_frame(w, h, 20)];
+            let part = if self.pc.part.0 > 0 && self.n > 0 { self.pc.part } else { (w, h) };
+            let all = [Avc420Region::full_frame(part.0, part.1, 20)];
             let at = self.n as u32 * 16;
             let ok = match &self.pc.pictures[self.n % self.pc.pictures.len()] {
                 Picture::Plain(a) => g.send_avc420_frame(surface, a, &all, at),
@@ -112,7 +115,7 @@ impl RdpServerDisplay for GfxPc {
 }
 
 fn gfx_pc(size: (u16, u16), pictures: Vec<Picture>, total: usize) -> GfxPc {
-    GfxPc { size, pictures: Arc::new(pictures), total, events: Arc::default(), sent: Arc::default(), shown: Arc::default() }
+    GfxPc { size, part: (0, 0), pictures: Arc::new(pictures), total, events: Arc::default(), sent: Arc::default(), shown: Arc::default() }
 }
 
 struct Running {
@@ -186,7 +189,14 @@ fn middle(mut v: Vec<f64>) -> f64 {
 #[ignore = "measures"]
 fn gfx_speed() {
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-    for (w, h, sharp) in [(1920, 1088, false), (1920, 1088, true), (3840, 2160, false), (5120, 2880, false)] {
+    for (w, h, sharp, part) in [
+        (1920, 1088, false, (0, 0)),
+        (1920, 1088, true, (0, 0)),
+        (3840, 2160, false, (0, 0)),
+        (3840, 2160, true, (800, 600)),
+        (5120, 2880, false, (0, 0)),
+        (5120, 2880, true, (800, 600)),
+    ] {
         if std::env::var("WIDTH").is_ok_and(|only| only != w.to_string()) {
             continue;
         }
@@ -199,8 +209,10 @@ fn gfx_speed() {
             })
             .collect();
         let total = std::env::var("PICTURES").map_or(200, |n| n.parse().unwrap());
-        let pc = gfx_pc((w as u16, h as u16), pictures, total);
+        let mut pc = gfx_pc((w as u16, h as u16), pictures, total);
+        pc.part = part;
         let mut r = run(&pc);
+        let mut drawn = 0;
         let (mut drawing, mut keys, mut asked) = (Vec::new(), Vec::new(), None::<(Instant, usize)>);
         let began = Instant::now();
         while lock(&pc.shown).len() < total {
@@ -221,9 +233,10 @@ fn gfx_speed() {
             }
             let t = Instant::now();
             let before = r.tab.sh.as_ref().map_or(0, |s| lock(&s.screen).pictures);
+            let new = before > drawn;
+            drawn = before;
             frame(&r.ctx, &mut r.tab, events);
-            let sh = r.tab.sh.as_ref().unwrap();
-            if lock(&sh.screen).pictures > before {
+            if new {
                 drawing.push(ms(t.elapsed()));
             }
             assert!(!r.tab.log().iter().any(|l| l.contains("simpler")), "{:#?}", r.tab.log());
@@ -233,7 +246,7 @@ fn gfx_speed() {
         let delays = sent.iter().zip(&shown).skip(20).map(|(a, b)| ms(*b - *a)).collect();
         let per = ms(shown[total - 1] - shown[20]) / (total - 21) as f64;
         println!(
-            "{w}x{h} {}: {per:.1} ms per picture, {:.1} ms from sent to decoded, {:.1} ms to draw a frame, {:.1} ms for a key",
+            "{w}x{h} {} {part:?}: {per:.1} ms per picture, {:.1} ms from sent to decoded, {:.1} ms to draw a frame, {:.1} ms for a key",
             if sharp { "sharp" } else { "plain" },
             middle(delays),
             middle(drawing),

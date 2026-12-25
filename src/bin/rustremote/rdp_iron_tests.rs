@@ -550,6 +550,30 @@ fn the_remote_screen_follows_the_window() {
     assert!(!t.log().join("\n").contains("reconnecting"), "{:#?}", t.log());
 }
 
+/// Two small changes in opposite corners: one box around both, against each on its own.
+/// cargo test --release -- --ignored --nocapture corners_speed
+#[test]
+#[ignore = "measures"]
+fn corners_speed() {
+    let (w, h) = (3840, 2160);
+    let mut s = Screen::default();
+    s.update(w, h, 0, 0, w, h, &vec![0x102030; w * h]);
+    s.take_damage();
+    let small = vec![7; 200 * 40];
+    s.update(w, h, 0, 0, 200, 40, &small);
+    s.update(w, h, w - 200, h - 40, 200, 40, &small);
+    let parts = s.take_damage();
+    for (what, areas) in [("one box", vec![(0, 0, w, h)]), ("apart", parts)] {
+        let t = Instant::now();
+        for _ in 0..50 {
+            for a in &areas {
+                std::hint::black_box(screen_image(&s, *a, 1));
+            }
+        }
+        println!("{what}: {:.3} ms to copy", t.elapsed().as_secs_f64() * 1000.0 / 50.0);
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[path = "rdp_gfx_tests.rs"]
 mod gfx;

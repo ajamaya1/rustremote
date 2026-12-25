@@ -227,7 +227,7 @@ Open `RustRemote.app`. It isn't signed with an Apple developer certificate, so i
 - **RDP certificates**: the first time, RustRemote shows the PC's certificate fingerprint and asks whether you trust it, before your password is sent. It warns if a trusted PC's certificate changes.
 - **SSH keys**: Cmd+C and Cmd+V copy and paste. Ctrl+C interrupts the running program.
 - **Unlock with this Mac** keeps a key in your login keychain. After an update of the app, macOS may ask once whether the new version may use it.
-- Sessions always open in tabs. H.264 graphics, RDP over UDP and using several monitors are only in the Windows version, so on a very slow link RDP from Windows does better.
+- Sessions always open in tabs. RDP over UDP and using several monitors are only in the Windows version, so on a very slow link RDP from Windows does better.
 
 ## Where things are stored
 
