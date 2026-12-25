@@ -982,7 +982,7 @@ fn spawn_connect(
     cancel: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
-        let conn = session::connector_with(host, port, user, password, quality, allow_public, live, allow_old_login);
+        let conn = session::connector_with(host, port, user, password, quality, allow_public, live, allow_old_login, cancel.clone());
         let (stream, info) = match conn() {
             Ok(v) => v,
             Err(e) => {
@@ -1537,7 +1537,8 @@ mod tests {
 
         wait_for(|| {
             frame(&ctx, &mut tab, vec![], Modifiers::NONE);
-            tab.tex.is_some()
+            // Connected comes first, with an empty picture.
+            tab.tex.is_some() && tab.shared.as_ref().is_some_and(|s| s.fb.lock().unwrap().pixels[0] != 0)
         });
         assert_eq!(tab.status(), TabStatus::Connected);
         assert!(tab.log().iter().any(|l| l.contains("Connected to")), "{:?}", tab.log());

@@ -25,6 +25,16 @@ pub enum Kind {
     Ssh,
 }
 
+impl From<Kind> for crate::store::Protocol {
+    fn from(k: Kind) -> Self {
+        match k {
+            Kind::Vnc => Self::Vnc,
+            Kind::Rdp => Self::Rdp,
+            Kind::Ssh => Self::Ssh,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computer {
     pub name: String,

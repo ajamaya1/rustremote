@@ -10,6 +10,7 @@ use anyhow::Result;
 
 use crate::connect;
 use crate::hp;
+use crate::login::{Limit, Stop};
 use crate::net::{self, NetEvent, Shared};
 use crate::rfb::{self, FixedCredentials, ServerInfo};
 use crate::tuning::Quality;
@@ -55,28 +56,30 @@ pub const RETRY_FOR: Duration = Duration::from_secs(600);
 /// A connector that reconnects with fixed credentials. `live`: only live
 /// video (Macs with Apple silicon), never the classic mode.
 pub fn connector(host: String, port: u16, username: String, password: String, quality: Quality, allow_public: bool, live: bool) -> Connector {
-    connector_with(host, port, username, password, quality, allow_public, live, false)
+    connector_with(host, port, username, password, quality, allow_public, live, false, Stop::default())
 }
 
 /// `connector`, where `allow_old_login` is passed on to `rfb::handshake_with`.
-/// Live video always uses the login that proves the Mac.
+/// Live video always uses the login that proves the Mac. Setting `stop` ends a
+/// login that is under way, and fails every later one.
 #[allow(clippy::too_many_arguments)]
-pub fn connector_with(host: String, port: u16, username: String, password: String, quality: Quality, allow_public: bool, live: bool, allow_old_login: bool) -> Connector {
+pub fn connector_with(host: String, port: u16, username: String, password: String, quality: Quality, allow_public: bool, live: bool, allow_old_login: bool, stop: Stop) -> Connector {
     let password = zeroize::Zeroizing::new(password);
     Arc::new(move || {
-        let s = connect::connect(&host, port)?;
+        let s = connect::connect_within(&host, port, &Limit::new(stop.clone()))?;
+        let limit = Limit::new(stop.clone());
         connect::check_peer(&s, allow_public)?;
         if live {
             anyhow::ensure!(!username.is_empty(), "{NEEDS_USER}");
             let make = hp::usable().map_err(|why| anyhow::anyhow!("live video can't run on this PC: {why}"))?;
-            let c = hp::connect(s, &username, &password, format!("{host}:{port}"), make)?;
+            let c = hp::connect_within(s, &username, &password, format!("{host}:{port}"), make, &limit)?;
             let (quality, tuning) = Quality::Lan.resolve(c.rtt);
             let info = ServerInfo { width: c.size.0, height: c.size.1, name: c.name.clone(), rtt: c.rtt, quality, tuning, live: true, note: None };
             return Ok((Link::Live(Box::new(c)), info));
         }
         let mut s = s;
         let mut creds = FixedCredentials { username: username.clone(), password: password.to_string() };
-        let info = rfb::handshake_with(&mut s, &mut creds, quality, allow_old_login)?;
+        let info = rfb::handshake_within(&mut s, &mut creds, quality, allow_old_login, &limit)?;
         Ok((s.into(), info))
     })
 }

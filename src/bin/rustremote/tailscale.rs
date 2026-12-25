@@ -1,18 +1,26 @@
 //! The computers on your Tailscale network, for the side panel. Asks the
 //! Tailscale program that is already installed and signed in; nothing is
-//! stored, and no account or key is needed.
+//! stored, and no account or key is needed. Which computers are listed, and
+//! how, is decided in `rustremote::tailnet`, shared with the iPad app.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use rustremote::tailnet::{self, Computer, Facts};
 use serde::Deserialize;
 
 use crate::store::{Protocol, Session};
 
 const REFRESH: Duration = Duration::from_secs(20);
+/// It normally answers at once.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// "up" itself gives up after 20 seconds.
+const TURN_ON_WITHIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
@@ -34,6 +42,8 @@ pub enum State {
     Absent,
     Off,
     NeedsLogin,
+    /// The program was started, but didn't finish in time.
+    Stuck,
     On(Vec<Device>),
 }
 
@@ -72,42 +82,21 @@ fn parse(json: &[u8]) -> Option<State> {
         _ => return Some(State::Off),
     }
     let me = s.this.user;
-    let mut v: Vec<Device> = s.peer.unwrap_or_default().into_values().filter_map(|p| device(p, me)).collect();
-    v.sort_by_key(|d| (!d.online, d.name.to_lowercase()));
-    Some(State::On(v))
+    let facts = s.peer.unwrap_or_default().into_values().map(|p| Facts {
+        host_name: p.host_name,
+        dns_name: p.dns_name,
+        os: p.os,
+        ips: p.ips.unwrap_or_default(),
+        online: p.online,
+        mine: me != 0 && p.user == me,
+    });
+    Some(State::On(tailnet::computers(facts).into_iter().map(Device::from).collect()))
 }
 
-/// `None` for phones, TVs and anything else that can't be controlled.
-fn device(p: Peer, me: u64) -> Option<Device> {
-    let protocol = match p.os.to_ascii_lowercase().as_str() {
-        "macos" => Protocol::Vnc,
-        "windows" => Protocol::Rdp,
-        "linux" | "freebsd" | "openbsd" => Protocol::Ssh,
-        _ => return None,
-    };
-    let ips = p.ips.unwrap_or_default();
-    let ip = ips.iter().find(|i| i.is_ipv4()).or(ips.first())?.to_string();
-    let full = p.dns_name.trim_end_matches('.').to_lowercase();
-    let short = full.split('.').next().unwrap_or("").to_string();
-    let mut known_as: Vec<String> = ips.iter().map(|i| i.to_string()).collect();
-    if !short.is_empty() {
-        known_as.extend([format!("{short}.local"), full, short.clone()]);
+impl From<Computer> for Device {
+    fn from(c: Computer) -> Self {
+        Device { name: c.name, known_as: c.known_as, ip: c.ip, protocol: c.kind.into(), online: c.online, mine: c.mine }
     }
-    let mut name = shown(&p.host_name);
-    if name.is_empty() {
-        name = shown(&short);
-    }
-    if name.is_empty() {
-        name = ip.clone();
-    }
-    Some(Device { name, known_as, ip, protocol, online: p.online, mine: me != 0 && p.user == me })
-}
-
-/// A computer can call itself anything: no line breaks, invisible characters or
-/// ones that reverse the text around them, and not too long.
-fn shown(name: &str) -> String {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
-    name.chars().filter(|c| !hidden(*c)).take(60).collect::<String>().trim().to_string()
 }
 
 impl Device {
@@ -130,15 +119,55 @@ fn program() -> Option<PathBuf> {
     places.into_iter().find(|p| p.is_file())
 }
 
-fn run(args: &[&str]) -> Option<Vec<u8>> {
+#[derive(Debug, PartialEq)]
+enum Failed {
+    /// Not installed, or it can't be started.
+    Absent,
+    TooSlow,
+}
+
+fn command(args: &[&str]) -> Option<Command> {
     let mut c = Command::new(program()?);
-    c.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    c.args(args);
+    Some(c)
+}
+
+/// What a program prints. One that takes longer than `limit` is ended.
+fn run(c: Option<Command>, limit: Duration) -> Result<Vec<u8>, Failed> {
+    let mut c = c.ok_or(Failed::Absent)?;
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // no console window
     }
-    c.output().ok().map(|o| o.stdout)
+    let mut child = c.spawn().map_err(|_| Failed::Absent)?;
+    let mut out = child.stdout.take().ok_or(Failed::Absent)?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let r = out.read_to_end(&mut all).map(|_| all);
+        let _ = tx.send(r);
+    });
+    let answer = rx.recv_timeout(limit);
+    if matches!(answer, Err(RecvTimeoutError::Timeout)) {
+        let _ = child.kill();
+    }
+    // Not waited for here: one that can't be ended must not hold up the list.
+    std::thread::spawn(move || child.wait());
+    match answer {
+        Ok(r) => r.map_err(|_| Failed::Absent),
+        Err(RecvTimeoutError::Timeout) => Err(Failed::TooSlow),
+        Err(RecvTimeoutError::Disconnected) => Err(Failed::Absent),
+    }
+}
+
+fn state_from(answer: Result<Vec<u8>, Failed>) -> State {
+    match answer {
+        Ok(o) => parse(&o).unwrap_or_default(),
+        Err(Failed::Absent) => State::Absent,
+        Err(Failed::TooSlow) => State::Stuck,
+    }
 }
 
 #[derive(Default)]
@@ -157,12 +186,16 @@ impl Tailscale {
     /// The latest answer; asks again in the background when it gets old.
     /// Called only while the list is on screen.
     pub fn state(&self, ctx: &egui::Context) -> (State, bool) {
+        self.state_with(ctx, || command(&["status", "--json"]), ANSWER_WITHIN)
+    }
+
+    fn state_with(&self, ctx: &egui::Context, ask: fn() -> Option<Command>, limit: Duration) -> (State, bool) {
         let mut i = self.0.lock().unwrap();
         if !i.busy && i.asked.is_none_or(|t| t.elapsed() >= REFRESH) {
             i.busy = true;
             let (me, ctx) = (self.0.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let state = run(&["status", "--json"]).and_then(|o| parse(&o)).unwrap_or_default();
+                let state = state_from(run(ask(), limit));
                 let mut i = me.lock().unwrap();
                 (i.state, i.busy, i.asked) = (state, false, Some(Instant::now()));
                 ctx.request_repaint();
@@ -177,9 +210,13 @@ impl Tailscale {
         self.0.lock().unwrap().starting = true;
         let (me, ctx) = (self.0.clone(), ctx.clone());
         std::thread::spawn(move || {
-            run(&["up", "--timeout=20s"]);
+            let r = run(command(&["up", "--timeout=20s"]), TURN_ON_WITHIN);
             let mut i = me.lock().unwrap();
             (i.starting, i.asked) = (false, None);
+            if r == Err(Failed::TooSlow) {
+                // Said until the list is asked for again.
+                (i.state, i.asked) = (State::Stuck, Some(Instant::now()));
+            }
             ctx.request_repaint();
         });
     }
@@ -246,6 +283,59 @@ mod tests {
             }
             let _ = parse(&b);
         }
+    }
+
+    /// A stand-in for a program that hangs.
+    fn hangs() -> Option<Command> {
+        #[cfg(windows)]
+        let c = {
+            let mut c = Command::new(crate::winsec::system32().join("ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let c = {
+            let mut c = Command::new("/bin/sleep");
+            c.arg("30");
+            c
+        };
+        Some(c)
+    }
+
+    #[test]
+    fn a_program_that_hangs_does_not_stop_the_list() {
+        let (t, ctx) = (Tailscale::default(), egui::Context::default());
+        let began = Instant::now();
+        let ask = |ask: fn() -> Option<Command>| {
+            t.0.lock().unwrap().asked = None; // time for the next look
+            t.state_with(&ctx, ask, Duration::from_millis(300));
+            while t.0.lock().unwrap().busy {
+                assert!(began.elapsed() < Duration::from_secs(20), "still waiting");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            t.0.lock().unwrap().state.clone()
+        };
+        assert_eq!(ask(hangs), State::Stuck);
+        assert_eq!(ask(hangs), State::Stuck, "it asks again");
+        assert_eq!(ask(|| None), State::Absent, "and sees when that changes");
+    }
+
+    #[test]
+    fn a_quick_program_is_heard() {
+        #[cfg(windows)]
+        let c = {
+            let mut c = Command::new(crate::winsec::system32().join("cmd.exe"));
+            c.args(["/c", "echo hello"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let c = {
+            let mut c = Command::new("/bin/echo");
+            c.arg("hello");
+            c
+        };
+        let said = run(Some(c), Duration::from_secs(20)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&said).trim(), "hello");
     }
 
     #[test]

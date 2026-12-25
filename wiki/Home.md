@@ -7,7 +7,7 @@ It connects to:
 - **Windows PCs** with Remote Desktop ([RDP](RDP))
 - **Macs** with Screen Sharing ([VNC](Connecting-to-a-Mac))
 - **Linux, servers and network gear** with a text terminal ([SSH](SSH))
-- **[Windows 365](Windows-365) Cloud PCs** (Windows only for now)
+- **[Windows 365](Windows-365) Cloud PCs**
 
 Your list and passwords are kept in one encrypted file, called [the vault](The-vault).
 
@@ -36,9 +36,9 @@ Most things work the same. These are the differences today:
 |---|---|---|
 | RDP, VNC, SSH in tabs | Yes | Yes |
 | Live video from a Mac | Yes, with a suitable NVIDIA card | No |
-| Windows 365 | Yes | No |
+| Windows 365 | Yes | Yes, without passkeys, microphone, camera and file transfer |
 | Use all monitors, H.264 graphics, RDP "Full screen" option | Yes | No |
-| "Send keys" menu in RDP | No | Yes |
+| "Send keys" menu in RDP | Yes | Yes |
 | Phone or security key as a passkey | Yes | No |
 | Open sessions in separate windows | Yes | No, always tabs |
 | Company rules (Group Policy) | Yes | No |

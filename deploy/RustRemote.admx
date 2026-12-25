@@ -42,6 +42,10 @@
       <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
       <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
     </policy>
+    <policy name="DisableUpdateCheck" class="Both" displayName="$(string.DisableUpdateCheck)" explainText="$(string.DisableUpdateCheck_Help)" key="Software\Policies\RustRemote" valueName="DisableUpdateCheck">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
     <policy name="BlockLegacySsh" class="Both" displayName="$(string.BlockLegacySsh)" explainText="$(string.BlockLegacySsh_Help)" key="Software\Policies\RustRemote" valueName="BlockLegacySsh">
       <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
       <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>

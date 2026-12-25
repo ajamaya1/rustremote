@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,7 @@ use crate::net::Shared;
 use crate::store::{Credential, Protocol, Session, Store};
 use crate::tailnet::{self, Tailnet};
 use crate::vault::{self, Import, KdfParams, OpenError, Vault};
-use crate::{audit, connect, hp, passkey, policy, rfb, secrets, session, store, unlock};
+use crate::{audit, connect, hp, login, passkey, policy, rfb, secrets, session, store, unlock};
 
 // ------------------------------------------------------------- replies ---
 
@@ -324,7 +324,10 @@ pub extern "C" fn rr_vault_lock() {
         let was_open = {
             let mut g = vault::guard();
             LOCKS.fetch_add(1, Ordering::AcqRel);
-            g.take().is_some()
+            let was_open = g.is_some();
+            // Every change here is saved at once, so nothing can be lost.
+            let _ = vault::lock_in(&mut g);
+            was_open
         };
         lock(&IMPORTS).clear();
         *lock(&TAILNET) = None;
@@ -341,11 +344,15 @@ pub extern "C" fn rr_vault_lock() {
 fn change<T>(f: impl FnOnce(&mut Store) -> Result<T, Fail>) -> Result<T, Fail> {
     vault::with(|v| {
         let before = v.store().clone();
-        let r = f(v.store_mut()).and_then(|t| Ok(v.save().map(|()| t)?));
-        if r.is_err() {
-            *v.store_mut() = before;
+        let mut new = before.clone();
+        let t = f(&mut new)?;
+        if let Err(e) = v.save_store(new) {
+            // Back to what is on the disk. This tries to save once more, and
+            // may fail again: nothing is lost by that.
+            let _ = v.save_store(before);
+            return Err(e.into());
         }
-        r
+        Ok(t)
     })
     .ok_or_else(locked)?
 }
@@ -476,7 +483,7 @@ pub unsafe extern "C" fn rr_session_delete(id: RrStr) -> RrReply {
             st.sessions.retain(|s| s.id != *id);
             Ok(())
         })?;
-        secrets::delete(&secrets::session_key(&id));
+        secrets::delete(&secrets::session_key(&id))?;
         Ok(Value::Null)
     })
 }
@@ -496,7 +503,7 @@ pub unsafe extern "C" fn rr_credential_delete(id: RrStr) -> RrReply {
             }
             Ok(())
         })?;
-        secrets::delete(&secrets::credential_key(&id));
+        secrets::delete(&secrets::credential_key(&id))?;
         Ok(Value::Null)
     })
 }
@@ -508,7 +515,7 @@ pub unsafe extern "C" fn rr_credential_delete(id: RrStr) -> RrReply {
 #[no_mangle]
 pub unsafe extern "C" fn rr_session_forget_password(id: RrStr) -> RrReply {
     reply(|| {
-        secrets::delete(&secrets::session_key(&text(id)?));
+        secrets::delete(&secrets::session_key(&text(id)?))?;
         Ok(Value::Null)
     })
 }
@@ -636,7 +643,7 @@ pub unsafe extern "C" fn rr_tailnet_set_key(key: RrStr) -> RrReply {
         let key = key.trim();
         vault::with(|_| ()).ok_or_else(locked)?;
         if key.is_empty() {
-            secrets::delete(tailnet::VAULT_KEY);
+            secrets::delete(tailnet::VAULT_KEY)?;
         } else {
             tailnet::check_key(key).map_err(|p| Fail(RR_ERROR, p.to_string()))?;
             secrets::set(tailnet::VAULT_KEY, key)?;
@@ -682,12 +689,7 @@ pub unsafe extern "C" fn rr_tailnet_refresh(own: RrStr, by_hand: bool, web: RrWe
         let key = || secrets::get(tailnet::VAULT_KEY).map(Zeroizing::new);
         net.refresh(&mut AppWeb(web, context), key, &own, std::time::SystemTime::now(), by_hand);
         let computers: Vec<Value> = net.computers().iter().map(|c| {
-            let protocol = match c.kind {
-                tailnet::Kind::Vnc => Protocol::Vnc,
-                tailnet::Kind::Rdp => Protocol::Rdp,
-                tailnet::Kind::Ssh => Protocol::Ssh,
-            };
-            json!({ "name": c.name, "host": c.ip, "known_as": c.known_as, "protocol": protocol, "online": c.online, "mine": c.mine })
+            json!({ "name": c.name, "host": c.ip, "known_as": c.known_as, "protocol": Protocol::from(c.kind), "online": c.online, "mine": c.mine })
         }).collect();
         // Not if the vault was locked, or the key changed, in the meantime.
         let _g = vault::guard();
@@ -736,7 +738,8 @@ struct Screen {
     wake: Mutex<Option<Wake>>,
     /// Size the app was last told.
     size: Mutex<(usize, usize)>,
-    cancelled: AtomicBool,
+    /// Ends a login that is under way, too.
+    cancelled: login::Stop,
 }
 
 static SCREENS: Mutex<Option<HashMap<u64, Arc<Screen>>>> = Mutex::new(None);
@@ -986,11 +989,11 @@ fn start(n: u64, s: Session, login: Login, wake: Wake) {
         input: Mutex::new(Input::default()),
         wake: Mutex::new(Some(wake)),
         size: Mutex::new((0, 0)),
-        cancelled: AtomicBool::new(false),
+        cancelled: login::Stop::default(),
     });
     lock(&SCREENS).get_or_insert_with(HashMap::new).insert(n, sc.clone());
     let allow_public = s.vnc.allow_public && !p.no_public_vnc;
-    let conn = session::connector_with(s.host.clone(), s.port, login.username.clone(), login.password.to_string(), s.vnc.quality, allow_public, live.unwrap_or(false), s.vnc.allow_old_login);
+    let conn = session::connector_with(s.host.clone(), s.port, login.username.clone(), login.password.to_string(), s.vnc.quality, allow_public, live.unwrap_or(false), s.vnc.allow_old_login, sc.cancelled.clone());
     std::thread::spawn(move || {
         if catch_unwind(AssertUnwindSafe(|| run(&sc, conn))).is_err() {
             if let Some(sh) = sc.shared() {

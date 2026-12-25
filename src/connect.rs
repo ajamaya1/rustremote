@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 
+use crate::login::Limit;
+
 /// "host" -> 5900, "host:1" -> 5901, "host:5905" -> 5905, "host::5900" -> 5900,
 /// "[v6addr]:1" also accepted.
 pub fn parse_target(s: &str) -> Result<(String, u16)> {
@@ -32,6 +34,12 @@ pub fn parse_target(s: &str) -> Result<(String, u16)> {
 }
 
 pub fn connect(host: &str, port: u16) -> Result<TcpStream> {
+    connect_within(host, port, &Limit::new(Default::default()))
+}
+
+/// `connect`, which ends when `limit` says so: a name can have any number of
+/// addresses that don't answer.
+pub fn connect_within(host: &str, port: u16, limit: &Limit) -> Result<TcpStream> {
     let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .with_context(|| format!("could not resolve {host}"))?
@@ -40,11 +48,15 @@ pub fn connect(host: &str, port: u16) -> Result<TcpStream> {
     // address (IPv6/IPv4) in turn.
     let mut last_err = None;
     for addr in addrs {
-        match TcpStream::connect_timeout(&addr, Duration::from_secs(30)) {
+        if let Err(e) = limit.check() {
+            last_err.get_or_insert(e);
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, limit.left().clamp(Duration::from_millis(1), Duration::from_secs(30))) {
             Ok(stream) => {
                 stream.set_nodelay(true)?;
-                // Cleared once the handshake is done (rfb::handshake).
-                stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+                // Cleared once the handshake is done (rfb::handshake). Reading
+                // has a limit of its own (login::Timed).
                 stream.set_write_timeout(Some(Duration::from_secs(60)))?;
                 tune_socket(&stream);
                 return Ok(stream);

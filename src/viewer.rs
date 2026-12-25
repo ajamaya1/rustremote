@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, ScaleMode, Window, WindowOptions};
 
-pub use crate::connect::{check_peer, connect, is_private, link_rtt, parse_target};
+pub use crate::connect::{check_peer, connect, connect_within, is_private, link_rtt, parse_target};
 use crate::decode::Cursor;
 use crate::keys;
 use crate::net::Shared;
