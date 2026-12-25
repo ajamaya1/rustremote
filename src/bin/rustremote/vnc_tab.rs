@@ -20,9 +20,10 @@ use rustremote::net::Shared;
 use rustremote::session::{self, Event as SessEvent};
 use rustremote::{keys, rfb};
 
+use crate::theme;
 use crate::launch::ResolvedCreds;
 use crate::store::Session as StoredSession;
-use crate::tabs::{TabHost, TabSession, TabStatus, LINK_CHANGED, NOT_CONNECTED};
+use crate::tabs::{TabHost, TabSession, TabStatus, Wake, LINK_CHANGED, NOT_CONNECTED};
 use zeroize::Zeroizing;
 
 const MAX_LOG: usize = 200;
@@ -367,7 +368,7 @@ impl Speed {
             let n = sh.pictures.load(Ordering::Relaxed);
             let fps = (n.saturating_sub(self.pictures) as f64 / t.as_secs_f64()).round();
             let ms = sh.rtt_us.load(Ordering::Relaxed).div_ceil(1000);
-            self.text = format!("{}{fps} fps, {ms} ms", if sh.is_live() { "Live video, " } else { "" });
+            self.text = format!("{fps} fps, {ms} ms");
             (self.since, self.pictures) = (Instant::now(), n);
             let now = [n, sh.bytes.load(Ordering::Relaxed), sh.receive_us.load(Ordering::Relaxed)];
             let secs = self.logged.0.elapsed().as_secs_f64();
@@ -647,6 +648,10 @@ impl CustomCombo {
 
 pub struct VncTab {
     ctx: Context,
+    wake: Wake,
+    /// The window whose pointer shape this tab may have changed.
+    #[cfg(windows)]
+    cursor_on: isize,
     host: String,
     status: TabStatus,
     log: Arc<Mutex<Vec<String>>>,
@@ -686,6 +691,7 @@ struct Speed {
 impl VncTab {
     pub fn start(s: &StoredSession, c: &ResolvedCreds, ctx: &Context) -> Self {
         let (tx, rx) = mpsc::channel();
+        let wake = Wake::new(ctx);
         let cancel = Arc::new(AtomicBool::new(false));
         let live = s.vnc.live && rustremote::hp::SUPPORTED;
         let log = Arc::new(Mutex::new(vec![format!("Connecting to {}:{} ...", s.host, s.port)]));
@@ -698,12 +704,15 @@ impl VncTab {
             s.vnc.allow_public,
             s.vnc.allow_old_login,
             live,
-            ctx.clone(),
+            wake.clone(),
             tx,
             cancel.clone(),
         );
         Self {
             ctx: ctx.clone(),
+            wake,
+            #[cfg(windows)]
+            cursor_on: 0,
             host: format!("{}:{}", s.host, s.port),
             status: TabStatus::Connecting,
             log,
@@ -753,16 +762,16 @@ impl VncTab {
         let mut send: Option<(Vec<u8>, String)> = None;
         ui.add_enabled_ui(enabled, |ui| {
             for (label, tip, mods, key) in [
-                ("⌘ Tab", "App switcher", &[CMD][..], K_TAB),
-                ("🔍 Spotlight", "⌘ Space", &[CMD][..], ' ' as u32),
-                ("▦ Mission Control", "⌃ ↑", &[CTRL][..], K_UP),
-                ("⌥⌘⎋ Force Quit", "⌥ ⌘ Esc", &[OPT, CMD][..], K_ESC),
+                ("Switch app", "⌘ Tab", &[CMD][..], K_TAB),
+                ("Spotlight", "⌘ Space", &[CMD][..], ' ' as u32),
+                ("Mission Control", "⌃ ↑", &[CTRL][..], K_UP),
+                ("Force Quit", "⌥ ⌘ Esc", &[OPT, CMD][..], K_ESC),
             ] {
-                if ui.small_button(label).on_hover_text(tip).clicked() {
+                if theme::tool(ui, false, label).on_hover_text(tip).clicked() {
                     send = Some((combo_bytes(mods, key), tip.to_string()));
                 }
             }
-            ui.menu_button("⌘ Mac commands ▾", |ui| {
+            ui.menu_button("Mac commands", |ui| {
                 ui.set_min_width(300.0);
                 for (group, combos) in MAC_MENU {
                     ui.label(egui::RichText::new(*group).strong());
@@ -777,11 +786,15 @@ impl VncTab {
                 }
                 ui.label(egui::RichText::new("Custom shortcut").strong());
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.custom.ctrl, "⌃");
-                    ui.checkbox(&mut self.custom.opt, "⌥");
-                    ui.checkbox(&mut self.custom.shift, "⇧");
-                    ui.checkbox(&mut self.custom.cmd, "⌘");
-                    ui.add(egui::TextEdit::singleline(&mut self.custom.key).hint_text("key: a, tab, f5, up…").desired_width(110.0));
+                    for (on, sign, name) in [
+                        (&mut self.custom.ctrl, "⌃", "Control"),
+                        (&mut self.custom.opt, "⌥", "Option"),
+                        (&mut self.custom.shift, "⇧", "Shift"),
+                        (&mut self.custom.cmd, "⌘", "Command"),
+                    ] {
+                        theme::named(ui.checkbox(on, sign), name).on_hover_text(name);
+                    }
+                    theme::Field::new(&mut self.custom.key, "Key").hint("a, tab, f5, up…").width(120.0).show(ui);
                     let key = parse_key_name(&self.custom.key);
                     if ui.add_enabled(key.is_some(), egui::Button::new("Send")).clicked() {
                         let mods = self.custom.mods();
@@ -796,7 +809,7 @@ impl VncTab {
                 });
                 ui.separator();
                 if ui
-                    .add_enabled(!rustremote::policy::get().no_clipboard, egui::Button::new("⌨ Type clipboard text"))
+                    .add_enabled(!rustremote::policy::get().no_clipboard, egui::Button::new("Type clipboard text"))
                     .on_hover_text("Types this computer's clipboard as keystrokes, for places where paste doesn't work (login window, password prompts, recovery). Works even if \"Share clipboard\" is off.")
                     .on_disabled_hover_text("Your organization's policy doesn't allow this.")
                     .clicked()
@@ -963,15 +976,14 @@ impl VncTab {
 
     fn center_message(ui: &egui::Ui, rect: Rect, text: &str, sub: Option<&str>) {
         let p = ui.painter_at(rect);
-        let fg = ui.visuals().strong_text_color();
-        let galley_rect = p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(18.0), fg);
+        let galley_rect = p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(18.0), theme::REMOTE_TEXT);
         if let Some(sub) = sub {
             p.text(
                 galley_rect.center_bottom() + Vec2::new(0.0, 6.0),
                 Align2::CENTER_TOP,
                 sub,
                 FontId::proportional(14.0),
-                ui.visuals().text_color(),
+                theme::REMOTE_TEXT2,
             );
         }
     }
@@ -997,7 +1009,7 @@ fn spawn_connect(
     allow_public: bool,
     allow_old_login: bool,
     live: bool,
-    ctx: Context,
+    ctx: Wake,
     tx: Sender<Msg>,
     cancel: Arc<AtomicBool>,
 ) {
@@ -1080,30 +1092,26 @@ impl TabSession for VncTab {
 
     fn ui(&mut self, ui: &mut egui::Ui, _host: &TabHost) {
         #[cfg(windows)]
-        crate::wincursor::release(); // until it turns out to be over the screen
+        crate::wincursor::release(self.cursor_on); // until it turns out to be over the screen
         self.pump();
 
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.fill, true, "Fit");
-            ui.selectable_value(&mut self.fill, false, "Actual size");
-            ui.separator();
+        theme::tool_row(ui, |ui| {
+            for (fill, name) in [(true, "Fit"), (false, "Actual size")] {
+                if theme::tool(ui, self.fill == fill, name).clicked() {
+                    self.fill = fill;
+                }
+            }
+            theme::tool_gap(ui);
             if self.view_only {
-                ui.label("View only");
+                theme::small(ui, "View only");
             } else {
                 self.mac_toolbar(ui);
-                ui.separator();
             }
-            let st = match &self.status {
-                TabStatus::Connecting => "Connecting...".to_string(),
-                TabStatus::Connected => format!("Connected - {}", self.host),
-                TabStatus::Reconnecting(_) => "Reconnecting...".to_string(),
-                TabStatus::Closed(_) => "Disconnected".to_string(),
-            };
-            ui.weak(st);
             if let (Some(sh), TabStatus::Connected) = (&self.shared, &self.status) {
-                ui.weak(self.speed.show(sh, ui.ctx())).on_hover_text("Pictures per second (only counts changes) and round-trip time");
+                theme::tool_gap(ui);
+                theme::small(ui, self.speed.show(sh, ui.ctx())).on_hover_text("Pictures per second (only counts changes) and round-trip time");
                 if !self.live {
-                    ui.weak("Standard VNC").on_hover_text("This mode doesn't encrypt the screen or what you type. That is fine on your own network, and over Tailscale or a VPN, which encrypt everything.");
+                    theme::small(ui, "Standard VNC").on_hover_text("This mode doesn't encrypt the screen or what you type. That is fine on your own network, and over Tailscale or a VPN, which encrypt everything.");
                 }
             }
         });
@@ -1112,7 +1120,7 @@ impl TabSession for VncTab {
             self.push_log(n);
         }
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        ui.painter_at(rect).rect_filled(rect, 0.0, Color32::BLACK);
+        ui.painter_at(rect).rect_filled(rect, 0.0, theme::REMOTE);
 
         let shared = match (&self.shared, &self.status) {
             (Some(s), TabStatus::Connected | TabStatus::Reconnecting(_)) => s.clone(),
@@ -1127,7 +1135,7 @@ impl TabSession for VncTab {
             }
             _ => return,
         };
-        shared.set_hidden(false);
+        shared.set_hidden(ui.input(|i| i.viewport().minimized) == Some(true));
         self.input.live = shared.is_live();
         if self.input.live && shared.pictures.load(Ordering::Relaxed) == 0 {
             Self::center_message(ui, rect, "Starting live video ...", None);
@@ -1142,7 +1150,7 @@ impl TabSession for VncTab {
         let ppp = ui.ctx().pixels_per_point();
         let (img_rect, scale) = fit_rect(rect, fbw, fbh, ppp, self.fill);
         let painter = ui.painter_at(rect);
-        painter.image(tex_id, img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        painter.image(tex_id, img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), theme::AS_IS);
 
         let reconnecting = matches!(self.status, TabStatus::Reconnecting(_));
         let live = !self.view_only && !reconnecting;
@@ -1244,6 +1252,7 @@ impl TabSession for VncTab {
                     if c.native.as_ref().is_none_or(|n| n.scale != scale * ppp) {
                         c.native = crate::wincursor::NativeCursor::new(&c.shape, scale * ppp);
                     }
+                    self.cursor_on = _host.parent_hwnd;
                     c.native.as_ref().filter(|_| _host.parent_hwnd != 0).map(|n| n.show(_host.parent_hwnd)).is_some()
                 };
                 #[cfg(not(windows))]
@@ -1255,7 +1264,7 @@ impl TabSession for VncTab {
                         c.tex.id(),
                         Rect::from_min_size(min, c.size * scale),
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                        Color32::WHITE,
+                        theme::AS_IS,
                     );
                 }
             }
@@ -1264,11 +1273,11 @@ impl TabSession for VncTab {
         // ---- overlays ----
         match &self.status {
             TabStatus::Reconnecting(why) => {
-                painter.rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+                painter.rect_filled(rect, 0.0, theme::REMOTE_SHADE);
                 Self::center_message(ui, rect, &format!("Reconnecting\u{2026} {why}"), None);
             }
             TabStatus::Closed(e) => {
-                painter.rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+                painter.rect_filled(rect, 0.0, theme::REMOTE_SHADE);
                 let sub = e.clone();
                 Self::center_message(ui, rect, "Disconnected", sub.as_deref());
             }
@@ -1276,7 +1285,13 @@ impl TabSession for VncTab {
         }
     }
 
+    fn note(&self) -> Option<&'static str> {
+        (self.status == TabStatus::Connected && self.shared.as_ref().is_some_and(|s| s.is_live())).then_some("Live video")
+    }
+
     fn hidden(&mut self) {
+        #[cfg(windows)]
+        crate::wincursor::release(self.cursor_on);
         self.pump();
         if let Some(sh) = &self.shared {
             sh.set_hidden(true);
@@ -1289,6 +1304,11 @@ impl TabSession for VncTab {
             }
         }
         self.was_focused = false;
+    }
+
+    fn moved(&mut self, to: egui::ViewportId) {
+        self.wake.move_to(to);
+        self.focus_requested = false; // each window has a keyboard focus of its own
     }
 
     fn status(&self) -> TabStatus {
@@ -1720,6 +1740,7 @@ mod tests {
 
 /// Not a test: a real window showing a busy fake Mac, to measure what drawing
 /// costs. RR_CURSOR=1 sends the pointer shape again with every picture.
+/// RR_TYPE=1 measures how long a typed letter takes to show instead.
 #[cfg(all(test, windows))]
 mod live_window {
     use super::*;
@@ -1745,19 +1766,27 @@ mod live_window {
         let n = get(&mut s, 4).unwrap()[3] as usize;
         get(&mut s, n * 4).unwrap();
         let mut frame = 0u32;
+        let typing = std::env::var_os("RR_TYPE").is_some();
+        let (mut asked, mut typed) = (false, true);
         loop {
             let Ok(t) = get(&mut s, 1) else { return };
             let rest = match t[0] { 3 => 9, 4 => 7, 5 => 5, _ => return };
-            if get(&mut s, rest).is_err() {
-                return;
-            }
-            if t[0] != 3 {
+            let Ok(m) = get(&mut s, rest) else { return };
+            if typing {
+                asked |= t[0] == 3;
+                typed |= t[0] == 4 && m[0] == 1;
+                if !(asked && typed) {
+                    continue;
+                }
+                (asked, typed) = (false, false);
+            } else if t[0] != 3 {
                 continue;
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
             frame += 1;
             let cursor = cursor_each || frame == 1;
-            let (w, h) = (900u16, 600u16);
+            let (w, h) = if typing { (16, 24) } else { (900u16, 600u16) };
             let mut m = vec![0u8, 0, 0, 1 + cursor as u8];
             if cursor {
                 for v in [8u16, 8, 32, 32] { m.extend(v.to_be_bytes()); }
@@ -1775,7 +1804,24 @@ mod live_window {
         }
     }
 
-    struct Win { tab: VncTab, hwnd: isize, frames: u32, start: Option<(Instant, f64, u64)>, i: u32 }
+    struct Win { tab: VncTab, hwnd: isize, frames: u32, start: Option<(Instant, f64, u64)>, i: u32, key: Option<(Instant, u64)>, delays: Vec<f64>, last_key: Instant }
+
+    impl Win {
+        /// Presses a key every 50 ms or so; how long until the answer is drawn?
+        fn typing(&mut self, ctx: &Context, pictures: u64) {
+            if let Some((at, _)) = self.key.filter(|(_, n)| pictures > *n) {
+                self.delays.push(at.elapsed().as_secs_f64() * 1e3);
+                self.key = None;
+            }
+            if self.delays.len() == 100 {
+                self.delays.sort_by(f64::total_cmp);
+                println!("a letter shows after {:.2} ms (middle of 100), {:.2} ms (90 of 100)", self.delays[50], self.delays[90]);
+                self.delays.clear();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(67));
+        }
+    }
 
     fn cpu() -> f64 {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
@@ -1794,6 +1840,11 @@ mod live_window {
             if self.i.is_multiple_of(3) { raw.events.push(Event::PointerMoved(Pos2::new(400.0 + (self.i % 50) as f32, 300.0))); }
             if let Some(v) = raw.viewports.get_mut(&raw.viewport_id) { v.focused = Some(true); }
             raw.focused = true;
+            if let (Some(sh), true, true) = (&self.tab.shared, self.key.is_none() && std::env::var_os("RR_TYPE").is_some(), self.last_key.elapsed() > Duration::from_millis(45)) {
+                raw.events.push(Event::Text("a".into()));
+                self.last_key = Instant::now();
+                self.key = Some((self.last_key, sh.pictures.load(Ordering::Relaxed)));
+            }
         }
         fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
             let host = TabHost { parent_hwnd: self.hwnd, pixels_per_point: ctx.pixels_per_point() };
@@ -1802,6 +1853,9 @@ mod live_window {
             let Some(sh) = &self.tab.shared else { return };
             self.frames += 1;
             let n = sh.pictures.load(Ordering::Relaxed);
+            if std::env::var_os("RR_TYPE").is_some() {
+                return self.typing(ctx, n);
+            }
             if self.frames == 60 { self.start = Some((Instant::now(), cpu(), n)); }
             if let Some((t, c, n0)) = self.start {
                 let s = t.elapsed().as_secs_f64();
@@ -1842,7 +1896,7 @@ mod live_window {
                 (s.host, s.port) = ("127.0.0.2".into(), port);
                 (c.username, c.password) = ("someone".into(), "test-only".into());
             }
-            Ok(Box::new(Win { tab: VncTab::start(&s, &c, &cc.egui_ctx), hwnd, frames: 0, start: None, i: 0 }))
+            Ok(Box::new(Win { tab: VncTab::start(&s, &c, &cc.egui_ctx), hwnd, frames: 0, start: None, i: 0, key: None, delays: Vec::new(), last_key: Instant::now() }))
         })).unwrap();
     }
 }

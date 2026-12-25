@@ -3,10 +3,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use rustremote::nearby::{find, Found};
 
 use crate::store::{Protocol, Session};
+use crate::theme::{self, Entry, Kind, Light};
 
 #[derive(Default)]
 struct Inner {
@@ -41,63 +42,67 @@ impl Nearby {
         });
     }
 
-    pub fn list(&self, ui: &mut egui::Ui) -> Option<Chosen> {
-        let mut chosen = None;
-        ui.add_space(10.0);
-        egui::CollapsingHeader::new(RichText::new("📡 On this network").strong()).default_open(false).show(ui, |ui| {
-            let (busy, found) = {
-                let i = self.0.lock().unwrap();
-                (i.busy, i.found.clone())
-            };
-            if busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.weak("Looking...");
+    /// With computers already found, for pictures.
+    #[cfg(test)]
+    pub fn pretend(found: Vec<Found>) -> Self {
+        Self(Arc::new(Mutex::new(Inner { busy: false, found: Some(Ok(found)) })))
+    }
+
+    /// `q`: what is searched for. Also returns whether a menu is open.
+    pub fn list(&self, ui: &mut egui::Ui, q: &str) -> (Option<Chosen>, bool) {
+        let (mut chosen, mut menus) = (None, false);
+        let (_, open) = theme::folder_row(ui, "nearby", "On this network", None, false);
+        if !open {
+            return (None, false);
+        }
+        let (busy, found) = {
+            let i = self.0.lock().unwrap();
+            (i.busy, i.found.clone())
+        };
+        if let Some(Ok(v)) = &found {
+            for (n, f) in v.iter().enumerate().filter(|(_, f)| q.is_empty() || f.name.to_lowercase().contains(q)) {
+                let kind = Protocol::from(f.kind).label();
+                // One computer can offer more than one way in.
+                let twice = v.iter().filter(|o| o.name == f.name).count() > 1;
+                let name = if twice { format!("{} ({kind})", f.name) } else { f.name.clone() };
+                let e = Entry { name: &name, light: Some(Light::Off), kind: if twice { "" } else { kind }, state: "Not connected", chosen: false, faint: false };
+                let r = theme::entry(ui, egui::Id::new(("nearby", n)), &e).on_hover_text(format!("{kind}  {}\nDouble-click to connect", f.ip));
+                if r.double_clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    chosen = Some(Chosen::Connect(session(f)));
+                }
+                menus |= theme::menu(&r, |ui| {
+                    if theme::menu_item(ui, "Connect") {
+                        chosen = Some(Chosen::Connect(session(f)));
+                    }
+                    if theme::menu_item(ui, "Save as session") {
+                        chosen = Some(Chosen::Save(session(f)));
+                    }
                 });
-            } else if ui.button(if found.is_some() { "Look again" } else { "Look for computers" }).clicked() {
-                self.look(ui.ctx());
             }
+        }
+        theme::note(ui, |ui| {
             match &found {
+                _ if busy => {}
                 None => {
-                    ui.weak("Finds Macs with Screen Sharing or\nRemote Login turned on. Windows PCs\ndon't announce themselves.");
+                    theme::small(ui, "Finds Macs with Screen Sharing or Remote Login turned on. Windows PCs don't announce themselves.");
                 }
                 Some(Err(())) => {
-                    ui.weak("Couldn't search this network.");
+                    theme::small(ui, "Couldn't search this network.");
                 }
-                Some(Ok(v)) if v.is_empty() && !busy => {
-                    ui.weak("No computers found.");
+                Some(Ok(v)) if v.is_empty() => {
+                    theme::small(ui, "No computers found.");
                     if cfg!(target_os = "macos") {
-                        ui.weak("Check that RustRemote is allowed in\nSystem Settings > Privacy & Security >\nLocal Network.");
+                        theme::small(ui, format!("Check that {} is allowed in System Settings > Privacy & Security > Local Network.", theme::NAME));
                     }
                 }
-                Some(Ok(v)) => {
-                    for (n, f) in v.iter().enumerate() {
-                        ui.push_id(n, |ui| {
-                            let r = ui
-                                .horizontal(|ui| {
-                                    ui.label(RichText::new(Protocol::from(f.kind).label()).small().monospace().weak());
-                                    ui.selectable_label(false, &f.name)
-                                })
-                                .inner
-                                .on_hover_text(format!("{}\nDouble-click to connect", f.ip));
-                            if r.double_clicked() {
-                                chosen = Some(Chosen::Connect(session(f)));
-                            }
-                            r.context_menu(|ui| {
-                                if ui.button("▶ Connect").clicked() {
-                                    chosen = Some(Chosen::Connect(session(f)));
-                                    ui.close_menu();
-                                }
-                                if ui.button("➕ Save as session").clicked() {
-                                    chosen = Some(Chosen::Save(session(f)));
-                                    ui.close_menu();
-                                }
-                            });
-                        });
-                    }
-                }
+                Some(Ok(_)) => {}
+            }
+            if busy {
+                theme::working(ui, "Looking…");
+            } else if theme::button(ui, Kind::Normal, if found.is_some() { "Look again" } else { "Look for computers" }).clicked() {
+                self.look(ui.ctx());
             }
         });
-        chosen
+        (chosen, menus)
     }
 }

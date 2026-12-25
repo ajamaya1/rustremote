@@ -6,10 +6,10 @@ A text window for Linux servers, routers and similar. RustRemote uses the SSH pr
 
 ## Connect
 
-1. **➕ New session** → **SSH (terminal)**.
+1. **New session** → **SSH**.
 2. Enter the host and username.
 3. Add a password, or a **Key file**, or neither (you can type the password in the terminal).
-4. Click **▶ Connect**.
+4. Click **Connect**.
 
 The first time you connect to a server, you're asked "yes/no" about its key. Check it's the right server, then type `yes` and press Enter.
 

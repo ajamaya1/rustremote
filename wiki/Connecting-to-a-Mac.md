@@ -11,7 +11,7 @@ RustRemote uses the Mac's built-in **Screen Sharing** (VNC). This works from Win
 
 ## Set up the session
 
-1. **➕ New session** → **VNC (Mac / Linux)**.
+1. **New session** → **VNC**.
 2. Enter the Mac's name or IP address.
 3. Username: your **Mac account name** (or blank for a VNC password).
 
@@ -19,14 +19,14 @@ RustRemote uses the Mac's built-in **Screen Sharing** (VNC). This works from Win
 
 **Standard VNC (classic).** Works with any Mac. Choose **Connection**: **Auto** (best for most people), **LAN (best quality)**, **Broadband / VPN**, **Cellular / high latency (16-bit colour)** or **Very slow (256 colours)**.
 
-**Live video (high performance).** Smooth, encrypted 60 pictures a second. It is on by default (**Live video** tick box) and needs **all** of this:
+**Live video (high performance).** Smooth, encrypted 60 pictures a second. It is on by default (**VNC options → Live video**) and needs **all** of this:
 
 - you connect from a **Mac** with Apple silicon, or from a **Windows** PC with an NVIDIA graphics card (RTX 20 series or newer) or Microsoft's **HEVC Video Extensions** (many PCs have them; otherwise get them from the Microsoft Store). Without a graphics card that can decode this video, the processor does it, which can stutter when the whole screen moves,
 - the Mac you connect to has Apple silicon, macOS 14 or newer and one screen,
 - you log in with a Mac account,
 - UDP ports 5900 and 5901 are open between the two, and not used by another live session on your computer. If you connect from a Mac, nobody can be viewing that Mac's own screen live over the same network at that moment. Having Screen Sharing turned on is fine.
 
-If it can't start, the tab tells you why. It does **not** switch to standard mode by itself: untick **Live video** in the session. There's no sound yet.
+If it can't start, the tab tells you why. It does **not** switch to standard mode by itself: turn off **Live video** in the session. There's no sound yet.
 
 ## Other options
 
@@ -40,7 +40,7 @@ If it can't start, the tab tells you why. It does **not** switch to standard mod
 
 ## "This computer can't prove it is your Mac"
 
-RustRemote only gives your Mac login to a Mac that proves it already knows your account. If you see this message, check the address first. If it really is an older Mac on your own network, untick **Live video** and tick **Allow the old Mac login**.
+RustRemote only gives your Mac login to a Mac that proves it already knows your account. If you see this message, check the address first. If it really is an older Mac on your own network, turn off **Live video** and turn on **Allow the old Mac login**.
 
 ## "Tailscale is off"
 

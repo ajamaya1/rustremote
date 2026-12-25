@@ -309,8 +309,17 @@ impl Drop for TestServer {
     }
 }
 
+/// Below the ports the system hands out by itself: servers here stop and start
+/// again, and nothing else may take the port meanwhile.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let n = std::process::id().wrapping_mul(37).wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 20000 + (n % 10000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn tab(port: u16, user: &str, password: &str, known: &Path, f: impl FnOnce(&mut RdpOptions)) -> RdpTab {
@@ -324,13 +333,25 @@ fn tab(port: u16, user: &str, password: &str, known: &Path, f: impl FnOnce(&mut 
 }
 
 fn frame(ctx: &Context, t: &mut RdpTab, events: Vec<Event>) {
-    frame_at(ctx, t, events, Vec2::new(700.0, 560.0), 1.0);
+    frame_at(ctx, egui::ViewportId::ROOT, t, events, Vec2::new(700.0, 560.0), 1.0);
 }
 
-fn frame_at(ctx: &Context, t: &mut RdpTab, events: Vec<Event>, size: Vec2, ppp: f32) {
+fn frame_in(ctx: &Context, window: egui::ViewportId, t: &mut RdpTab, events: Vec<Event>) {
+    frame_at(ctx, window, t, events, Vec2::new(700.0, 560.0), 1.0);
+}
+
+fn frame_at(ctx: &Context, window: egui::ViewportId, t: &mut RdpTab, events: Vec<Event>, size: Vec2, ppp: f32) {
     let screen = Rect::from_min_size(Pos2::ZERO, size);
-    let mut raw = egui::RawInput { screen_rect: Some(screen), events, focused: true, max_texture_side: Some(16384), ..Default::default() };
-    raw.viewports.entry(raw.viewport_id).or_default().native_pixels_per_point = Some(ppp);
+    let viewport = egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() };
+    let raw = egui::RawInput {
+        viewport_id: window,
+        viewports: [(window, viewport)].into_iter().collect(),
+        screen_rect: Some(screen),
+        events,
+        focused: true,
+        max_texture_side: Some(16384),
+        ..Default::default()
+    };
     let _ = ctx.run(raw, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: ppp }));
     });
@@ -395,6 +416,31 @@ fn connects_draws_sends_input_and_reconnects() {
         let (k, m) = (lock(&pc.keys).join(" "), lock(&pc.mouse).join(" "));
         k.contains("Pressed { code: 30") && k.contains("Released { code: 30") && m.contains("Left, pressed: true") && m.contains("Left, pressed: false")
     });
+
+    // Moved to its own window with a key held down: the key is let go, the
+    // connection stays, and typing goes on there.
+    lock(&pc.keys).clear();
+    frame(&ctx, &mut t, vec![key(Key::B, Key::B, true, Modifiers::NONE), text("b")]);
+    let own = egui::ViewportId::from_hash_of("own");
+    t.hidden();
+    t.moved(own);
+    for _ in 0..3 {
+        frame_in(&ctx, own, &mut t, vec![]);
+    }
+    frame_in(&ctx, own, &mut t, vec![key(Key::C, Key::C, true, Modifiers::NONE), text("c"), key(Key::C, Key::C, false, Modifiers::NONE)]);
+    let began = Instant::now();
+    loop {
+        frame_in(&ctx, own, &mut t, vec![]);
+        let k = lock(&pc.keys).join(" ");
+        if k.contains("Released { code: 48") && k.contains("Pressed { code: 46") {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "{k}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!((t.status(), t.log().iter().filter(|l| *l == "connected").count()), (TabStatus::Connected, 1));
+    t.hidden();
+    t.moved(egui::ViewportId::ROOT);
 
     // The PC goes away and comes back: same certificate, no question.
     drop(server);
@@ -537,7 +583,7 @@ fn the_remote_screen_follows_the_window() {
     until(&ctx, &mut t, None, "the picture", shows_color);
     let began = Instant::now();
     loop {
-        frame_at(&ctx, &mut t, vec![], Vec2::new(900.0, 650.0), 2.0);
+        frame_at(&ctx, egui::ViewportId::ROOT, &mut t, vec![], Vec2::new(900.0, 650.0), 2.0);
         let sc = lock(&t.sh.as_ref().unwrap().screen);
         if sc.w > 1700 && near(sc.px[sc.w * 1000 + 1500]) {
             break;

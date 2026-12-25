@@ -51,7 +51,7 @@ macro_rules! api {
                 // SAFETY: a system library; the names belong to these documented signatures.
                 unsafe {
                     let lib = LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-                        .map_err(|_| anyhow!("this edition of Windows has no video decoders. Add \"Media Feature Pack\" in Windows' optional features, then restart RustRemote"))?;
+                        .map_err(|_| anyhow!("this edition of Windows has no video decoders. Add \"Media Feature Pack\" in Windows' optional features, then restart {}", crate::NAME))?;
                     Ok(Self { $($field: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn($($a),*) -> HRESULT>(symbol(lib, s!($name))?),)* })
                 }
             }
@@ -137,7 +137,7 @@ impl Session {
             (self.api.find)(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER, &input, std::ptr::null(), &mut list, &mut n).ok()?;
             let found: Vec<_> = (0..n as usize).filter_map(|i| std::ptr::read(list.add(i))).collect();
             CoTaskMemFree(Some(list as *const c_void));
-            let first = found.first().context("Windows' HEVC decoder is missing. Install \"HEVC Video Extensions\" from the Microsoft Store, then restart RustRemote")?;
+            let first = found.first().with_context(|| format!("Windows' HEVC decoder is missing. Install \"HEVC Video Extensions\" from the Microsoft Store, then restart {}", crate::NAME))?;
             first.ActivateObject().context("opening Windows' HEVC decoder")
         }
     }
@@ -324,7 +324,7 @@ impl Windows {
         if proven {
             return Ok(me);
         }
-        me.prove().context("Windows' HEVC decoder can't decode a Mac's video (4:4:4). Update \"HEVC Video Extensions\" in the Microsoft Store, then restart RustRemote")?;
+        me.prove().with_context(|| format!("Windows' HEVC decoder can't decode a Mac's video (4:4:4). Update \"HEVC Video Extensions\" in the Microsoft Store, then restart {}", crate::NAME))?;
         Ok(me)
     }
 

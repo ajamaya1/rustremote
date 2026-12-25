@@ -10,6 +10,7 @@ use rustremote::policy::Policies;
 
 use crate::store::Session;
 use crate::tabs::TabStatus;
+use crate::theme::{self, Icon};
 
 /// Microsoft's page with your Cloud PCs.
 pub const HOME: &str = "https://windows.cloud.microsoft/";
@@ -164,22 +165,28 @@ impl Page {
     /// The bar above the page. `ready`: there is a page to act on.
     pub fn toolbar(&self, ui: &mut egui::Ui, ready: bool, private: bool) -> Option<Click> {
         let mut click = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        theme::tool_row(ui, |ui| {
             ui.add_enabled_ui(ready, |ui| {
-                for (text, c) in [("← Back", Click::Back), ("⟳ Reload", Click::Reload), ("My Cloud PCs", Click::Home)] {
-                    if ui.small_button(text).clicked() {
-                        click = Some(c);
-                    }
+                if theme::icon_button(ui, Icon::Back, "Back", false).clicked() {
+                    click = Some(Click::Back);
+                }
+                if theme::icon_button(ui, Icon::Sync, "Load the page again", false).clicked() {
+                    click = Some(Click::Reload);
+                }
+                if theme::tool(ui, false, "My Cloud PCs").clicked() {
+                    click = Some(Click::Home);
                 }
             });
-            ui.separator();
+            theme::tool_gap(ui);
             // Shown so that nobody types a password into the wrong site.
-            ui.label(egui::RichText::new(format!("🔒 {}", host_of(&self.url.borrow()))).strong());
+            theme::icon(ui, Icon::Lock);
+            ui.label(host_of(&self.url.borrow())).on_hover_text("The site you are on");
             if let Some(n) = &*self.notice.borrow() {
+                theme::tool_gap(ui);
                 ui.label(n);
             } else if private {
-                ui.weak("Private: you sign in each time");
+                theme::tool_gap(ui);
+                theme::small(ui, "Private: you sign in each time");
             }
         });
         click

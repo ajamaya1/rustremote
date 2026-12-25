@@ -6,9 +6,9 @@ The PC you connect to must have Remote Desktop turned on (Settings → System �
 
 ## Connect
 
-1. **➕ New session** → **RDP (Windows PCs)**.
+1. **New session** → **RDP**.
 2. Enter the host, username and password. **Domain** is optional.
-3. Click **▶ Connect**.
+3. Click **Connect**.
 
 Login tips:
 
@@ -20,7 +20,8 @@ Login tips:
 - **Network**: **Auto**, **LAN (best quality)**, **Broadband / VPN**, **Cellular / high latency** or **Very slow (16-bit colour)**. The last two turn off wallpaper and animations.
 - **Reconnect automatically if the connection drops**
 - **Window size** (Mac: **Fixed size**). 0 × 0 means the default.
-- **Resize remote desktop with the window**
+- **Full screen**
+- **Resize with the window**
 - **Share clipboard**
 - **Play remote sound here**
 - **Admin / console session**
@@ -28,7 +29,7 @@ Login tips:
 - **Ignore certificate errors (not recommended)**
 - **RD Gateway** (for company gateways)
 - **Mac only:** **Allow PCs without Network Level Authentication (not recommended)**. Without it, a PC that doesn't offer this check never gets your password.
-- **Windows only:** **Full screen**, **Use all monitors**, **Extra FreeRDP args**, and H.264 graphics with FreeRDP.
+- **Windows only:** **Use all monitors**, **Extra FreeRDP args**, and H.264 graphics with FreeRDP.
 
 ## "Do you trust this PC?" (Mac)
 
@@ -43,4 +44,4 @@ On Windows, Windows shows its own certificate warnings.
 
 ## Separate windows (Windows only)
 
-**⚙ Settings → Where sessions open** lets you use separate windows instead of tabs, with Windows Remote Desktop (recommended) or FreeRDP 3 (install it yourself; it accepts a PC's first certificate without asking). Live video and Windows 365 always open in a tab. Then click **💾 Save settings**.
+**Settings → Where sessions open** lets you use separate windows instead of tabs, with Windows Remote Desktop (recommended) or FreeRDP 3 (install it yourself; it accepts a PC's first certificate without asking). Live video and Windows 365 always open in a tab. Changes save by themselves.

@@ -28,7 +28,7 @@ To install on Windows, open `RustRemote-<version>-x64.msi` and approve the admin
 3. Type a password and click **Save** to store it in the vault. If you leave it blank, you'll be asked at connect time, with a "Remember password" option.
 4. Double-click the session, or right-click it and choose Connect.
 
-Quick connect (top bar) connects to a host without saving a session.
+Quick connect (the lightning bolt at the top) connects to a host without saving a session.
 
 ### The session list
 
@@ -47,14 +47,14 @@ Changes are saved by themselves when you pick something else or close RustRemote
 ### Tabs
 
 - Click a tab to switch to it. **Home** goes back to the session manager.
-- Middle-click a tab, or click its ✖, to close it.
+- Middle-click a tab, or click its cross, to close it.
 - Right-click a tab to reconnect it or see its log.
-- **⛶ Full screen** hides everything except the active session. **◀** hides the session list.
+- **Full screen** hides everything except the active session. The button at the top left hides the session list.
 - Settings → **Where sessions open** switches back to separate windows (mstsc/FreeRDP, the VNC viewer window, and an SSH console).
 
 ### Vault
 
-Settings → Storage lets you:
+Settings lets you:
 - **turn off the vault lock**: nothing asks you to unlock it on this computer, and it never locks by itself. The file stays encrypted, with a key only your Windows account (or the Mac's keychain) can open,
 - turn **Unlock with Windows** on or off for this PC,
 - set the auto-lock time (default 15 minutes),
@@ -71,7 +71,7 @@ The vault is `%APPDATA%\RustRemote\vault.rrv`, with a `.bak` copy of the previou
 
 #### Passkeys (two-factor protection)
 
-Add one under Settings → Storage:
+Add one in Settings:
 
 - On Windows: **Windows Hello** (face, fingerprint or PIN), or an **iPhone, Android phone or FIDO2 security key**. For a phone, Windows shows a QR code to scan with its camera; Bluetooth must be on, on both, and both need internet. It needs a recent Windows 11, and the passkey must be able to make encryption keys ("PRF" or "hmac-secret"). RustRemote tries it before accepting it.
 - On a Mac: a key in the Secure Enclave, used with Touch ID or your Mac's login password. Security keys aren't supported on the Mac yet.
@@ -191,7 +191,7 @@ RustRemote can use the same video mode as Screen Sharing between two Macs. The M
 - this computer is a Mac with Apple silicon, or a Windows PC with an NVIDIA graphics card (RTX 20 series or newer) or Microsoft's "HEVC Video Extensions" (many PCs have them; otherwise from the Microsoft Store). With the extensions, Intel graphics from 10th-generation Core and Arc decode the video if their driver offers it; on other PCs, such as those with AMD graphics, the processor does, which can stutter when the whole screen moves,
 - UDP ports 5900 and 5901 aren't blocked between the two, or used by another live session on this computer. If this is a Mac, someone who is viewing its screen live over the same network also uses them. Just having Screen Sharing turned on is fine.
 
-If it can't start, the tab says why and keeps trying; it never switches to the standard mode by itself. Without a Mac user name in the session, RustRemote asks for one. The tab shows **Live video** next to the frame rate. Sound isn't played yet. To use the standard mode instead, untick **Live video** in the session's settings.
+If it can't start, the tab says why and keeps trying; it never switches to the standard mode by itself. Without a Mac user name in the session, RustRemote asks for one. The tab shows **Live video** next to the frame rate. Sound isn't played yet. To use the standard mode instead, turn off **Live video** in the session's options.
 
 ## VNC: set up the Mac
 
@@ -284,7 +284,7 @@ msiexec /i RustRemote-0.5.3-x64.msi /qn /norestart
 msiexec /x RustRemote-0.5.3-x64.msi /qn /norestart
 ```
 
-`deploy/RustRemote.admx` and `deploy/en-US/RustRemote.adml` add RustRemote's policies to Group Policy (copy them to `C:\Windows\PolicyDefinitions` or the central store) or Intune (import both files). They can cap the auto-lock time, turn off "Unlock with Windows", exporting and password saving, require valid RDP certificates, and block clipboard sharing, VNC to the internet, old SSH algorithms and update checks. The policies apply to the Windows version.
+`deploy/RustRemote.admx` and `deploy/en-US/RustRemote.adml` add RustRemote's policies to Group Policy (copy them to `C:\Windows\PolicyDefinitions` or the central store) or Intune (import both files). They can cap the auto-lock time, turn off "Unlock with Windows", exporting and password saving, require valid RDP certificates, and block clipboard sharing, VNC to the internet, old SSH algorithms and update checks. On a Mac the same rules come from a configuration profile: `deploy/RustRemote.mobileconfig` is a sample with every rule off.
 
 To sign the programs and the installer with your own code signing certificate: `.\release.ps1 -SignThumbprint <thumbprint>`.
 

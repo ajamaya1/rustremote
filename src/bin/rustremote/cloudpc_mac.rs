@@ -55,7 +55,10 @@ fn store_id(id: &str) -> Retained<NSUUID> {
     let mut b: [u8; 16] = hash[..16].try_into().unwrap();
     b[6] = b[6] & 0x0f | 0x80; // the form for made-up UUIDs, never all zeros
     b[8] = b[8] & 0x3f | 0x80;
-    NSUUID::from_bytes(b)
+    // As text: `from_bytes` fails the type check of test builds on macOS.
+    let hex: String = b.iter().map(|x| format!("{x:02X}")).collect();
+    let text = [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-");
+    NSUUID::from_string(&NSString::from_str(&text)).expect("a well-formed UUID")
 }
 
 /// Forgets a saved sign-in, and says how that went.
@@ -410,8 +413,9 @@ define_class!(
     struct WebView;
 
     impl WebView {
-        /// The app has no Edit menu, which is what normally makes Cmd+C, Cmd+V
-        /// and so on work in a page. The page itself still gets the keys first.
+        /// The Edit menu's shortcuts are off while a session is in front (see
+        /// `rustremote::mac_menu`), and they normally make Cmd+C, Cmd+V and so on
+        /// work in a page. The page itself still gets the keys first.
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, event: &NSEvent) -> Bool {
             // SAFETY: NSView's own method, with the event it gave us.
@@ -595,12 +599,12 @@ impl TabSession for CloudTab {
             ui.centered_and_justified(|ui| ui.label(msg));
             return;
         }
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| self.toolbar(ui));
+        self.toolbar(ui);
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, egui::Sense::hover());
         if !self.started && !self.private && rules::is_wiping(&self.id) {
             finish_forgetting();
-            rules::waiting(ui, rect, "Removing the earlier sign-in ...");
+            rules::waiting(ui, rect, "Removing the earlier sign-in…");
             return;
         }
         // SAFETY: the main window's own view, which outlives its tabs; egui

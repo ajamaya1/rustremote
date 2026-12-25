@@ -11,10 +11,13 @@ mod cloud_rules;
 mod cloudpc;
 #[cfg_attr(not(windows), path = "pty_unix.rs")]
 mod conpty;
+mod fonts;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
 #[cfg(windows)]
 mod fill_keys;
+#[cfg(target_os = "macos")]
+mod macwindow;
 mod nearby;
 mod passkey;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
@@ -23,6 +26,7 @@ mod secrets;
 mod store;
 mod tabs;
 mod tailscale;
+mod theme;
 mod transfer;
 mod update;
 mod vault;
@@ -33,6 +37,8 @@ mod vnc_tab;
 mod winrdp;
 #[cfg(windows)]
 mod wincursor;
+#[cfg(windows)]
+mod wintitle;
 mod winsec;
 
 use anyhow::{bail, Context, Result};
@@ -72,29 +78,33 @@ fn main() {
         }
     };
     launch::forget_leftover_passwords();
+    #[cfg(target_os = "macos")]
+    rustremote::mac_menu::before_start();
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(concat!("RustRemote ", env!("CARGO_PKG_VERSION")))
-            .with_inner_size([1150.0, 720.0])
-            .with_min_inner_size([760.0, 480.0]),
+    if let Err(e) = eframe::run_native(theme::NAME, window_options(), Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
+        eprintln!("{} failed to start: {e}", theme::NAME);
+    }
+}
+
+fn window_options() -> eframe::NativeOptions {
+    let viewport = egui::ViewportBuilder::default().with_title(format!("{} {}", theme::NAME, env!("CARGO_PKG_VERSION"))).with_inner_size([1150.0, 720.0]).with_min_inner_size([760.0, 480.0]);
+    // Title bar and taskbar (Explorer and the Start menu use the one in the exe).
+    #[cfg(windows)]
+    let viewport = match eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")) {
+        Ok(icon) => viewport.with_icon(icon),
+        Err(_) => viewport,
+    };
+    // Keep the app's own icon in the Dock instead of the toolkit's. The session
+    // list goes up to the top of the window, around its three buttons.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(egui::IconData::default()).with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    eframe::NativeOptions {
+        viewport,
         // Waiting for the monitor keeps pictures and input queued for up to
         // three refreshes. Windows shows whole pictures anyway; `App::update`
         // limits the rate instead.
         vsync: !cfg!(windows),
         ..Default::default()
-    };
-    // Title bar and taskbar (Explorer and the Start menu use the one in the exe).
-    #[cfg(windows)]
-    let options = match eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")) {
-        Ok(icon) => eframe::NativeOptions { viewport: options.viewport.with_icon(icon), ..options },
-        Err(_) => options,
-    };
-    // Keep the app's own icon in the Dock instead of the toolkit's.
-    #[cfg(target_os = "macos")]
-    let options = eframe::NativeOptions { viewport: options.viewport.with_icon(egui::IconData::default()), ..options };
-    if let Err(e) = eframe::run_native("RustRemote", options, Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
-        eprintln!("RustRemote failed to start: {e}");
     }
 }
 
@@ -117,19 +127,22 @@ fn claim_data_dir(dir: &std::path::Path, wait: std::time::Duration) -> Result<Op
     }
 }
 
-const ALREADY_RUNNING: &str = "RustRemote is already running. Switch to the window that is open.";
+fn already_running() -> String {
+    format!("{} is already running. Switch to the window that is open.", theme::NAME)
+}
 
 #[cfg(windows)]
 fn tell_already_running() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND};
     let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (t, c) = (w(ALREADY_RUNNING), w("RustRemote"));
+    let (t, c) = (w(&already_running()), w(theme::NAME));
     unsafe { MessageBoxW(0 as _, t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND) };
 }
 #[cfg(not(windows))]
 fn tell_already_running() {
-    eprintln!("{ALREADY_RUNNING}");
-    rfd::MessageDialog::new().set_title("RustRemote").set_description(ALREADY_RUNNING).show();
+    let text = already_running();
+    eprintln!("{text}");
+    rfd::MessageDialog::new().set_title(theme::NAME).set_description(text).show();
 }
 
 /// SSH_ASKPASS helper. Passwords/passphrases come from the credential store
@@ -141,7 +154,7 @@ fn askpass(key: &str, prompt: &str) -> i32 {
     let key_file = std::env::var(launch::ASKPASS_KEY_ENV).ok();
     match launch::askpass_kind(prompt, host.as_deref(), key_file.as_deref()) {
         launch::Askpass::HostKey => {
-            let yes = confirm_dialog("RustRemote - new SSH host key", prompt);
+            let yes = confirm_dialog(&format!("{} - new SSH host key", theme::NAME), prompt);
             if !yes {
                 launch::askpass_stop(id);
             }
