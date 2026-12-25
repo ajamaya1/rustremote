@@ -288,6 +288,10 @@ struct LoginSheet: View {
     @State private var password = ""
     @State private var remember = true
     private var isSaved: Bool { question.session.isSaved }
+    /// A shared login keeps the password of its own name only.
+    private var canRemember: Bool {
+        question.canRemember && (question.session.credentialId == nil || username.trimmed == question.username)
+    }
     @FocusState private var focus: Int?
 
     private var hint: String {
@@ -305,7 +309,7 @@ struct LoginSheet: View {
                         .focused($focus, equals: 0).submitLabel(.next).onSubmit { focus = 1 }
                     SecureField("Password", text: $password).secret().softField()
                         .focused($focus, equals: 1).submitLabel(.go).onSubmit(connect)
-                    if question.canRemember || !isSaved { Toggle(isSaved ? "Remember" : "Save in my list", isOn: $remember).tint(Look.accent) }
+                    if canRemember || !isSaved { Toggle(isSaved ? "Remember" : "Save in my list", isOn: $remember).tint(Look.accent) }
                 }
                 .padding(24)
             }
@@ -325,7 +329,7 @@ struct LoginSheet: View {
 
     private func connect() {
         guard !username.trimmed.isEmpty, !password.isEmpty else { return }
-        let (name, secret) = (username.trimmed, password)
+        let (name, secret, keeps) = (username.trimmed, password, remember && canRemember)
         // Empty before they go, or iOS offers to save them in its own app.
         (username, password) = ("", "")
         Task {
@@ -337,7 +341,7 @@ struct LoginSheet: View {
                 guard let id = model.save(s, password: secret), let saved = model.session(id) else { return }
                 return model.connect(saved)
             }
-            model.connect(question.session, username: name, password: secret, remember: remember && question.canRemember)
+            model.connect(question.session, username: name, password: secret, remember: keeps)
         }
     }
 }

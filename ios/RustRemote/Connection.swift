@@ -200,11 +200,11 @@ final class Connection: SessionLink {
     func text(_ text: String) { Core.with(text) { rr_screen_text(screen, $0) } }
 
     /// Puts it on the other computer's clipboard and pastes there. If that
-    /// clipboard can't be reached, the text is typed.
+    /// clipboard can't be reached, the text is typed; not if sharing is forbidden.
     func paste(_ text: String) {
-        let isTaken = Core.with(text) { rr_screen_send_clipboard(screen, $0) }
-        if terminal != nil { return } // that was the pasting
-        guard isTaken else { return self.text(text) }
+        let result = Core.with(text) { rr_screen_send_clipboard(screen, $0) }
+        if terminal != nil || result == RR_CLIP_NOT_ALLOWED { return } // that was the pasting, or it isn't allowed
+        guard result == RR_CLIP_SENT else { return self.text(text) }
         let keys: [HIDKey] = session.protocol == .rdp ? [.leftControl, .v] : [.leftCommand, .v]
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             self?.controller.send(KeyCombination("Paste", keys))
