@@ -910,6 +910,9 @@ impl App {
             State::NeedsLogin => {
                 ui.weak("Open the Tailscale app and sign in\nto see your computers here.");
             }
+            State::Stuck => {
+                ui.weak("Tailscale isn't answering.\nRestart the Tailscale app. This list\nkeeps trying.");
+            }
             State::On(devices) if devices.is_empty() => {
                 ui.weak("No other computers yet.");
             }
