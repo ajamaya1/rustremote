@@ -90,11 +90,20 @@ impl Studio {
 
 /// A fresh vault with the sample sessions.
 fn start(mac: bool) -> Studio {
+    start_with(mac, &store::new_id().repeat(2), false)
+}
+
+fn start_with(mac: bool, password: &str, passkey: bool) -> Studio {
     let dir = store::data_dir();
     let _ = vault::lock();
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut v = Vault::create(&dir, &store::new_id().repeat(2), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap();
+    let mut v = Vault::create(&dir, password, KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap();
+    if passkey {
+        let c = v.passkey_challenge();
+        let made = crate::passkey::Created { id: vec![1; 40], secret: zeroize::Zeroizing::new([7; 32]) };
+        v.add_passkey("Made up", &c, &made).unwrap();
+    }
     *v.store_mut() = sample();
     v.save().unwrap();
     vault::install(v);
@@ -126,6 +135,7 @@ fn flows() {
         addresses(start(mac));
         logins(start(mac));
         locking(start(mac));
+        how_the_vault_unlocks(mac);
     }
     let _ = vault::lock();
 }
@@ -519,6 +529,50 @@ fn logins(mut s: Studio) {
     s.wait(0.1);
     s.typed("bob");
     assert_eq!(s.app.prompt.as_ref().unwrap().username, "bob");
+}
+
+/// Settings > Vault: another way to unlock, in every direction that needs no
+/// person at a fingerprint reader.
+fn how_the_vault_unlocks(mac: bool) {
+    const NEVER: &str = "No lock: it is always open for me on this computer";
+    let pw = store::new_id().repeat(2);
+    let mut s = start_with(mac, &pw, false);
+    s.app.select(Selection::Settings);
+    s.wait(0.1);
+    let off = || vault::with(|v| v.lock_off()).unwrap();
+    s.tap(NEVER);
+    assert!(s.sees("just this once") && !off(), "it is confirmed first");
+    s.tap("A master password");
+    assert!(!s.sees("just this once") && !off(), "picking the old one again gives up");
+    // On a Mac this would write to the login keychain.
+    if cfg!(windows) && vault::lock_off_allowed() {
+        s.tap(NEVER);
+        let at = s.find("Continue");
+        s.tap_at(egui::pos2(at.x - 200.0, at.y), 1, NONE);
+        s.typed("wrong");
+        s.tap("Continue");
+        assert!(!off() && s.sees("That password is wrong."));
+        s.tap_at(egui::pos2(at.x - 200.0, at.y), 1, NONE);
+        s.typed(&pw);
+        s.tap("Continue");
+        assert!(off() && s.sees("The vault lock is off."));
+        s.tap("A master password");
+        assert!(!off() && s.sees("The vault locks again"), "back without a question");
+    }
+    // From a passkey: a new password is chosen, checked while it is typed.
+    if crate::passkey::unavailable().is_none() {
+        let mut s = start_with(mac, &pw, true);
+        s.app.select(Selection::Settings);
+        s.wait(0.1);
+        s.tap("A master password");
+        assert!(s.sees("Choose the master password"));
+        let at = s.find("Confirm master password");
+        s.tap_at(at - vec2(0.0, 28.0), 1, NONE);
+        s.typed("too short");
+        assert!(s.sees("6 more characters needed."));
+        s.tap("Cancel");
+        assert!(!s.sees("Choose the master password") && vault::with(|v| v.has_local_passkey()).unwrap());
+    }
 }
 
 fn locking(mut s: Studio) {

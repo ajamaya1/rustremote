@@ -673,6 +673,8 @@ struct ChangePw {
     to_password: Option<ToPassword>,
     /// What is asked about passkeys belongs to the choice at the top.
     at_top: bool,
+    /// What was just asked may be below the edge of the window.
+    into_view: bool,
     /// The boxes for a new master password are open.
     changing: bool,
     /// Show what is typed in them.
@@ -903,6 +905,7 @@ fn how_it_unlocks(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
         st.at_top = true;
         if to != now {
             choose(v, st, now, to);
+            st.into_view = true;
         }
     }
     if st.off_ask {
@@ -926,6 +929,9 @@ fn how_it_unlocks(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
     if st.at_top {
         passkey_question(ui, v, st, idle);
         told(ui, &st.pk_msg);
+    }
+    if to == shown && std::mem::take(&mut st.into_view) {
+        ui.scroll_to_cursor(None);
     }
 }
 
