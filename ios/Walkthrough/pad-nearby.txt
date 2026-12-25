@@ -21,5 +21,8 @@ shot|nearby-01-connected
 narrow|on
 sleep|2
 shot|nearby-02-narrow
+tap|Back
+sleep|3
+shot|nearby-03-narrow-list
 narrow|off
 sleep|1
