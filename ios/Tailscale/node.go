@@ -2,9 +2,10 @@
 // (tsnet). It only does what the app needs: sign in, say which computers there
 // are, and connect to them.
 //
-// It takes no connections from anyone: nothing here listens on the network, not
-// even on this device alone, and "shields up" refuses what other computers of
-// the network send unasked. See docs/BUILDING-TAILSCALE.md.
+// It takes no connections from anyone. Apart from the UDP port that Tailscale's
+// encrypted traffic goes through, nothing here listens, not even on this device
+// alone, and "shields up" refuses what other computers of the network send
+// unasked. See docs/BUILDING-TAILSCALE.md.
 package main
 
 import (

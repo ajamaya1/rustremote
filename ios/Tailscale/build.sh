@@ -2,6 +2,7 @@
 # Builds the app's small Tailscale device. build-core.sh runs this, in Xcode.
 #   build.sh <iphoneos or iphonesimulator> <folder for libtailnode.a>
 #   build.sh test [go test's options]     runs its tests on this Mac
+#   build.sh stand-in <address> [Mac]     a made-up Tailscale, see standin/run
 #   build.sh licences                     writes ../RustRemote/TailscaleLicences.txt
 # See docs/BUILDING-TAILSCALE.md. Needs, from the environment or from
 # ios/Local.xcconfig:
@@ -56,6 +57,15 @@ if [ "$1" = test ]; then
     clean go vet -tags "$tags" ./labcommander/...
     clean go test -tags "$tags" "$@" ./labcommander
     exit
+fi
+
+if [ "$1" = stand-in ]; then
+    shift
+    work=$(mktemp -d)
+    fetch "$work/src"; cd "$work/src"
+    clean go build -tags "$tags" -o "$work/stand-in" ./labcommander/standin/run
+    rm -rf "$work/src"
+    exec "$work/stand-in" "$@"
 fi
 
 if [ "$1" = licences ]; then

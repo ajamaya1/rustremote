@@ -14,7 +14,7 @@ Macs open with Screen Sharing, Windows PCs with Remote Desktop, Linux with SSH. 
 - Right-click → **Save as session** to keep one.
 - Nothing from Tailscale is stored. The app asks the Tailscale program on your computer.
 
-The [iPad app](iPad#tailscale) links Tailscale in another way.
+On an iPad you [sign in once in LabCommander](iPad#tailscale). The Tailscale app isn't needed there.
 
 ## If it doesn't work
 

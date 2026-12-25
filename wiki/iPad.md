@@ -50,11 +50,14 @@ The bar at the bottom has extra keys and shortcuts. **Trackpad mode** makes your
 
 ## Tailscale
 
-The list always has a **Tailscale** section. Signing in from the app is being added; until then the section can't show your computers.
+1. Tap **Sign in to Tailscale** in the list.
+2. Sign in on Tailscale's page, as you always do.
 
-Once it works: online and offline computers are listed, one tap connects, and pulling the list down looks again.
+Your computers appear, and one tap connects. You do this once. You don't need the Tailscale app on the iPad.
 
-A computer you saved with its Tailscale address works today, with the Tailscale app on.
+- LabCommander shows as a device in your Tailscale account, as **labcommander-ipad**. It only connects out: nothing can connect to it.
+- To stop, use gear → **Tailscale** → **Sign out of Tailscale**.
+- If the Tailscale app is on, connections go through that instead.
 
 ## SSH keys
 
@@ -67,6 +70,8 @@ Windows 365, export, separate windows, company rules, and quick connect.
 ## If it doesn't work
 
 - **Nothing nearby:** tap **Allow Local Network in Settings to see computers nearby**.
-- **Tailscale is off on this iPad:** turn it on in the Tailscale app. **Hide** removes the line.
+- **Tailscale asks you to sign in again:** Tailscale does this now and then. Sign in once more.
+- **Someone who manages your Tailscale network has to approve this iPad:** ask them, or approve it yourself on Tailscale's website under **Machines**.
+- **Can't reach Tailscale:** check the internet connection. The list comes back by itself.
 - **No live video: this iPad can't show it:** the normal mode is used.
 - **That was wrong. Try again.:** check the name and password.
