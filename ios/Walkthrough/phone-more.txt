@@ -73,7 +73,7 @@ tap|Import from your computer
 pick|walk.rrexport
 wait|Password of the file
 tap|Password of the file
-type|purple ladder
+type|purple ladder seventeen
 hide
 sleep|0.5
 shot|more-phone-10-import

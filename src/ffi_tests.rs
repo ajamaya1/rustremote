@@ -368,7 +368,7 @@ fn an_export_to_try() {
         let j = json!({ "name": name, "protocol": kind, "host": "192.0.2.7", "group": folder, "username": "someone" }).to_string();
         ok(unsafe { rr_session_save(s(&j), s("not a real password")) });
     }
-    let file = vault::with(|v| vault::seal_export(&v.export_plain(true).unwrap(), "purple ladder", FAST).unwrap()).unwrap();
+    let file = vault::with(|v| vault::seal_export(&v.export_plain(true).unwrap(), "purple ladder seventeen", FAST).unwrap()).unwrap();
     std::fs::write(std::env::var("RR_EXPORT_TO").unwrap(), file).unwrap();
 }
 
