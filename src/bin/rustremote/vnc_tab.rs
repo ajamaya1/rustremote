@@ -914,7 +914,7 @@ fn spawn_connect(
         let (stream, info) = match conn() {
             Ok(v) => v,
             Err(e) => {
-                let _ = tx.send(Msg::Failed(format!("{e:#}")));
+                let _ = tx.send(Msg::Failed(session::why(&e)));
                 ctx.request_repaint();
                 return;
             }
@@ -923,7 +923,7 @@ fn spawn_connect(
         let sess = match session::start(stream, info, Some(conn)) {
             Ok(s) => s,
             Err(e) => {
-                let _ = tx.send(Msg::Failed(format!("{e:#}")));
+                let _ = tx.send(Msg::Failed(session::why(&e)));
                 ctx.request_repaint();
                 return;
             }

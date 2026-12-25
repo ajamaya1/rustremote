@@ -15,6 +15,11 @@ use crate::net::{self, NetEvent, Shared};
 use crate::rfb::{self, FixedCredentials, ServerInfo};
 use crate::tuning::Quality;
 
+/// Why a connection ended, in words for people.
+pub fn why(e: &anyhow::Error) -> String {
+    format!("{e:#}").replace("failed to fill whole buffer", "the computer closed the connection")
+}
+
 /// Re-establishes the connection (connect + handshake) after a drop.
 pub type Connector = Arc<dyn Fn() -> Result<(Link, ServerInfo)> + Send + Sync>;
 
@@ -184,7 +189,7 @@ fn supervise(link: Link, info: ServerInfo, shared: Arc<Shared>, tx: Sender<Event
                     let _ = tx.send(Event::Closed(None));
                     return;
                 }
-                let _ = tx.send(Event::Closed(Some(format!("could not reconnect: {e:#}"))));
+                let _ = tx.send(Event::Closed(Some(format!("could not reconnect: {}", why(&e)))));
                 return;
             }
         }
@@ -220,6 +225,12 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+
+    #[test]
+    fn a_closed_connection_is_said_in_plain_words() {
+        let e = std::io::Read::read_exact(&mut std::io::empty(), &mut [0]).unwrap_err();
+        assert_eq!(why(&anyhow::Error::from(e).context("logging in")), "logging in: the computer closed the connection");
+    }
 
     #[test]
     fn a_server_that_asks_for_replies_and_never_reads_ends_the_session() {

@@ -405,7 +405,7 @@ pub fn spawn_reader(stream: TcpStream, shared: Arc<Shared>, tx: Sender<NetEvent>
         let link = stream.try_clone().ok();
         let mut r = BufReader::with_capacity(1 << 17, Counted(stream, shared.clone()));
         let res = read_to_end(&mut r, &shared, &tx, &tuning, rtt, link);
-        let _ = tx.send(NetEvent::Closed(res.err().map(|e| format!("{e:#}"))));
+        let _ = tx.send(NetEvent::Closed(res.err().map(|e| crate::session::why(&e))));
     });
 }
 

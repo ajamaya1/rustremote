@@ -36,7 +36,7 @@ sleep|1
 tap|User name
 type|tester
 tap|Password
-type|test-login
+type|test-only
 tap|Connect
 sleep|8
 shot|tailscale-04-connected

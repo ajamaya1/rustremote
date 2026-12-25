@@ -64,7 +64,7 @@ pub fn usable() -> Result<MakeDecoder, String> {
 /// Runs a live session in the background, like `net::spawn_reader`.
 pub fn spawn(c: Connection, shared: Arc<Shared>, tx: Sender<NetEvent>) {
     std::thread::spawn(move || {
-        let why = link::run(c, &shared, &tx).err().map(|e| format!("{e:#}"));
+        let why = link::run(c, &shared, &tx).err().map(|e| crate::session::why(&e));
         let _ = tx.send(NetEvent::Closed(why));
     });
 }

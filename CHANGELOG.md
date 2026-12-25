@@ -39,6 +39,7 @@ What changed for people who use LabCommander (called RustRemote up to 0.6.9). Th
 - A short Cyrillic or Greek word repeated is now refused as a master password, like an English one.
 - A vault made by a newer version now says to update the app, instead of saying the vault is damaged.
 - One computer with odd details no longer empties the whole Tailscale list.
+- When a computer hangs up, the message says so in plain words.
 - What you type in a "Log in" box can no longer reach a session that is open behind it.
 - A server can't get around the limit on terminal window titles.
 - Settings from outside the app that could weaken its connections or its web pages (environment variables) are ignored.
@@ -82,6 +83,7 @@ What changed for people who use LabCommander (called RustRemote up to 0.6.9). Th
 - Bring your sessions over with Export on your computer and **Settings > Import from your computer**.
 - Settings > **Licences** lists the software of others in the app.
 - Always in landscape, over the whole screen.
+- Command+W on a real keyboard no longer closes the app with all its sessions.
 - **Sign in to Tailscale** once, on Tailscale's own page, and your computers appear. No key to make, and the Tailscale app isn't needed.
 - One tap connects through Tailscale, for VNC, Remote Desktop, SSH and live video. If the Tailscale app is on, that is used instead.
 - LabCommander shows as a device in your Tailscale account. It only connects out, and sends no activity logs. **Sign out of Tailscale** in Settings removes it.
