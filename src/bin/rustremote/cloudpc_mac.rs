@@ -410,8 +410,9 @@ define_class!(
     struct WebView;
 
     impl WebView {
-        /// The app has no Edit menu, which is what normally makes Cmd+C, Cmd+V
-        /// and so on work in a page. The page itself still gets the keys first.
+        /// The Edit menu's shortcuts are off while a session is in front (see
+        /// `rustremote::mac_menu`), and they normally make Cmd+C, Cmd+V and so on
+        /// work in a page. The page itself still gets the keys first.
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, event: &NSEvent) -> Bool {
             // SAFETY: NSView's own method, with the event it gave us.

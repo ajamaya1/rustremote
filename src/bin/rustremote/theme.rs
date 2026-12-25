@@ -14,7 +14,7 @@ use crate::{fonts, store};
 // ---------------------------------------------------------------- colours
 
 /// The app's name wherever a screen says it.
-pub const NAME: &str = "RustRemote";
+pub use rustremote::NAME;
 
 const fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
@@ -334,18 +334,12 @@ impl Look {
         std::fs::write(Self::file(), self.word())
     }
     pub fn apply(self, ctx: &egui::Context) {
-        use egui::{SystemTheme, ThemePreference, ViewportCommand};
-        let (theme, system) = match self {
-            Look::System => (ThemePreference::System, SystemTheme::SystemDefault),
-            Look::Light => (ThemePreference::Light, SystemTheme::Light),
-            Look::Dark => (ThemePreference::Dark, SystemTheme::Dark),
-        };
-        ctx.set_theme(theme);
-        // The window's own parts too. Not on Windows, where the app draws its
-        // title bar, and where this would hide a later change of the setting.
-        if cfg!(target_os = "macos") {
-            ctx.send_viewport_cmd(ViewportCommand::SetTheme(system));
-        }
+        // The Mac's own parts of the window follow this too (mac_app.rs).
+        ctx.set_theme(match self {
+            Look::System => egui::ThemePreference::System,
+            Look::Light => egui::ThemePreference::Light,
+            Look::Dark => egui::ThemePreference::Dark,
+        });
     }
 }
 

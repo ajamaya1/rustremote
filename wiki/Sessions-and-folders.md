@@ -53,3 +53,11 @@ The dot shows the state: green = connected, yellow = connecting, orange = reconn
 - The button at the top left hides or shows the session list.
 
 While you're inside a session, your keys go to the other computer, so Home screen shortcuts don't apply.
+
+## On a Mac: menus, closing and quitting
+
+- The menu bar has New Session, Import, Export, Settings, Lock Vault, full screen and more. The menus also work inside a session; their shortcuts don't, because those keys go to the other computer. Only **Cmd+Q**, **Cmd+H** and **Option+Cmd+H** always stay with your Mac.
+- **Edit** → **Copy** and **Paste** inside a session do what Cmd+C and Cmd+V do there.
+- Closing the window doesn't end anything: RustRemote and its open sessions keep running. Click its Dock icon to get the window back.
+- **Quit** ends open sessions, so it asks first.
+- The window comes back where you left it.

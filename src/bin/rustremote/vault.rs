@@ -264,12 +264,12 @@ struct Parsed<'a> {
 
 /// The `N` bytes at `at`.
 fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], OpenError> {
-    bytes.get(at..).and_then(|b| b.first_chunk()).copied().ok_or(OpenError::Corrupt("not a RustRemote vault"))
+    bytes.get(at..).and_then(|b| b.first_chunk()).copied().ok_or(OpenError::Corrupt("it isn't a vault"))
 }
 
 fn parse(bytes: &[u8]) -> Result<Parsed<'_>, OpenError> {
     if bytes.len() < HEADER_LEN + 16 || &bytes[..4] != MAGIC {
-        return Err(OpenError::Corrupt("not a RustRemote vault"));
+        return Err(OpenError::Corrupt("it isn't a vault"));
     }
     parse_body(bytes)
 }
@@ -450,7 +450,7 @@ struct Parsed2<'a> {
 }
 
 fn parse2(bytes: &[u8]) -> Result<Parsed2<'_>, OpenError> {
-    let bad = OpenError::Corrupt("not a RustRemote vault");
+    let bad = OpenError::Corrupt("it isn't a vault");
     if bytes.len() < 8 || &bytes[..4] != MAGIC2 {
         return Err(bad);
     }
@@ -789,7 +789,7 @@ pub fn open_export(bytes: &[u8], password: &str, code: Option<&str>) -> Result<I
         })?);
     }
     if bytes.len() < HEADER_LEN + 16 || (&bytes[..4] != EXPORT_MAGIC && &bytes[..4] != MAGIC) {
-        bail!("That isn't a RustRemote export, or it is damaged.");
+        bail!("That isn't an export of {}, or it is damaged.", rustremote::NAME);
     }
     let damaged = |e: OpenError| match e {
         OpenError::BadPassword => anyhow!("Wrong password (or the file has been modified)."),
@@ -801,7 +801,7 @@ pub fn open_export(bytes: &[u8], password: &str, code: Option<&str>) -> Result<I
 }
 
 fn import_from(plain: &[u8]) -> Result<Import> {
-    let p: PayloadOwned = serde_json::from_slice(plain).map_err(|_| anyhow!("This file comes from a newer version of RustRemote. Update RustRemote here first."))?;
+    let p: PayloadOwned = serde_json::from_slice(plain).map_err(|_| anyhow!("This file comes from a newer version of {}. Update this one first.", rustremote::NAME))?;
     let mut i = Import { store: p.store, secrets: p.secrets };
     i.clean();
     Ok(i)

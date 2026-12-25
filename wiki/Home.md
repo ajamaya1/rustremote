@@ -41,4 +41,4 @@ Most things work the same. These are the differences today:
 | "Send keys" menu in RDP | Yes | Yes |
 | Phone or security key as a passkey | Yes | No |
 | Open sessions in separate windows | Yes | No, always tabs |
-| Company rules (Group Policy) | Yes | No |
+| Company rules | Yes (Group Policy, Intune) | Yes (configuration profile) |

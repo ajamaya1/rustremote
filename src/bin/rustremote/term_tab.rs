@@ -16,7 +16,7 @@ use crate::conpty::{self, Pty};
 use crate::launch::{self, ResolvedCreds};
 use crate::store::Session;
 use crate::tabs::{TabHost, TabSession, TabStatus};
-use rustremote::osc_cap::OscCap;
+use rustremote::{osc_cap::OscCap, NAME};
 
 const SCROLLBACK: usize = 5000;
 const MAX_ATTEMPTS: u32 = 30;
@@ -470,7 +470,7 @@ fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
             Ok(p) => p,
             Err(e) => {
                 let msg = format!("could not start: {e}");
-                sh.print(&ctx, &format!("\r\n\x1b[31m[RustRemote] {msg}\x1b[0m\r\n"));
+                sh.print(&ctx, &format!("\r\n\x1b[31m[{NAME}] {msg}\x1b[0m\r\n"));
                 sh.set_status(TabStatus::Closed(Some(msg.clone())));
                 sh.log(msg);
                 return;
@@ -509,9 +509,9 @@ fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
         }
         match decide(code, cfg.auto_reconnect, attempt, problem, was_connected) {
             Next::Done(reason) => {
-                sh.print(&ctx, &format!("\r\n\x1b[33m[RustRemote] SSH ended (exit code {code}).\x1b[0m\r\n"));
+                sh.print(&ctx, &format!("\r\n\x1b[33m[{NAME}] SSH ended (exit code {code}).\x1b[0m\r\n"));
                 if let Some(r) = &reason {
-                    sh.print(&ctx, &format!("\x1b[33m[RustRemote] {r}\x1b[0m\r\n"));
+                    sh.print(&ctx, &format!("\x1b[33m[{NAME}] {r}\x1b[0m\r\n"));
                     sh.log(r.clone());
                 }
                 sh.set_status(TabStatus::Closed(reason));
@@ -523,7 +523,7 @@ fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
                 let wait = backoff(attempt);
                 let why = problem.unwrap_or(Problem::Lost).message();
                 sh.log(why.to_string());
-                sh.print(&ctx, &format!("\r\n\x1b[33m[RustRemote] Connection failed or lost \u{2013} reconnecting in {wait} s (attempt {attempt})\u{2026}\r\n[RustRemote] {why}\x1b[0m\r\n"));
+                sh.print(&ctx, &format!("\r\n\x1b[33m[{NAME}] Connection failed or lost \u{2013} reconnecting in {wait} s (attempt {attempt})\u{2026}\r\n[{NAME}] {why}\x1b[0m\r\n"));
                 sh.set_status(TabStatus::Reconnecting(format!("attempt {attempt}/{MAX_ATTEMPTS}")));
                 let until = Instant::now() + Duration::from_secs(wait);
                 while Instant::now() < until {

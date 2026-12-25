@@ -76,9 +76,11 @@ fn main() {
         }
     };
     launch::forget_leftover_passwords();
+    #[cfg(target_os = "macos")]
+    rustremote::mac_menu::before_start();
 
-    if let Err(e) = eframe::run_native("RustRemote", window_options(), Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
-        eprintln!("RustRemote failed to start: {e}");
+    if let Err(e) = eframe::run_native(theme::NAME, window_options(), Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
+        eprintln!("{} failed to start: {e}", theme::NAME);
     }
 }
 
@@ -123,19 +125,22 @@ fn claim_data_dir(dir: &std::path::Path, wait: std::time::Duration) -> Result<Op
     }
 }
 
-const ALREADY_RUNNING: &str = "RustRemote is already running. Switch to the window that is open.";
+fn already_running() -> String {
+    format!("{} is already running. Switch to the window that is open.", theme::NAME)
+}
 
 #[cfg(windows)]
 fn tell_already_running() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND};
     let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (t, c) = (w(ALREADY_RUNNING), w("RustRemote"));
+    let (t, c) = (w(&already_running()), w(theme::NAME));
     unsafe { MessageBoxW(0 as _, t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND) };
 }
 #[cfg(not(windows))]
 fn tell_already_running() {
-    eprintln!("{ALREADY_RUNNING}");
-    rfd::MessageDialog::new().set_title("RustRemote").set_description(ALREADY_RUNNING).show();
+    let text = already_running();
+    eprintln!("{text}");
+    rfd::MessageDialog::new().set_title(theme::NAME).set_description(text).show();
 }
 
 /// SSH_ASKPASS helper. Passwords/passphrases come from the credential store
@@ -147,7 +152,7 @@ fn askpass(key: &str, prompt: &str) -> i32 {
     let key_file = std::env::var(launch::ASKPASS_KEY_ENV).ok();
     match launch::askpass_kind(prompt, host.as_deref(), key_file.as_deref()) {
         launch::Askpass::HostKey => {
-            let yes = confirm_dialog("RustRemote - new SSH host key", prompt);
+            let yes = confirm_dialog(&format!("{} - new SSH host key", theme::NAME), prompt);
             if !yes {
                 launch::askpass_stop(id);
             }

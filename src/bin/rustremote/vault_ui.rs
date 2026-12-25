@@ -35,7 +35,7 @@ pub fn take_notice() -> Option<String> {
 
 /// Locks the vault. If an edit couldn't be saved, that is told after the next
 /// unlock.
-fn save_and_lock(g: &mut Option<Vault>) {
+pub fn save_and_lock(g: &mut Option<Vault>) {
     if let Err(e) = vault::lock_in(g) {
         *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Your last edit was lost: it couldn't be saved when the vault locked ({e:#})."));
     }

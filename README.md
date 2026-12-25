@@ -284,7 +284,7 @@ msiexec /i RustRemote-0.5.3-x64.msi /qn /norestart
 msiexec /x RustRemote-0.5.3-x64.msi /qn /norestart
 ```
 
-`deploy/RustRemote.admx` and `deploy/en-US/RustRemote.adml` add RustRemote's policies to Group Policy (copy them to `C:\Windows\PolicyDefinitions` or the central store) or Intune (import both files). They can cap the auto-lock time, turn off "Unlock with Windows", exporting and password saving, require valid RDP certificates, and block clipboard sharing, VNC to the internet, old SSH algorithms and update checks. The policies apply to the Windows version.
+`deploy/RustRemote.admx` and `deploy/en-US/RustRemote.adml` add RustRemote's policies to Group Policy (copy them to `C:\Windows\PolicyDefinitions` or the central store) or Intune (import both files). They can cap the auto-lock time, turn off "Unlock with Windows", exporting and password saving, require valid RDP certificates, and block clipboard sharing, VNC to the internet, old SSH algorithms and update checks. On a Mac the same rules come from a configuration profile: `deploy/RustRemote.mobileconfig` is a sample with every rule off.
 
 To sign the programs and the installer with your own code signing certificate: `.\release.ps1 -SignThumbprint <thumbprint>`.
 

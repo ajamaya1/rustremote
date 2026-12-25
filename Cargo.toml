@@ -17,6 +17,11 @@ path = "src/bin/rustvnc.rs"
 name = "rustremote"
 path = "src/bin/rustremote/main.rs"
 
+# Needs the main thread, which the usual test harness doesn't give.
+[[test]]
+name = "mac_menu"
+harness = false
+
 [dependencies]
 anyhow = "1"
 minifb = "0.27"
@@ -69,13 +74,12 @@ ironrdp-tls = "0.3"
 keyring = { version = "3", features = ["apple-native"] }
 rfd = { version = "0.15", default-features = false }
 
-# Windows 365 on a Mac: Apple's own web view (WebKit), part of macOS. And
-# AppKit, to move the window's three buttons.
+# The menu bar and window, and Windows 365 in Apple's own web view (WebKit).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSUserInterfaceItemIdentification", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSHTTPCookie", "NSRunLoop", "NSString", "NSThread", "NSTimer", "NSURL", "NSURLRequest", "NSURLResponse", "NSUUID", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSUserInterfaceItemIdentification", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSHTTPCookie", "NSNotification", "NSRunLoop", "NSString", "NSThread", "NSTimer", "NSURL", "NSURLRequest", "NSURLResponse", "NSUUID", "NSUserDefaults", "NSValue"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
 [dev-dependencies]

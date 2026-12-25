@@ -13,7 +13,7 @@ Open sessions are closed by the restart. An edit you haven't saved is saved firs
 
 Your vault and settings are **not touched**.
 
-No button? Your organization may have [turned update checks off](Group-policy) (Windows).
+No button? Your organization may have [turned update checks off](Group-policy).
 
 ## How you're protected
 

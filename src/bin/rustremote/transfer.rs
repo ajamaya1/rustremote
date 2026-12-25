@@ -151,18 +151,28 @@ impl Transfer {
         let blocked = rustremote::policy::get().no_export;
         theme::row(ui, "Export", "Saves your sessions, credentials and passwords to one encrypted file that also opens on a Mac or another PC.", 110.0, |ui| {
             if ui.add_enabled(!blocked, Button::new(Kind::Normal, "Export…")).on_disabled_hover_text("Turned off by your organization.").clicked() {
-                (self.error, self.shown) = (None, false);
-                self.step = Some(Step::Export(ExportForm { with_passwords: true, ..Default::default() }));
+                self.ask_export();
             }
         });
         theme::line(ui);
         theme::row(ui, "Import", "From an export, or a copy of another vault.", 110.0, |ui| {
             if theme::button(ui, Kind::Normal, "Import…").clicked() {
-                (self.error, self.shown) = (None, false);
-                self.pick = Some(Pick::Open);
+                self.ask_import();
             }
         });
         theme::line(ui);
+    }
+
+    pub fn ask_export(&mut self) {
+        if !rustremote::policy::get().no_export {
+            (self.error, self.shown) = (None, false);
+            self.step = Some(Step::Export(ExportForm { with_passwords: true, ..Default::default() }));
+        }
+    }
+
+    pub fn ask_import(&mut self) {
+        (self.error, self.shown) = (None, false);
+        self.pick = Some(Pick::Open);
     }
 
     /// Draws the dialogs. Returns a message once an import has changed the vault.
@@ -316,7 +326,7 @@ impl Transfer {
                 }
             }
             Pick::Save => {
-                let picked = d.set_title("Export to").add_filter("Export", &[EXT]).set_file_name(format!("RustRemote.{EXT}")).save_file();
+                let picked = d.set_title("Export to").add_filter("Export", &[EXT]).set_file_name(format!("{}.{EXT}", theme::NAME)).save_file();
                 if let Some(p) = picked {
                     self.start_export(p, ctx);
                 }
