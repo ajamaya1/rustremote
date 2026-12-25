@@ -226,7 +226,7 @@ fn spawn(mut cmd: Command, stdin_data: Zeroizing<String>, s: &Session) -> Result
 pub fn launch_vnc(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
     // The separate window only has the standard mode, which doesn't encrypt the
     // screen. Never use it instead of the one asked for.
-    if cfg!(windows) && s.vnc.live {
+    if s.vnc.live {
         bail!("Live video only works in tabs, so nothing was sent. Turn on opening sessions in tabs (Settings), or turn Live video off for this session.");
     }
     let exe = std::env::current_exe().context("locating rustremote.exe")?;
@@ -1222,12 +1222,10 @@ mod security_tests {
 
     #[test]
     fn live_video_never_falls_back_to_a_separate_window() {
-        if cfg!(windows) {
-            let mut s = Session { host: "mac.invalid".into(), ..Session::default() };
-            s.vnc.live = true;
-            let e = launch_vnc(&s, &creds("me", "x")).err().expect("refused").to_string();
-            assert!(e.contains("nothing was sent"), "{e}");
-        }
+        let mut s = Session { host: "mac.invalid".into(), ..Session::default() };
+        s.vnc.live = true;
+        let e = launch_vnc(&s, &creds("me", "x")).err().expect("refused").to_string();
+        assert!(e.contains("nothing was sent"), "{e}");
     }
 
     #[test]

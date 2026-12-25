@@ -669,7 +669,7 @@ impl VncTab {
     pub fn start(s: &StoredSession, c: &ResolvedCreds, ctx: &Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let live = s.vnc.live && cfg!(windows);
+        let live = s.vnc.live && rustremote::hp::SUPPORTED;
         let log = Arc::new(Mutex::new(vec![format!("Connecting to {}:{} ...", s.host, s.port)]));
         spawn_connect(
             s.host.clone(),
