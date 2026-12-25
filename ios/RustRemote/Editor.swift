@@ -21,7 +21,7 @@ struct Editor: View {
                 }
                 .padding(.top, 2).padding(.bottom, 22)
                 Fields(session: $session, password: $password)
-                HStack(spacing: 18) {
+                HStack(spacing: 14) {
                     if session.isSaved {
                         Button("Delete") { deleting = session }.foregroundStyle(Look.red)
                         Button("Duplicate") { model.duplicate(session) }.foregroundStyle(Look.ink)
@@ -29,10 +29,10 @@ struct Editor: View {
                     Spacer(minLength: 0)
                     Button("Save") { if let s = save() { model.selection = s.id } }
                         .foregroundStyle(Look.ink2).disabled(!canSave).opacity(canSave ? 1 : 0.45)
-                    Button("Connect") { connect() }.buttonStyle(MainButton())
+                    Button("Connect") { connect() }.buttonStyle(MainButton()).layoutPriority(1)
                         .disabled(session.host.trimmed.isEmpty)
                 }
-                .lineLimit(1).frame(minHeight: 44).padding(.top, 28)
+                .lineLimit(1).fixedSize(horizontal: false, vertical: true).minimumScaleFactor(0.8).frame(minHeight: 44).padding(.top, 28)
             }
             .frame(maxWidth: 600)
             .padding(.horizontal, 20).padding(.vertical, 16)
@@ -122,7 +122,7 @@ struct Fields: View {
                     Button("New folder", systemImage: "folder.badge.plus") { (folder, isNaming) = ("", true) }
                 }
             }
-            line("Host") { TextField("Host", text: $session.host, prompt: Text("Name or address")).keyboardType(.URL).secret(.URL).softField() }
+            line("Host") { TextField("Host", text: $session.host, prompt: Text("Name or address")).keyboardType(.URL).exact().softField() }
             if isPublic {
                 note("That looks like an address on the open internet. VNC is not encrypted, so use Tailscale or another VPN.")
             }
@@ -135,10 +135,10 @@ struct Fields: View {
                 }
             }
             if session.credentialId == nil {
-                line("User name") { TextField("User name", text: $session.username, prompt: Text("Ask when connecting")).secret(.username).softField() }
+                line("User name") { TextField("User name", text: $session.username, prompt: Text("Ask when connecting")).exact().softField() }
                 line("Password") {
                     HStack {
-                        SecureField("Password", text: $password, prompt: Text(session.hasPassword ? "Saved" : "Ask when connecting")).secret(.password)
+                        SecureField("Password", text: $password, prompt: Text(session.hasPassword ? "Saved" : "Ask when connecting")).secret()
                         if session.hasPassword {
                             Button("Forget") {
                                 model.forgetPassword(session)

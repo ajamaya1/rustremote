@@ -16,7 +16,11 @@ xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.5 -
 sim terminate "$device" $id >/dev/null
 [ -n "${KEEP:-}" ] || sim uninstall "$device" $id
 sim install "$device" "$app"
-SIMCTL_CHILD_WALK_DIR="$WALK_DIR" SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$WALK_DIR/walk.dylib" sim launch "$device" $id
+# In brackets, so that no other app gets the helper too.
+(
+    export SIMCTL_CHILD_WALK_DIR="$WALK_DIR" SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$WALK_DIR/walk.dylib"
+    sim launch "$device" $id
+)
 n=0
 while [ $n -lt ${LIMIT:-1800} ]; do
     if [ -f "$WALK_DIR/ask" ]; then

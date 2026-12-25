@@ -207,9 +207,9 @@ struct LoginSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Use a name and password from that Mac.").foregroundStyle(Look.ink2)
-                    TextField("User name", text: $username).secret(.username).softField()
+                    TextField("User name", text: $username).exact().softField()
                         .focused($focus, equals: 0).submitLabel(.next).onSubmit { focus = 1 }
-                    SecureField("Password", text: $password).secret(.password).softField()
+                    SecureField("Password", text: $password).secret().softField()
                         .focused($focus, equals: 1).submitLabel(.go).onSubmit(connect)
                     if question.canRemember { Toggle("Remember", isOn: $remember).tint(Look.accent) }
                 }

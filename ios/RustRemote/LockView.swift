@@ -23,14 +23,14 @@ struct LockView: View {
                     : needsCode ? "This vault needs its passkey, or your master password and the recovery code." : "Enter your master password.")
                     .foregroundStyle(Look.ink2).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
 
-                SecureField("Master password", text: $password).secret(isNew ? .newPassword : .password).softField()
+                SecureField("Master password", text: $password).secret().softField()
                     .focused($focus, equals: .password).submitLabel(isNew || needsCode ? .next : .go).onSubmit(next)
                 if isNew {
-                    SecureField("Same password again", text: $again).secret(.newPassword).softField()
+                    SecureField("Same password again", text: $again).secret().softField()
                         .focused($focus, equals: .again).submitLabel(.go).onSubmit(go)
                 }
                 if needsCode {
-                    TextField("Recovery code", text: $code).secret(.oneTimeCode).softField()
+                    TextField("Recovery code", text: $code).secret().softField()
                         .focused($focus, equals: .code).submitLabel(.go).onSubmit(go)
                 }
                 if let problem = error ?? hint { Text(problem).font(.callout).foregroundStyle(error == nil ? Look.ink3 : Look.red) }

@@ -34,10 +34,12 @@ extension View {
             .background(Look.field, in: .rect(cornerRadius: 10))
     }
 
-    /// The master password and other secrets: nothing learns or suggests them.
-    func secret(_ type: UITextContentType) -> some View {
-        textContentType(type).autocorrectionDisabled().textInputAutocapitalization(.never)
-    }
+    /// Names, addresses and passwords: no corrections, and no capitals.
+    func exact() -> some View { autocorrectionDisabled().textInputAutocapitalization(.never) }
+
+    /// Passwords. Marked as a one-time code, or iOS offers to save each of them
+    /// in its own Passwords app, on top of everything. They belong in the vault.
+    func secret() -> some View { textContentType(.oneTimeCode).exact() }
 }
 
 /// The one filled button on a page.

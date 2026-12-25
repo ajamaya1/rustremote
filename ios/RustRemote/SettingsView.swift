@@ -115,7 +115,7 @@ private struct TailscaleSettings: View {
                         Text("3. Copy the client secret and paste it here.")
                     }
                     .foregroundStyle(Look.ink2)
-                    SecureField("Client secret", text: $key).secret(.password).softField().submitLabel(.done).onSubmit(save)
+                    SecureField("Client secret", text: $key).secret().softField().submitLabel(.done).onSubmit(save)
                     Button("Save", action: save).buttonStyle(MainButton()).disabled(key.trimmed.isEmpty)
                     Text("Tailscale must also be on, on this \(Device.name), to connect to them.").font(.footnote).foregroundStyle(Look.ink2)
                 }
@@ -140,8 +140,8 @@ private struct LoginEditor: View {
             ScrollView {
                 VStack(spacing: 12) {
                     TextField("Name", text: $login.name, prompt: Text("Name, such as Office")).softField()
-                    TextField("User name", text: $login.username).secret(.username).softField()
-                    SecureField("Password", text: $password, prompt: Text(login.hasPassword ? "Password (saved)" : "Password")).secret(.password).softField()
+                    TextField("User name", text: $login.username).exact().softField()
+                    SecureField("Password", text: $password, prompt: Text(login.hasPassword ? "Password (saved)" : "Password")).secret().softField()
                 }
                 .padding(24)
             }
@@ -196,8 +196,8 @@ struct ImportView: View {
                         }
                     } else {
                         Text("Enter the password you chose when you exported it.").foregroundStyle(Look.ink2)
-                        SecureField("Password of the file", text: $password).secret(.password).softField().submitLabel(.go).onSubmit(open)
-                        if needsCode { TextField("Recovery code", text: $code).secret(.oneTimeCode).softField() }
+                        SecureField("Password of the file", text: $password).secret().softField().submitLabel(.go).onSubmit(open)
+                        if needsCode { TextField("Recovery code", text: $code).secret().softField() }
                     }
                     if let error { Text(error).font(.callout).foregroundStyle(Look.red) }
                     if isBusy { ProgressView() }
