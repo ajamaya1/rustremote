@@ -136,7 +136,11 @@ func TestSigningIn(t *testing.T) {
 		t.Errorf("%+v", v)
 	}
 	d = start(t, folder, n)
-	v = until(t, d, "list after a restart", running)
+	for v = d.Wait(0, 0); !running(v); v = d.Wait(v.Seq, 5*time.Second) {
+		if v.State != "NoState" && v.State != "Starting" || v.Problem != "" {
+			t.Fatalf("%+v", v)
+		}
+	}
 	d.Close()
 
 	// What it leaves behind: no logs, only for the owner of the files.
@@ -304,7 +308,7 @@ func TestConnections(t *testing.T) {
 		}
 	}
 	t.Logf("round trip %d us", d.RTT(ip.String()))
-	d.Wake()
+	d.Wake("en0")
 	c.Write([]byte("after"))
 	b := make([]byte, 5)
 	c.SetReadDeadline(time.Now().Add(20 * time.Second))

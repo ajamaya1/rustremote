@@ -27,6 +27,7 @@ import (
 	"tailscale.com/envknob"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/net/netmon"
 	"tailscale.com/net/tsaddr"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
@@ -381,8 +382,13 @@ func (n *Node) SignOut(d time.Duration) error {
 }
 
 // Wake is for after a sleep and for a change of network: iPadOS may have taken
-// the sockets away meanwhile.
-func (n *Node) Wake() {
+// the sockets away meanwhile. way is the network interface that is used now, or
+// "" if not known; iPadOS tells the app more reliably than Tailscale finds out.
+func (n *Node) Wake(way string) {
+	netmon.UpdateLastKnownDefaultRouteInterface(way)
+	if m, ok := n.s.Sys().NetMon.GetOK(); ok {
+		m.InjectEvent()
+	}
 	n.mu.Lock()
 	n.began = time.Now()
 	n.mu.Unlock()

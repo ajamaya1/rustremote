@@ -2,3 +2,8 @@ module RustRemoteCore {
     header "rustremote.h"
     export *
 }
+
+module TailscaleNode {
+    header "tailnode.h"
+    export *
+}

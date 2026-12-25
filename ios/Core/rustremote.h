@@ -62,13 +62,16 @@ RrReply rr_import_apply(uint64_t id, bool replace);
 void rr_import_close(uint64_t id);
 
 // Computers on the user's Tailscale network
-// Sends one HTTPS request, waits for it and returns the status (0: no answer).
-// post and bearer may have no data: then it is a GET, or without that header.
-typedef uint16_t (*RrWeb)(void *context, RrStr url, RrStr post, RrStr bearer, uint32_t timeout_seconds, void *answer);
-bool rr_answer_add(void *answer, RrStr part);  // only inside RrWeb
-RrReply rr_tailnet_set_key(RrStr key);
-RrReply rr_tailnet_state(void);
-RrReply rr_tailnet_refresh(RrStr own, bool by_hand, RrWeb web, void *context);  // slow
+// Through the app's own Tailscale device (tailnode.h describes the calls), when
+// the Tailscale app isn't on. NULL: not any more. always: for tests, even if it is.
+typedef struct {
+    int32_t (*dial)(const char *host, uint16_t port, int32_t milliseconds, int32_t socket, char *address);
+    int32_t (*udp)(const char *host, uint16_t own, uint16_t port, int32_t socket);
+    void (*udp_end)(int32_t number);
+    int64_t (*rtt)(const char *host);
+} RrNode;
+void rr_tailnet_through(const RrNode *_Nullable node, bool always);
+RrReply rr_tailnet_list(RrStr said);  // what lc_node_wait said
 RrReply rr_nearby(RrStr heard, RrStr known);
 
 // Connections that show a screen

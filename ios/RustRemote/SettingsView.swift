@@ -39,7 +39,7 @@ struct SettingsView: View {
                     Button("New login") { editing = Login() }
                 } header: { Text("Shared logins") } footer: { Text("One name and password for several sessions.") }
                 Section {
-                    if model.tailnet.hasKey {
+                    if model.tailnet.isLinked {
                         NavigationLink("Tailscale") { TailscaleSettings() }
                     } else {
                         Button("Sign in to Tailscale") {
@@ -47,7 +47,7 @@ struct SettingsView: View {
                             dismiss()
                         }
                     }
-                } footer: { Text(model.tailnet.hasKey ? "Your Tailscale computers show in the list." : "Shows the computers on your Tailscale network in the list.") }
+                } footer: { Text(model.tailnet.isLinked ? "Your Tailscale computers show in the list." : "Shows the computers on your Tailscale network in the list. You don't need the Tailscale app.") }
                 Section {
                     Button("Import from your computer") { isPicking = true }
                 } footer: { Text("In the app on your computer, choose Export. Then save the file to iCloud Drive, or send it here with AirDrop.") }

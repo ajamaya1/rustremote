@@ -127,9 +127,9 @@ func lc_node_sign_out(milliseconds C.int) C.int {
 }
 
 //export lc_node_wake
-func lc_node_wake() {
+func lc_node_wake(way *C.char) {
 	if n, _ := current(); n != nil {
-		n.Wake()
+		n.Wake(C.GoString(way))
 	}
 }
 

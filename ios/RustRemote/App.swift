@@ -37,12 +37,16 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         cover = w
     }
 
-    func sceneDidEnterBackground(_ scene: UIScene) { model.lock() }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        model.lock()
+        model.tailscale.hide(isNeeded: !model.connections.isEmpty)
+    }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         cover?.isHidden = true
         cover = nil
         model.isActive = true
+        model.tailscale.show()
     }
 }
 

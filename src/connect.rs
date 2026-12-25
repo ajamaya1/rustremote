@@ -98,9 +98,10 @@ fn check_addresses(ip: std::net::IpAddr, local: std::net::IpAddr, allow_public: 
     // Tailscale when the connection actually leaves from a Tailscale address.
     if let Some(range) = tailscale_range(ip) {
         if tailscale_range(local) != Some(range) {
+            let fix = if cfg!(target_os = "ios") { "Sign in to Tailscale in the list" } else { "Turn Tailscale on" };
             return Err(anyhow!(
                 "security check: Tailscale is off. {ip} is a Tailscale address, but this connection would go over \
-                 the ordinary network, where someone else can answer for it. Turn Tailscale on. To override, turn \
+                 the ordinary network, where someone else can answer for it. {fix}. To override, turn \
                  on \"Allow unencrypted VNC over the internet\" for this session"
             ));
         }

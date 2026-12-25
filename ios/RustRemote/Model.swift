@@ -128,7 +128,7 @@ struct Login: Decodable, Identifiable, Hashable {
 }
 
 /// What Tailscale says is on the user's network.
-struct Tailnet: Decodable {
+struct Tailnet {
     struct Computer: Decodable, Identifiable {
         var name: String
         var host: String
@@ -140,8 +140,7 @@ struct Tailnet: Decodable {
         /// As a session that isn't saved, so no saved password is used for it.
         var session: Session { Session(id: id, name: name, protocol: `protocol`, host: host, port: `protocol`.port) }
     }
-    var hasKey = false
-    var problem: String?
+    var isLinked = false
     var computers: [Computer] = []
 
     var count: String {
@@ -198,8 +197,7 @@ final class Model {
     private(set) var sessions: [Session] = []
     private(set) var logins: [Login] = []
     private(set) var tailnet = Tailnet()
-    private(set) var isAskingTailscale = false
-    private(set) var isTailscaleOff = false
+    let tailscale = TailscaleDevice()
     let nearby = Nearby()
     /// Good news, shown for a moment.
     private(set) var notice: String?
@@ -221,6 +219,9 @@ final class Model {
         Self.protectFiles()
         rr_start()
         vault = Self.readState()
+        tailscale.changed = { [weak self] in self?.readTailnet() }
+        tailscale.tell = { [weak self] in self?.tell($0) }
+        tailscale.warn = { [weak self] in self?.message = $0 }
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.lockWhenIdle() }
         }
@@ -274,7 +275,6 @@ final class Model {
     private func opened() {
         lastTouch = Date()
         refresh()
-        askTailscale()
         for c in connections.values { c.wake() }
     }
 
@@ -397,17 +397,13 @@ final class Model {
     /// What a computer nearby can't be called too, or it would be there twice.
     private var knownHosts: [String] { sessions.map(\.host) + tailnet.computers.flatMap(\.knownAs) }
 
+    /// Names of computers are as secret as the list: not while it is locked.
     private func readTailnet() {
-        setTailnet((try? Core.decode(Tailnet.self, Core.take(rr_tailnet_state()))) ?? Tailnet())
+        guard isOpen else { return }
+        setTailnet(Tailnet(isLinked: tailscale.link != .none, computers: tailscale.computers))
     }
 
-    /// The hook for the one-time sign-in (branch `ipad-signin`): shows it, and
-    /// ends in `setTailnet` and `tell`.
-    func signInToTailscale() { message = "Signing in to Tailscale is not in this version yet." }
-
-    func signOutOfTailscale() {
-        attempt { try Core.take(Core.with("") { rr_tailnet_set_key($0) }) }
-    }
+    func signInToTailscale() { tailscale.signIn() }
 
     /// Shows good news for a moment.
     func tell(_ news: String) {
@@ -416,18 +412,6 @@ final class Model {
         Task {
             try? await Task.sleep(for: .seconds(5))
             if notice == news { notice = nil }
-        }
-    }
-
-    /// The core decides whether it is time to.
-    func askTailscale(byHand: Bool = false) {
-        guard tailnet.hasKey, !isAskingTailscale else { return }
-        isTailscaleOff = !TailscaleWeb.isOn()
-        isAskingTailscale = true
-        Task {
-            _ = try? await Core.away { try TailscaleWeb.refresh(byHand: byHand) }
-            isAskingTailscale = false
-            if isOpen { readTailnet() }
         }
     }
 
