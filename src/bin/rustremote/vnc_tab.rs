@@ -1548,7 +1548,7 @@ mod tests {
             read_n(&mut s, 20);
             let hdr = read_n(&mut s, 4);
             read_n(&mut s, u16::from_be_bytes([hdr[2], hdr[3]]) as usize * 4);
-            read_n(&mut s, 10);
+            // Keys may come before the first request for a picture: all of it is recorded.
             let mut msg = vec![0u8, 0, 0, 1, 0, 0, 0, 0, 0, 8, 0, 4];
             msg.extend_from_slice(&0i32.to_be_bytes());
             for _ in 0..32 {
