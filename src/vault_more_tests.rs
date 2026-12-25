@@ -185,3 +185,15 @@ fn one_short_word_repeated_is_refused_in_every_script() {
     assert!(check_new_password("чайникЧайникЧАЙНИКчай").is_err(), "capitals, and cut off part way");
     assert!(check_new_password("чайникворотаболото").is_ok(), "different words of the same length");
 }
+
+#[test]
+fn a_loosely_typed_code_still_learns_that_the_vault_is_newer() {
+    let code = new_recovery_code();
+    let salt = [7u8; 16];
+    let key = derive_key(&code, &salt, FAST).unwrap();
+    let d = Dir::with(&encrypt(MAGIC, &key, FAST, &salt, NEW_KIND.as_bytes()).unwrap());
+    let loose = code.to_lowercase().replace('-', " ");
+    assert!(matches!(crate::unlock::open_typed(&d.0, &loose, None), Err(OpenError::Newer)));
+    let why = crate::unlock::open_export(&d.file(), &loose, None).err().unwrap().to_string();
+    assert!(why.contains("newer version"), "{why}");
+}
