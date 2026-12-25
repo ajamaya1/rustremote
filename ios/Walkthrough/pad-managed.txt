@@ -1,0 +1,39 @@
+# The organisation's rules. Put them in before starting (the app must be
+# installed), and keep the app for run.sh:
+#   xcrun simctl spawn <device> defaults write com.ajamaya.rustremote com.apple.configuration.managed -dict DisableClipboard -bool true DisablePasswordSaving -bool true MaxAutoLockMinutes -int 5
+#   KEEP=1 sh run.sh <device> <app> pad-managed.txt <pictures>
+enroll
+sleep|1
+wait|Make your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Make vault
+wait|Not now
+tap|Not now
+wait|No sessions yet
+tap|Settings
+sleep|1
+wait|Some settings are managed by your organization.
+wait|The vault locks after 5 minutes or less.
+wait|Passwords and SSH keys are not saved.
+wait|The clipboard is not shared.
+wait|After 5 minutes
+shot|managed-01-settings
+tap|Done
+sleep|1
+tap|New session
+wait|Cancel
+tap|Mac mini
+type|Test Mac
+tap|Name or address
+type|127.0.0.1
+hide
+sleep|0.6
+wait|Your organization's policy doesn't allow this.
+tap|More
+sleep|1
+touch|0.4|0.5|0.75|0.5|0.3
+sleep|1
+shot|managed-02-new-session

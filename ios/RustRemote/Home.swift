@@ -302,7 +302,7 @@ struct LoginSheet: View {
                         .focused($focus, equals: 0).submitLabel(.next).onSubmit { focus = 1 }
                     SecureField("Password", text: $password).secret().softField()
                         .focused($focus, equals: 1).submitLabel(.go).onSubmit(connect)
-                    if canRemember || !isSaved { Toggle(isSaved ? "Remember" : "Save in my list", isOn: $remember).tint(Look.accent) }
+                    if !Managed.rules.noSavedPasswords, canRemember || !isSaved { Toggle(isSaved ? "Remember" : "Save in my list", isOn: $remember).tint(Look.accent) }
                 }
                 .padding(24)
             }
@@ -328,7 +328,7 @@ struct LoginSheet: View {
         Task {
             try? await Task.sleep(for: .milliseconds(60))
             dismiss()
-            if !isSaved, remember {
+            if !isSaved, remember, !Managed.rules.noSavedPasswords {
                 var s = model.savable(question.session)
                 s.username = name
                 guard let id = model.save(s, password: secret), let saved = model.session(id) else { return }

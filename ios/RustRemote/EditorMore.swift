@@ -22,8 +22,9 @@ extension Fields {
         pick("Connection", "How fast the line is.", $session.vnc.quality, Words.now.qualities)
         option("Live video", "For Macs with Apple silicon. Needs your Mac user name. Off: the standard VNC mode.", $session.vnc.live)
         option("View only", "Don't send the keyboard and mouse.", $session.vnc.viewOnly)
-        option("Share clipboard", "Both ways.", $session.vnc.clipboard)
-        option("Allow unencrypted VNC over the internet", "Not recommended.", $session.vnc.allowPublic)
+        option("Share clipboard", "Both ways.", $session.vnc.clipboard.held(rules.noClipboard, at: false)).managed(rules.noClipboard)
+        option("Allow unencrypted VNC over the internet", "Not recommended.", $session.vnc.allowPublic.held(rules.noPublicVnc, at: false))
+            .managed(rules.noPublicVnc)
         if !session.vnc.live {
             option("Allow the old Mac login", "It can't check that it's really your Mac. Only for a Mac that is refused without it.", $session.vnc.allowOldLogin)
         }
@@ -41,17 +42,22 @@ extension Fields {
         }
         note("Width and height in pixels. Empty = automatic.")
         option("Resize with the window", "The remote desktop follows the size of the window.", $session.rdp.dynamicResolution)
-        option("Share clipboard", nil, $session.rdp.clipboard)
+        option("Share clipboard", nil, $session.rdp.clipboard.held(rules.noClipboard, at: false)).managed(rules.noClipboard)
         option("Play remote sound here", nil, $session.rdp.sound)
         option("Admin session", "Connects to the console of a server.", $session.rdp.admin)
-        option("Only connect with a valid certificate", "PCs that signed their own are refused.", strict)
-        option("Ignore certificate errors", "Not recommended.", $session.rdp.ignoreCert).disabled(session.rdp.strictCert)
-        option("Allow PCs without Network Level Authentication", "Not recommended: such a PC gets your password before it has proved that it is the right one.", $session.rdp.allowNoNla)
+        option("Only connect with a valid certificate", "PCs that signed their own are refused.", strict.held(rules.validRdpCertificate, at: true))
+            .managed(rules.validRdpCertificate)
+        option("Ignore certificate errors", "Not recommended.", $session.rdp.ignoreCert.held(rules.validRdpCertificate, at: false))
+            .disabled(session.rdp.strictCert).managed(rules.validRdpCertificate)
+        option("Allow PCs without Network Level Authentication", "Not recommended: such a PC gets your password before it has proved that it is the right one.", $session.rdp.allowNoNla.held(rules.validRdpCertificate, at: false))
+            .managed(rules.validRdpCertificate)
         line("RD Gateway") { TextField("RD Gateway", text: $session.rdp.gateway, prompt: Text("gw.example.com")).keyboardType(.URL).exact().softField() }
     }
 
     @ViewBuilder private var sshOptions: some View {
         line("Jump host") { TextField("Jump host", text: $session.ssh.jumpHost, prompt: Text("me@bastion.example.com")).keyboardType(.URL).exact().softField() }
+            .managed(rules.noLegacySsh && session.ssh.jumpHost.isEmpty)
+        if rules.noLegacySsh, !session.ssh.jumpHost.isEmpty { note("\(Managed.blocked) Remove the jump host to connect.") }
         above("Port forwards, one per line") {
             TextField("Port forwards, one per line", text: $session.ssh.forwards, prompt: Text("L 8080:localhost:80\nR 9000:localhost:9000\nD 1080"), axis: .vertical)
                 .lineLimit(3...8).exact().padding(.vertical, 8).softField()
@@ -66,7 +72,8 @@ extension Fields {
         option("Keepalives", "Notices dead links fast and keeps mobile connections open.", $session.ssh.keepalive)
         option("Reconnect automatically", "If the connection drops.", $session.ssh.autoReconnect)
         option("Compress traffic", "Good for slow or mobile links.", $session.ssh.compression)
-        option("Allow old, weak algorithms (SHA-1)", "For old routers and switches.", $session.ssh.legacyAlgorithms)
+        option("Allow old, weak algorithms (SHA-1)", "For old routers and switches.", $session.ssh.legacyAlgorithms.held(rules.noLegacySsh, at: false))
+            .managed(rules.noLegacySsh)
         if session.isSaved {
             Button("Forget the server's key") { model.forgetServer(session) }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             Text("Only if you know why it changed, for example after a reinstall.").font(.footnote).foregroundStyle(Look.ink2)

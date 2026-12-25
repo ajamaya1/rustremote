@@ -242,6 +242,7 @@ final class Model {
     init() {
         Self.protectFiles()
         rr_start()
+        Managed.shared.read() // before the vault: rules count from the start
         vault = Self.readState()
         tailscale.changed = { [weak self] in self?.readTailnet() }
         tailscale.tell = { [weak self] in self?.tell($0) }
@@ -249,6 +250,7 @@ final class Model {
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.lockWhenIdle() }
         }
+        Managed.shared.watch(self)
     }
 
     var isOpen: Bool { vault.open != nil }

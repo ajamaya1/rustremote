@@ -112,6 +112,8 @@ struct Fields: View {
     @State private var isNaming = false
     @State private var folder = ""
 
+    var rules: Managed.Rules { Managed.rules }
+
     private var folders: [String] {
         Set(model.sessions.map(\.group) + [session.group]).subtracting([""]).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
@@ -151,7 +153,8 @@ struct Fields: View {
                 line("Username") { TextField("Username", text: $session.username, prompt: Text("Ask when connecting")).exact().softField().accessibilityLabel("Username") }
                 line("Password") {
                     HStack {
-                        SecureField("Password", text: $password, prompt: Text(session.hasPassword ? "Saved" : "Ask when connecting")).secret().accessibilityLabel("Password")
+                        SecureField("Password", text: $password, prompt: Text(session.hasPassword && !rules.noSavedPasswords ? "Saved" : "Ask when connecting")).secret().accessibilityLabel("Password")
+                            .disabled(rules.noSavedPasswords)
                         if session.hasPassword {
                             Button("Forget") {
                                 model.forgetPassword(session)
@@ -163,6 +166,7 @@ struct Fields: View {
                     .softField()
                 }
                 if session.protocol == .rdp { line("Domain") { TextField("Domain", text: $session.domain, prompt: Text("optional")).exact().softField() } }
+                if rules.noSavedPasswords { note(Managed.blocked) }
             }
             if session.protocol == .ssh { keyLine }
             Divider().overlay(Look.line).padding(.vertical, 6)
@@ -199,7 +203,7 @@ struct Fields: View {
                         model.forgetKey(session)
                         session.hasKey = false
                     }
-                } else {
+                } else if !rules.noSavedPasswords {
                     // Apple's own button: it may read the clipboard without asking.
                     PasteButton(payloadType: String.self) { texts in
                         Task { @MainActor in key = texts.first ?? "" }
@@ -210,13 +214,14 @@ struct Fields: View {
             }
             .font(.callout).softField()
         }
+        if rules.noSavedPasswords { note(Managed.blocked) }
         if !session.ssh.identityFile.isEmpty, !session.hasKey, key.isEmpty {
             note("On your computer this uses a key file. To use it here, add the private key.")
         }
     }
 
     private var isPublic: Bool {
-        session.protocol == .vnc && !session.vnc.allowPublic && !Core.with(session.host) { rr_host_is_private($0) }
+        session.protocol == .vnc && (!session.vnc.allowPublic || rules.noPublicVnc) && !Core.with(session.host) { rr_host_is_private($0) }
     }
 
     func line(_ name: String, @ViewBuilder _ field: () -> some View) -> some View {

@@ -1,6 +1,6 @@
 # Group policy (for IT admins)
 
-Let a company set safety rules. The same rules work on Windows and on Macs.
+The same rules work on Windows, Macs and [iPads](#ipad).
 
 ## Set up on Windows
 
@@ -45,6 +45,41 @@ msiexec /i RustRemote-<version>-x64.msi /qn /norestart
 msiexec /x RustRemote-<version>-x64.msi /qn /norestart
 ```
 
+## iPad
+
+Send the rules with your device management (Intune, Jamf and others) as **managed app configuration** for the app `com.ajamaya.rustremote`. The names are the ones above. A configuration profile for Macs does nothing on an iPad.
+
+The app reads the rules when it starts, when they change and when you come back to it. If they change while connections are open, those are closed.
+
+| Name | Type | On iPad |
+|---|---|---|
+| `MaxAutoLockMinutes` | Integer (0 = not set) | Caps auto-lock |
+| `RequireValidRdpCertificate` | Boolean | Self-signed PCs are refused |
+| `DisableClipboard` | Boolean | No clipboard sharing with Macs and PCs; **Paste** is off for them. Pasting into an SSH terminal and copying from it still work |
+| `BlockPublicVnc` | Boolean | Mac (VNC) connections to public addresses are refused |
+| `BlockLegacySsh` | Boolean | No SHA-1, no jump hosts |
+| `DisablePasswordSaving` | Boolean | No passwords or SSH keys are saved, and saved ones aren't used; importing leaves passwords out. Signing in to Tailscale still works: your tailnet's own rules decide about that. Windows 365 (when the app has it) asks to sign in every time |
+| `RequireLockWithWindows` | Boolean | Nothing to do: the iPad app always locks when you leave it |
+| `DisableWindowsUnlock`, `DisableExport`, `DisableUpdateCheck` | Boolean | No effect: the iPad app has no unlock without a prompt, no export and no update check. Face ID and Touch ID still work |
+
+A value of the wrong type counts as restricting: a Boolean rule is then on (the text `"false"` too), and `MaxAutoLockMinutes` is then 1 minute. Integers work for Boolean rules (0 is off). Names are case-sensitive; unknown names are ignored.
+
+**Settings** in the app shows **Managed by your organization** with the rules in force.
+
+Example (the property list most systems accept):
+
+```xml
+<dict>
+    <key>MaxAutoLockMinutes</key>
+    <integer>10</integer>
+    <key>DisableClipboard</key>
+    <true/>
+    <key>DisablePasswordSaving</key>
+    <true/>
+    <key>BlockPublicVnc</key>
+    <true/>
+</dict>
+```
 ## If it doesn't work
 
 Restart the app: rules take effect at the next start. On a Mac, only rules from a profile count.

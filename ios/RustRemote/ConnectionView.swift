@@ -31,6 +31,7 @@ struct ConnectionView: View {
                         Button("Paste", systemImage: "doc.on.clipboard") {
                             if let text = UIPasteboard.general.string { connection.controller.paste(text) }
                         }
+                        .disabled(isPasteOff)
                     }
                     ConnectionCommands(session: session)
                     Section(details) {
@@ -50,8 +51,11 @@ struct ConnectionView: View {
         }
     }
 
+    /// Pasting into a terminal is typing, which stays.
+    private var isPasteOff: Bool { Managed.rules.noClipboard && connection.terminal == nil }
+
     private var details: String {
-        [state.name, state.liveMissing == nil ? "" : "No live video: this iPad can't show it"].filter { !$0.isEmpty }.joined(separator: "\n")
+        [isPasteOff ? Managed.blocked : "", state.name, state.liveMissing == nil ? "" : "No live video: this iPad can't show it"].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     @ViewBuilder private var waiting: some View {

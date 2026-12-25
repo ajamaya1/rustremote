@@ -159,6 +159,33 @@ pub extern "C" fn rr_start() {
     quiet(crate::harden::harden_process);
 }
 
+/// The rules of a device-management system (`policy::managed` says how they are
+/// read). Call at start and whenever they change. Gives back the rules now in
+/// force, and `changed` if that is not what held before.
+///
+/// # Safety
+/// The text is readable during the call.
+#[no_mangle]
+pub unsafe extern "C" fn rr_policy_set(json: RrStr) -> RrReply {
+    reply(|| {
+        // A text that can't be read restricts everything.
+        let rules = policy::managed(std::str::from_utf8(bytes(json)).unwrap_or_default());
+        let changed = policy::set_app(&rules);
+        let p = policy::get();
+        Ok(json!({
+            "changed": changed,
+            "any": p.any(),
+            "rules": p.ipad_words(),
+            "max_auto_lock": p.max_auto_lock,
+            "no_clipboard": p.no_clipboard,
+            "no_public_vnc": p.no_public_vnc,
+            "valid_rdp_certificate": p.valid_rdp_certificate,
+            "no_saved_passwords": p.no_saved_passwords,
+            "no_legacy_ssh": p.no_legacy_ssh,
+        }))
+    })
+}
+
 // --------------------------------------------------------------- vault ---
 
 /// Goes up at every lock. Whoever opens the vault meanwhile must not leave it
@@ -728,8 +755,6 @@ struct Screen {
     session: String,
     view_only: bool,
     clipboard: bool,
-    /// SSH: pasting there is typing, and never touches the other clipboard.
-    terminal: bool,
     /// Why there is no live video although the session asks for it.
     live_missing: Option<String>,
     state: Mutex<State>,
@@ -744,6 +769,8 @@ struct Screen {
     size: Mutex<(usize, usize)>,
     /// Ends a login that is under way, too.
     cancelled: login::Stop,
+    /// An SSH terminal, where pasting stays allowed without clipboard sharing.
+    terminal: bool,
 }
 
 static SCREENS: Mutex<Option<HashMap<u64, Arc<Screen>>>> = Mutex::new(None);
@@ -968,7 +995,8 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
     if let Some(l) = typed {
         // Not under a shared login for a name typed over its own: every session
         // using it would send the wrong password.
-        if let Some(key) = key.filter(|_| remember && shared.as_ref().is_none_or(|c| c.username == l.username)) {
+        let own_name = shared.as_ref().is_none_or(|c| c.username == l.username);
+        if let Some(key) = key.filter(|_| remember && own_name && !policy::get().no_saved_passwords) {
             secrets::set(&key, &l.password)?;
         }
         if saved && shared.is_none() && l.username != s.username {
@@ -1102,7 +1130,6 @@ fn new_screen(s: &Session, wake: Wake) -> Screen {
         session: s.id.clone(),
         view_only: is_vnc && s.vnc.view_only,
         clipboard: clipboard && !policy::get().no_clipboard,
-        terminal: s.protocol == Protocol::Ssh,
         live_missing: None,
         state: Mutex::new(State { status: "connecting", log: vec![format!("Connecting to {}:{} ...", s.host, s.port)], ..State::default() }),
         remote: OnceLock::new(),
@@ -1112,6 +1139,7 @@ fn new_screen(s: &Session, wake: Wake) -> Screen {
         wake: Mutex::new(Some(wake)),
         size: Mutex::new((0, 0)),
         cancelled: login::Stop::default(),
+        terminal: s.protocol == Protocol::Ssh,
     }
 }
 
@@ -1120,7 +1148,7 @@ fn start(n: u64, s: Session, login: Login, wake: Wake) {
     let live = live_video(&s);
     let sc = Arc::new(Screen { live_missing: live.as_ref().err().cloned(), ..new_screen(&s, wake) });
     lock(&SCREENS).get_or_insert_with(HashMap::new).insert(n, sc.clone());
-    let allow_public = s.vnc.allow_public && !p.no_public_vnc;
+    let allow_public = p.vnc_public(s.vnc.allow_public);
     let conn = session::connector_with(s.host.clone(), s.port, login.username.clone(), login.password.to_string(), s.vnc.quality, allow_public, live.unwrap_or(false), s.vnc.allow_old_login, sc.cancelled.clone());
     std::thread::spawn(move || {
         if catch_unwind(AssertUnwindSafe(|| run(&sc, conn))).is_err() {
@@ -1474,7 +1502,12 @@ pub const RR_CLIP_TYPE: i32 = 2;
 /// What was copied on the other computer since the last call, as plain text.
 #[no_mangle]
 pub extern "C" fn rr_screen_take_clipboard(screen_id: u64) -> RrBytes {
-    quiet(|| screen(screen_id).and_then(|sc| lock(&sc.state).clipboard.take()).unwrap_or_default().into_bytes()).into()
+    quiet(|| {
+        let text = screen(screen_id).and_then(|sc| lock(&sc.state).clipboard.take());
+        // A rule may have arrived since the connection was made.
+        text.filter(|_| !policy::get().no_clipboard).unwrap_or_default().into_bytes()
+    })
+    .into()
 }
 
 /// Nobody is looking: saves bandwidth, and lets go of held keys.
