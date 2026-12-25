@@ -47,7 +47,7 @@ pub fn timestamp() -> String {
     format_time(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
 }
 
-fn format_time(s: u64) -> String {
+pub fn format_time(s: u64) -> String {
     let (days, t) = ((s / 86400) as i64, s % 86400);
     // Days to civil date (Howard Hinnant's algorithm).
     let z = days + 719468;

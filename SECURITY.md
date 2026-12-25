@@ -66,6 +66,20 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 - **Signing**: the app is only signed "ad hoc", so macOS can't show who made it.
 - **RDP library**: IronRDP is young, and it is most of why the Mac build has about 410 packages where Windows has about 190. `heapless`, which it pulls in for smart cards (not used here), has advisories that no update can reach yet; they are listed, with the reason, in `deny.toml`.
 
+## Sync between your devices
+
+Off by default. Sessions, logins and passwords go directly between your own devices.
+
+- **Network**: TCP port 27417, only on the computer's own Tailscale addresses, only while sync is on. A firewall may ask once; the app changes no rules. Limits on connections, sizes and time.
+- **Who may connect**: only devices a person added. Adding uses an 8-digit code (3 tries, 5 minutes) with SPAKE2, then a Noise XXpsk0 handshake; after that both sides know each other's key and use Noise IK (X25519, ChaCha20-Poly1305, BLAKE2s). An unknown key gets no answer.
+- **At rest**: every item is encrypted (AES-256-GCM) with a data key that is only inside the vaults, and signed (Ed25519) by the device that changed it. While the vault is locked a computer can store and pass on items, but not read or make any. Item sizes, times and device names are readable in the data folder, and someone with these files could check a guess at the name of a folder.
+- **Removing a device** makes a new data key. The removed device keeps what it had. Nothing it says is believed any more, except that others are removed too: any device that ever belonged can lock out all others, but not read anything new or let anyone in. Each device has a limited share of the list of devices, so none can fill it.
+- **SSH keys in the vault** are kept without their passphrase; the vault encrypts them. For a connection they are offered to the system's `ssh` by a small agent inside the app, which only signs logins with that one key and user name. It is never forwarded to another computer.
+- **Not carried over**: passkeys, lock settings, trusted certificates and keys of computers, paths of key files, settings of password managers, the password of a KeePass file, and extra command options, which can start programs.
+- **While a code is shown**, the computer's name and Tailscale address are announced on the local network through the system's Bonjour service.
+- **For an iPad**, a computer also passes on the list of Tailscale computers it sees. It is kept in memory only and never decides which saved login is used.
+- **Open**: `spake2` hasn't been independently audited. It runs on `curve25519-dalek` 5.1 here (`vendor/spake2`), without the fault of RUSTSEC-2026-0620.
+
 ## On an iPad
 
 The iPad app is still on the `ipad` branch and in testing. It uses the same vault format and rules, opens it with Face ID or Touch ID through the Secure Enclave, locks when it leaves the screen and is covered in the app switcher. SSH is built in there (the `russh` library): a server's key is asked about once and a changed key ends the connection. The Tailscale list needs a credential that can only read the list of devices; it is kept in the vault. It has no in-app updater.

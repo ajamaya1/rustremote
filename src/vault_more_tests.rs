@@ -132,7 +132,6 @@ fn a_newer_layout_or_shape_is_told_apart_from_damage() {
 }
 
 #[test]
-#[ignore = "defect: settings a newer version added are dropped, without a word, the first time an older version saves the vault"]
 fn saving_keeps_what_a_newer_version_put_in_the_vault() {
     let d = from_later(r#"{"store":{"sessions":[{"id":"00000000000000a1","colour":"red"}],"snippets":["ls"]}}"#);
     let v = Vault::open(&d.0, MASTER).unwrap();
@@ -142,6 +141,51 @@ fn saving_keeps_what_a_newer_version_put_in_the_vault() {
     let plain = decrypt(&v.key, &pr).unwrap();
     let text = String::from_utf8_lossy(&plain);
     assert!(text.contains("colour") && text.contains("snippets"));
+}
+
+const NEW_EVERYWHERE: &str = r#"{"a1":[1,{"b":null}],"store":{"a2":"x","settings":{"a3":true,"open_in_tabs":false},
+    "sessions":[{"id":"00000000000000a1","name":"S","a4":{"deep":[1.5]},"vnc":{"a5":1},"rdp":{"a6":2},"ssh":{"a7":3},"cloud":{"a8":4}}],
+    "credentials":[{"id":"00000000000000b1","name":"C","a9":"y"}]},"secrets":{"session:00000000000000a1:a10":"z"}}"#;
+
+/// At every level, through several rounds of editing and saving.
+#[test]
+fn nothing_a_newer_version_added_is_lost_by_editing() {
+    fn has(all: &serde_json::Value, part: &serde_json::Value) -> bool {
+        use serde_json::Value::{Array, Object};
+        match (all, part) {
+            (Object(a), Object(p)) => p.iter().all(|(k, v)| a.get(k).is_some_and(|x| has(x, v))),
+            (Array(a), Array(p)) => a.len() == p.len() && a.iter().zip(p).all(|(a, p)| has(a, p)),
+            (a, p) => a == p,
+        }
+    }
+    let inside = |v: &Vault, d: &Dir| -> serde_json::Value { serde_json::from_slice(&decrypt(&v.key, &parse(&d.file()).unwrap()).unwrap()).unwrap() };
+    let d = from_later(NEW_EVERYWHERE);
+    let mut want: serde_json::Value = serde_json::from_str(NEW_EVERYWHERE).unwrap();
+    for name in ["first", "second"] {
+        let mut v = Vault::open(&d.0, MASTER).unwrap();
+        let mut s = v.store().clone();
+        s.sessions[0].name = name.into();
+        s.credentials[0].username = name.into();
+        v.save_store(s).unwrap();
+        v.set_auto_lock_minutes(5).unwrap();
+        want["store"]["sessions"][0]["name"] = name.into();
+        assert!(has(&inside(&v, &d), &want), "{name}");
+    }
+}
+
+/// An import may be from anyone: what can't be checked isn't taken, and the
+/// person is told.
+#[test]
+fn an_import_leaves_out_what_this_version_does_not_know_and_says_so() {
+    let i = import_from(NEW_EVERYWHERE.as_bytes()).unwrap();
+    let text = serde_json::to_string(&i.store).unwrap();
+    assert!((1..=9).all(|n| !text.contains(&format!("\"a{n}\""))), "{text}");
+    assert_eq!((i.store.sessions.len(), i.store.credentials.len()), (1, 1));
+    let d = from_later("{}");
+    let v = Vault::open(&d.0, MASTER).unwrap();
+    assert!(v.compare(&i).newer);
+    let known = import_from(br#"{"store":{"sessions":[{"name":"S"}]}}"#).unwrap();
+    assert!(!v.compare(&known).newer);
 }
 
 #[test]

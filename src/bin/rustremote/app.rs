@@ -195,6 +195,8 @@ pub struct App {
     transfer: Transfer,
     tailscale: crate::tailscale::Tailscale,
     nearby: crate::nearby::Nearby,
+    sync: crate::sync_ui::Sync,
+    key_box: crate::ssh_key_ui::KeyBox,
     #[cfg(windows)]
     last_frame: std::time::Instant,
     ctx: egui::Context,
@@ -266,7 +268,7 @@ fn ssh_options(ui: &mut egui::Ui, s: &mut Session) {
     let field = |ui: &mut egui::Ui, name: &str, about: &str, hint: &str, text: &mut String| {
         theme::row(ui, name, about, 300.0, |ui| theme::Field::new(text, name).hint(hint).width(300.0).show(ui));
     };
-    field(ui, "Key file", "Optional.", if on_windows() { "C:\\Users\\you\\.ssh\\id_ed25519" } else { "/Users/you/.ssh/id_ed25519" }, &mut o.identity_file);
+    field(ui, "Key file", "Optional. Stays on this computer, and is used instead of a key in the vault.", if on_windows() { "C:\\Users\\you\\.ssh\\id_ed25519" } else { "/Users/you/.ssh/id_ed25519" }, &mut o.identity_file);
     field(ui, "Jump host", "Optional.", "me@bastion.example.com", &mut o.jump_host);
     ui.add_space(6.0);
     theme::above(ui, "Port forwards, one per line");
@@ -443,6 +445,8 @@ impl App {
             transfer: Transfer::default(),
             tailscale: Default::default(),
             nearby: Default::default(),
+            sync: Default::default(),
+            key_box: Default::default(),
             #[cfg(windows)]
             last_frame: std::time::Instant::now(),
             ctx,
@@ -613,6 +617,22 @@ impl App {
         self.pw_cache.clear();
     }
 
+    /// Another device changed something. An open editor whose session or
+    /// credential was deleted there closes, unless there are changes in it.
+    fn take_synced(&mut self, store: Store) {
+        let gone = |id: &str| self.store.sessions.iter().any(|s| s.id == id) && !store.sessions.iter().any(|s| s.id == id);
+        if self.edit_session.as_ref().is_some_and(|s| gone(&s.id)) && self.unsaved_session().is_none() {
+            (self.edit_session, self.selection, self.confirm_delete) = (None, Selection::None, false);
+        }
+        let gone = |id: &str| self.store.credential(id).is_some() && store.credential(id).is_none();
+        if self.edit_cred.as_ref().is_some_and(|c| gone(&c.id)) && self.unsaved_credential().is_none() {
+            (self.edit_cred, self.selection, self.confirm_delete) = (None, Selection::None, false);
+        }
+        // It holds where everything was: more than one change by now.
+        self.list.undo.take_if(|u| matches!(u, list::Undo::Places(..)));
+        self.reload(store);
+    }
+
     /// Everything decrypted goes; open tabs keep running.
     fn wipe(&mut self) {
         self.store = Store::default();
@@ -632,6 +652,7 @@ impl App {
         self.status = Default::default();
         self.logins.wipe();
         self.transfer = Transfer::default();
+        self.key_box = Default::default();
         self.selection = Selection::None;
     }
 
@@ -745,7 +766,7 @@ impl App {
             return;
         }
         // SSH with a key file (or agent) needs no password prompt.
-        if !force_prompt && session.protocol == Protocol::Ssh && !session.ssh.identity_file.trim().is_empty() {
+        if !force_prompt && session.protocol == Protocol::Ssh && (!session.ssh.identity_file.trim().is_empty() || secrets::ssh_key_for(&session).is_some()) {
             self.launch(&session, ResolvedCreds { username, domain, password: String::new() });
             return;
         }
@@ -785,6 +806,11 @@ impl App {
         let what = format!("session={} protocol={}", s.id, s.protocol.label());
         let mut managed = s.clone();
         let allowed = launch::enforce(rustremote::policy::get(), &mut managed);
+        // "Connect with": the SSH key is then that login's too.
+        let mut with = managed.clone();
+        if let Some(c) = self.credential_for(s) {
+            (with.credential_id, with.folder_login) = (Some(c.id.clone()), false);
+        }
         let s = &managed;
         if let Err(e) = allowed.and_then(|()| launch::validate(s, &creds)) {
             audit::log("session.refused", &what);
@@ -794,7 +820,7 @@ impl App {
         audit::log("session.opened", &what);
         self.logins.restarted(&s.id);
         if needs_tab(s) || self.store.settings.open_in_tabs {
-            match self.open_tab(s, &creds) {
+            match self.open_tab(&with, &creds) {
                 Ok(inner) => {
                     let inner = own_windows::keep(slot.and_then(|i| self.tabs.get(i)), s, inner);
                     let tab = OpenTab { session: s.clone(), inner, logged: "", saved_host };
@@ -822,7 +848,7 @@ impl App {
         let res = match s.protocol {
             Protocol::Vnc => launch::launch_vnc(s, &creds),
             Protocol::Rdp => launch::launch_rdp(s, &creds, &self.store.settings),
-            Protocol::Ssh => launch::launch_ssh(s, &creds),
+            Protocol::Ssh => launch::launch_ssh(&with, &creds),
             Protocol::CloudPc => unreachable!("always a tab"),
         };
         match res {
@@ -1246,6 +1272,9 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.update_button(ui);
+                    if !locked && self.sync.badge(ui) {
+                        actions.push(Action::Select(Selection::Settings));
+                    }
                     theme::version(ui);
                     if mac {
                         self.main_tools(ui, actions);
@@ -1904,7 +1933,10 @@ impl App {
             match s.protocol {
                 Protocol::CloudPc => self.cloud_options(ui, s, is_saved),
                 Protocol::Vnc => vnc_options(ui, s),
-                Protocol::Ssh => ssh_options(ui, s),
+                Protocol::Ssh => {
+                    self.key_box.show(ui, &secrets::session_ssh_key(&s.id), is_saved);
+                    ssh_options(ui, s);
+                }
                 Protocol::Rdp => self.rdp_options(ui, s),
             }
             if is_saved && crate::known::can_forget(s, &self.store.settings) {
@@ -2180,6 +2212,9 @@ impl App {
                 }
                 f.field(ui, "Domain", false, |ui, w| theme::Field::new(&mut c.domain, "Domain").hint("optional (RDP)").width(w).show(ui));
                 f.end(ui);
+                if theme::fold(ui, "SSH key") {
+                    self.key_box.show(ui, &secrets::credential_ssh_key(&c.id), is_saved);
+                }
                 let users: Vec<&str> = self.store.sessions.iter().filter(|s| self.store.login_of(s).is_some_and(|l| l.id == c.id)).map(|s| s.name.as_str()).collect();
                 if !users.is_empty() {
                     ui.add_space(10.0);
@@ -2232,7 +2267,7 @@ impl App {
             return (false, false);
         }
         let key = secrets::credential_key(&c.id);
-        if !self.forget_password(&key) {
+        if !self.forget_password(&key) || !self.forget_password(&secrets::credential_ssh_key(&c.id)) {
             return (false, false);
         }
         // Or "Remember password" would save it for a credential that is gone.
@@ -2292,6 +2327,7 @@ impl App {
         self.managers_settings(ui);
         vault_ui::settings_section(ui);
         self.transfer.buttons(ui);
+        self.sync.section(ui, &self.store, &self.tailscale);
 
         ui.add_space(10.0);
         if theme::fold(ui, "Credits") {
@@ -2689,6 +2725,10 @@ impl App {
             if let Some(n) = crate::vault_ui::take_notice() {
                 self.error(n);
             }
+        }
+        // Also when locked: this computer may pass on changes for others.
+        if let Some(s) = self.sync.tick(ctx, self.gate.is_unlocked()) {
+            self.take_synced(s);
         }
         // Every frame, also when locked or the list isn't on screen.
         self.poll_connections();

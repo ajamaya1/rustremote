@@ -6,16 +6,16 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 use super::*;
 
-const MASTER: &str = "correct horse battery";
+pub(super) const MASTER: &str = "correct horse battery";
 const LOGIN: &str = "test-login";
 
 /// These tests share the open vault and the data folder: one at a time.
 static ONE: Mutex<()> = Mutex::new(());
 
-struct Home(#[allow(dead_code)] MutexGuard<'static, ()>, std::path::PathBuf);
+pub(super) struct Home(#[allow(dead_code)] MutexGuard<'static, ()>, pub(super) std::path::PathBuf);
 
 /// A fresh, empty data folder.
-fn home() -> Home {
+pub(super) fn home() -> Home {
     let one = lock(&ONE);
     let dir = std::env::temp_dir().join(format!("rr-ffi-{}", store::new_id()));
     std::env::set_var("RUSTREMOTE_DATA_DIR", &dir);
@@ -30,21 +30,21 @@ impl Drop for Home {
     }
 }
 
-const FAST: KdfParams = KdfParams { m_kib: 64, t: 1, p: 1 };
+pub(super) const FAST: KdfParams = KdfParams { m_kib: 64, t: 1, p: 1 };
 
-fn s(t: &str) -> RrStr {
+pub(super) fn s(t: &str) -> RrStr {
     RrStr { data: t.as_ptr(), len: t.len() }
 }
-const NONE: RrStr = RrStr { data: std::ptr::null(), len: 0 };
+pub(super) const NONE: RrStr = RrStr { data: std::ptr::null(), len: 0 };
 
 /// Takes a reply apart and frees it, as the app does.
-fn take(r: RrReply) -> (i32, String) {
+pub(super) fn take(r: RrReply) -> (i32, String) {
     let body = String::from_utf8(unsafe { bytes(RrStr { data: r.body.data, len: r.body.len }) }.to_vec()).unwrap();
     unsafe { rr_bytes_free(r.body) };
     (r.status, body)
 }
 
-fn ok(r: RrReply) -> Value {
+pub(super) fn ok(r: RrReply) -> Value {
     let (status, body) = take(r);
     assert_eq!(status, RR_OK, "{body}");
     if body.is_empty() { Value::Null } else { serde_json::from_str(&body).unwrap() }
@@ -542,13 +542,13 @@ fn a_private_key_is_kept_and_goes_with_its_session() {
     assert!(set(&id, " ") == RR_OK && has() == false);
     set(&id, key);
     ok(unsafe { rr_session_delete(s(&id)) });
-    assert!(!vault::with(|v| v.has_secret(&key_name(&id))).unwrap());
+    assert!(!vault::with(|v| v.has_secret(&secrets::session_ssh_key(&id))).unwrap());
 }
 
 #[test]
 fn the_header_matches() {
     let header = include_str!("../ios/Core/rustremote.h");
-    let code = include_str!("ffi.rs");
+    let code = concat!(include_str!("ffi.rs"), include_str!("ffi_sync.rs"));
     let args = |t: &str| if t.trim().is_empty() || t.trim() == "void" { 0 } else { t.matches(',').count() + 1 };
     let calls = |t: &str, start: &str| -> std::collections::BTreeMap<String, usize> {
         t.split(start)

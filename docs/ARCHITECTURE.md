@@ -28,6 +28,7 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `prompt` | Console questions for `rustvnc`. |
 | `osc_cap` | Cuts off endless terminal window titles. |
 | `nearby` | Bonjour search for computers on the local network. |
+| `sync` | Sync between the owner's devices: items and merging (`book`, `desk`), encrypted store (`shelf`), list of devices (`roster`), connection (`wire`), threads (`service`), Tailscale list for an iPad (`network`). No screen code. |
 | `tailnet` | Which Tailscale computers are listed and how to connect; web API for the iPad. |
 | `policy`, `policy_mac` | Rules an administrator enforces (registry, or Mac profile). |
 | `mac_menu` | The Mac menu bar, Dock icon, closing and quitting. |
@@ -51,6 +52,7 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `store` | Saved sessions, shared logins, settings; the data folder. |
 | `vault`, `vault_ui` | The encrypted file, and its screens and auto-lock. |
 | `secrets` | Where each password is kept. |
+| `ssh_key` (library), `ssh_agent`, `ssh_key_ui` | SSH keys in the vault: reading, making and signing; the small agent that offers one key to `ssh`; the screen for it. |
 | `pw_ui`, `app/logins` | Password managers on screen; "Fill login" and connecting with linked logins. |
 | `fill_keys` | Which keys make a text, for the Windows RDP control. |
 | `passkey`, `enclave.swift` | Windows Hello and security keys; Mac Secure Enclave. |
@@ -58,11 +60,12 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `audit` | The security log. |
 | `update` | Check for updates. |
 | `tailscale`, `nearby` | The two lists in the side panel. |
+| `sync_vault`, `sync_ui`, `announce` | Sync: the link to the vault, Settings > Your devices, and the Bonjour announcement while a code is shown. |
 | `theme`, `fonts` | Every colour and size; the system font. |
 | `mac_app`, `macwindow` | The Mac menu and window behaviour. |
 | `wintitle`, `wincursor`, `winsec` | Tabs in the Windows title bar; the remote pointer as a real cursor; permissions and system paths. |
 
-`vendor/ironrdp-rdpsnd-native` is the published crate with Opus off by default. `vendor/keepass` is the published crate with limits against hostile files.
+`vendor/ironrdp-rdpsnd-native` is the published crate with Opus off by default. `vendor/keepass` is the published crate with limits against hostile files. `vendor/spake2` is the published crate on a newer `curve25519-dalek`; its own tests passed (known answers included).
 
 ## From click to picture
 
@@ -94,6 +97,7 @@ On `ipad`, `store`, `vault`, `secrets`, `passkey`, `audit` and `winsec` have mov
 
 | Path | What it does |
 |---|---|
+| `src/ffi_sync.rs` | The C calls for "Your devices" (`rr_sync_...`): the iPad joins and calls, it never listens. |
 | `src/ffi.rs`, `ios/Core/rustremote.h` | The C interface (`rr_...`): vault, sessions, import, Tailscale, nearby computers, and a connected screen. |
 | `src/unlock.rs` | Recovery codes as typed, and waits after wrong passwords. |
 | `src/remote/` | One `Remote` interface the app sees for RDP and SSH (VNC is in `ffi.rs`). |

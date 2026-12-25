@@ -101,4 +101,21 @@ void rr_screen_close(uint64_t screen);
 
 bool rr_host_is_private(RrStr host);
 
+// "Your devices": the same sessions and logins as on the user's computers.
+// Start it after each unlock; rr_vault_lock ends it. The callback says that
+// sessions or logins came in.
+RrReply rr_sync_start(RrWake wake, void *context);
+void rr_sync_stop(void);
+RrReply rr_sync_state(void);
+RrReply rr_sync_join(RrStr address, RrStr code, RrStr name);  // slow
+RrReply rr_sync_on(RrStr name);
+RrReply rr_sync_off(void);
+RrReply rr_sync_start_over(void);
+void rr_sync_now(void);
+void rr_sync_dismiss(void);
+RrReply rr_sync_remove(RrStr id);
+RrReply rr_sync_deleted(void);
+RrReply rr_sync_bring_back(RrStr version);
+RrReply rr_sync_network(void);
+
 #endif

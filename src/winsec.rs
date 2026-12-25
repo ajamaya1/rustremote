@@ -54,7 +54,7 @@ fn wide(p: &Path) -> Vec<u16> {
 
 /// String SID of the user this process runs as.
 #[cfg(windows)]
-fn user_sid() -> Option<String> {
+pub fn user_sid() -> Option<String> {
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
