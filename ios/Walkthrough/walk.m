@@ -201,6 +201,8 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         if ([what isEqualToString:@"wait"]) return next();
         CGRect f = o.accessibilityFrame;
         NSArray *p = @[ @(CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f))) ];
+        // SwiftUI's buttons ignore made-up touches; this is how VoiceOver presses them.
+        if ([what isEqualToString:@"tap"] && ![o conformsToProtocol:@protocol(UITextInput)] && [o accessibilityActivate]) return next();
         if ([what isEqualToString:@"tap"]) return touch(p, p, 0.05, 1, next);
         return touch(p, p, 0.05, 1, ^{ after(0.05, ^{ touch(p, p, 0.05, 2, next); }); });
     }

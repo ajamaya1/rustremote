@@ -1,0 +1,27 @@
+wait|Make your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+shot|phone-01-new-vault
+tap|Make vault
+wait|Not now
+shot|phone-02-offer
+tap|Not now
+wait|No sessions yet
+shot|phone-03-empty
+tap|New session
+wait|Cancel
+tap|Name or address
+type|127.0.0.1
+tap|Mac mini
+type|Test Mac
+tap|More
+sleep|0.6
+names
+shot|phone-04-new-session
+tap|5900
+type|5999
+sleep|0.5
+names
+shot|phone-05-port
