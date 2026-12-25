@@ -174,9 +174,9 @@ pub enum Problem {
 impl Problem {
     pub fn message(self) -> &'static str {
         match self {
-            Problem::Auth => "authentication failed (permission denied): check the username, password or key",
-            Problem::HostKeyChanged => "the server's host key has changed. That happens after a reinstall, but it can also mean someone is in between. If you know why it changed, remove the old key from the list of known servers",
-            Problem::HostKeyRejected => "the server's host key wasn't accepted",
+            Problem::Auth => "authentication failed (permission denied): check the user name, password or key",
+            Problem::HostKeyChanged => "this computer's key has changed. That is normal after a reinstall, but it can also mean that someone answers in its place. If you know why it changed, forget the old key in this session's settings",
+            Problem::HostKeyRejected => "this computer's key wasn't accepted, so nothing was sent. Reconnect to be asked again",
             Problem::Refused => "connection refused: check the port, and that SSH is turned on at the server",
             Problem::Timeout => "no answer from the server (timed out): check the address, that it is on, and any firewall or VPN",
             Problem::Dns => "the host name couldn't be found (DNS): check the spelling and your network or VPN",
@@ -317,7 +317,7 @@ fn validate(o: &Options) -> Result<(), String> {
         return Err("Enter a host name".into());
     }
     name("The host name", &o.host)?;
-    one_line("The username", &o.username)?;
+    one_line("The user name", &o.username)?;
     one_line("The password", &o.password)?;
     if o.port == 0 {
         return Err("The port can't be 0".into());
