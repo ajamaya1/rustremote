@@ -253,6 +253,7 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
             for (int i = 0; i < arg.intValue; i++) [(id<UIKeyInput>)r deleteBackward];
             return next();
         }
+        if (!arg.length) [(id<UIKeyInput>)r insertText:@"\n"]; // "type" alone is Return
         for (NSUInteger i = 0; i < arg.length; i++) [(id<UIKeyInput>)r insertText:[arg substringWithRange:NSMakeRange(i, 1)]];
         return next();
     }

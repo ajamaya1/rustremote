@@ -113,3 +113,16 @@ sleep|1.5
 type|sideways
 sleep|1
 shot|connect-phone-09-side
+delete|8
+type|big 3
+type
+sleep|4
+shot|connect-phone-10-flood
+turn|up
+sleep|2.5
+hide
+sleep|1.5
+shot|connect-phone-11-flood-up
+touch|0.3|0.5|0.3|0.5|0.7
+sleep|2
+shot|connect-phone-12-scrolled-back
