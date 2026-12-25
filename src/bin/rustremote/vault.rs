@@ -1078,6 +1078,7 @@ pub fn derive_new(password: &str, kdf: KdfParams) -> Result<NewKey> {
 pub struct Draft {
     pub session: Option<Session>,
     pub credential: Option<Credential>,
+    pub settings: Option<crate::store::Settings>,
     /// A typed password, and the key it belongs under.
     pub password: Option<(String, Zeroizing<String>)>,
 }
@@ -1339,6 +1340,9 @@ impl Vault {
                 None => self.store.credentials.push(c),
             }
         }
+        if let Some(s) = d.settings {
+            self.store.settings = s;
+        }
         let (key, password) = d.password.filter(|_| !no_saved)?;
         self.set_secret(&key, &password);
         Some(key)
@@ -1458,10 +1462,14 @@ pub fn lock_in(g: &mut Option<Vault>) -> Result<()> {
     if draft.is_none() && !v.pending.unsaved {
         return Ok(());
     }
+    let settings = draft.as_ref().is_some_and(|d| d.settings.is_some());
     let password = draft.and_then(|d| v.apply_draft(d, rustremote::policy::get().no_saved_passwords));
     let (sealed, dir) = (v.seal(), v.dir.clone());
     drop(v);
     write_sealed(&dir, &sealed?)?;
+    if settings {
+        crate::audit::log_in(&dir, "settings.saved", "");
+    }
     if let Some(key) = password {
         crate::audit::log_in(&dir, "password.saved", &crate::secrets::audit_key(&key));
     }
@@ -1794,7 +1802,7 @@ mod tests {
         let old = Session { name: "a".into(), host: "old".into(), ..Session::default() };
         v.save_store(Store { sessions: vec![old.clone()], ..Store::default() }).unwrap();
         let key = crate::secrets::session_key(&old.id);
-        let draft = |host: &str| Draft { session: Some(Session { host: host.into(), ..old.clone() }), credential: Some(Credential::default()), password: Some((key.clone(), Zeroizing::new("typed".into()))) };
+        let draft = |host: &str| Draft { session: Some(Session { host: host.into(), ..old.clone() }), credential: Some(Credential::default()), settings: None, password: Some((key.clone(), Zeroizing::new("typed".into()))) };
         v.set_draft(Some(draft("new")));
         let mut g = Some(v);
         lock_in(&mut g).unwrap();
