@@ -357,6 +357,13 @@ const SCENES: &[Scene] = &[
     }),
     ("own-window", 560.0, |s| s.own_window(TabStatus::Connected, Some("Live video"))),
     ("own-window-ended", 560.0, |s| s.own_window(TabStatus::Closed(Some("The computer didn't answer. Is it on, and on this network?".into())), None)),
+    // The Mac asks in a window of its own (`mac_menu`).
+    #[cfg(not(target_os = "macos"))]
+    ("quit", 760.0, |s| {
+        s.open("Mac mini", TabStatus::Connected, None);
+        s.open("Build box", TabStatus::Connected, None);
+        s.app.asks_to_quit = true;
+    }),
     ("own-window-locked", 560.0, |s| {
         s.own_window(TabStatus::Connected, None);
         vault::lock().unwrap();

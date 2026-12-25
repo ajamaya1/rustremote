@@ -475,7 +475,7 @@ impl App {
         self.ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
     }
 
-    fn raise_main(&self) {
+    pub(super) fn raise_main(&self) {
         // Closed, not minimised: egui can't bring it back.
         #[cfg(target_os = "macos")]
         rustremote::mac_menu::show_window();
