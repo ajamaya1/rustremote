@@ -21,7 +21,7 @@ A saved password shows **Saved, type to replace**. **Forget** removes it. Passwo
 
 1. A **Log in to …** box appears if no password is saved.
 2. Type the username and password.
-3. Tick **Remember password** to skip this next time. (Not for Quick connect, or if your company turned saving off.)
+3. Tick **Remember password** to skip this next time. (Not for Quick connect, or if your company turned saving off, or if you typed another name than the shared login has.)
 4. Click **Connect**.
 
 SSH with a key file doesn't ask.
