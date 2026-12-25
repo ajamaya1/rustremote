@@ -4,7 +4,7 @@ Type a login into the computer you're connected to, without copying it and witho
 
 ## Fill a login
 
-1. In a connected session, press **Ctrl+Shift+L** (Mac: **Cmd+Shift+L**), or click **Fill login**.
+1. In a connected session, click **Fill login**, or press **Ctrl+Shift+L** (Mac: **Cmd+Shift+L**).
 2. Check the computer named at the top. Only that one gets the login.
 3. Choose **Password**, **User name**, **Both** (with Tab between) or **One-time code**.
 4. Search, pick a login and press **Enter**.
@@ -19,7 +19,7 @@ For a session in its own window, the box opens in the main window.
 |---|---|---|
 | VNC, live video | Yes | Only plain characters. A password with, for example, é is refused, because it could arrive wrong |
 | RDP on a Mac | Yes | Any character |
-| RDP on Windows | Yes | The other PC must use the same keyboard layout as yours. Characters your keyboard doesn't have are refused, and Caps Lock must be off |
+| RDP on Windows | Yes | Use the button: the shortcut goes to the other PC. That PC must use the same keyboard layout as yours. Characters your keyboard doesn't have are refused, and Caps Lock must be off |
 | SSH | Yes | User name and password one at a time |
 | Windows 365 | No | It's a web page from Microsoft: type the login there by hand |
 | Sessions in other programs' windows | No | Turn on **Tabs in this window** in Settings |

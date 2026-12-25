@@ -224,7 +224,9 @@ impl App {
 
     /// The button beside a session's state.
     pub(super) fn fill_button(&self, ui: &mut egui::Ui, status: &TabStatus) -> bool {
-        *status == TabStatus::Connected && !self.logins.managers.off && fill_button(ui)
+        // Windows' own Remote Desktop takes every key, this shortcut too.
+        let rdp = self.active_tab.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.session.protocol == Protocol::Rdp);
+        *status == TabStatus::Connected && !self.logins.managers.off && fill_button(ui, !(cfg!(windows) && rdp))
     }
 
     fn close_fill(&mut self) {
@@ -549,10 +551,14 @@ impl App {
     }
 }
 
-/// "Fill login", as a button.
-pub(super) fn fill_button(ui: &mut egui::Ui) -> bool {
-    let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
-    ui.add(Button::new(Kind::Quiet, "Fill login").icon(Icon::Key)).on_hover_text(format!("Pick a login and type it into this session ({key}+Shift+L)")).clicked()
+/// "Fill login", as a button. `shortcut`: whether the keys for it work here.
+pub(super) fn fill_button(ui: &mut egui::Ui, shortcut: bool) -> bool {
+    let about = match (shortcut, cfg!(target_os = "macos")) {
+        (false, _) => "Pick a login and type it into this session",
+        (true, true) => "Pick a login and type it into this session (Cmd+Shift+L)",
+        (true, false) => "Pick a login and type it into this session (Ctrl+Shift+L)",
+    };
+    ui.add(Button::new(Kind::Quiet, "Fill login").icon(Icon::Key)).on_hover_text(about).clicked()
 }
 
 fn fill_pick(b: &mut FillBox, p: Picked, way: Way) {

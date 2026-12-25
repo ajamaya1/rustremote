@@ -319,7 +319,7 @@ impl Own {
             if (full || !ended) && ui.add(Button::new(Kind::Quiet, name).icon(if full { Icon::Window } else { Icon::Full })).clicked() {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
             }
-            if *status == TabStatus::Connected && can_fill() && super::logins::fill_button(ui) {
+            if *status == TabStatus::Connected && can_fill() && super::logins::fill_button(ui, true) {
                 self.ask = Some(Ask::Fill);
             }
             if ended {

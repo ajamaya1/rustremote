@@ -1,4 +1,4 @@
-- **Fill login**: while connected, press Ctrl+Shift+L (Mac: Cmd+Shift+L) or click **Fill login**, pick a login, and it is typed into that computer. Nothing goes to the clipboard and nothing needs to be installed there. Works for VNC, live video, RDP and SSH, not for Windows 365.
+- **Fill login**: while connected, click **Fill login** or press Ctrl+Shift+L (Mac: Cmd+Shift+L; in RDP on Windows only the button works), pick a login, and it is typed into that computer. Nothing goes to the clipboard and nothing needs to be installed there. Works for VNC, live video, RDP and SSH, not for Windows 365.
 - Use the logins saved in the app, in **1Password** (through its own command-line program and Touch ID or Windows Hello), or in a **KeePass** file, which is only read.
 - A shared login can be **linked** to 1Password or KeePass: the password is fetched each time you connect and never saved in the app.
 - Companies can turn all of this off with the new rule `DisablePasswordManagers` (Windows and Mac).
