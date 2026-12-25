@@ -766,6 +766,10 @@ impl App {
     /// Check for updates, download, then restart into the new version.
     fn update_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         use crate::update::State;
+        if rustremote::policy::get().no_update_check {
+            ui.weak("Updates come from your organization");
+            return;
+        }
         match self.updater.state() {
             State::Idle => {
                 if ui.small_button("Check for updates").clicked() {

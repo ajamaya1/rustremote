@@ -41,7 +41,7 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 | Input from settings | Host names and options that could inject commands or extra settings are refused; pasted control codes removed | SI-10 | 16.10 | Yes |
 | Exploit protection | ASLR, DEP, Control Flow Guard, shadow stack; DLLs only from System32; no remote DLLs or legacy injection points | SI-16, CM-7 | 10.5 | Yes |
 | Security log | Unlocks, failures, locks, setting changes and session starts/ends, in UTC, chained so edits show; no hosts, user names or passwords | AU-2, AU-3, AU-8, AU-9 | 8.2, 8.5 | Partly: the chain has no secret key, removed last lines or a removed file don't show, and the log isn't sent anywhere |
-| Administrator policies | Group Policy / Intune can enforce locking, password saving, certificate, clipboard, VNC and SSH rules; users can't override them in the app | CM-6, CM-7 | 4.1 | Option (Windows) |
+| Administrator policies | Group Policy / Intune can enforce locking, password saving, certificate, clipboard, VNC, SSH and update rules; users can't override them in the app | CM-6, CM-7 | 4.1 | Option (Windows) |
 | Windows 365 | Microsoft's web client in Edge WebView2, https only, site name always shown, private by default; RustRemote never handles the password | IA-2, SC-8 | 6.3, 12.6 | Yes. A kept sign-in is stored by Edge, outside the vault |
 | Dependencies | Exact versions locked; `release.ps1` checks them against known vulnerabilities and writes a parts list and hashes | CM-8, SI-2, SR-4 | 16.4, 16.5, 16.11 | Yes, whenever you run it |
 | Testing | Automated tests for every item marked Yes that can be tested without a real server | SA-11 | 16.12 | Partly: no outside penetration test |
