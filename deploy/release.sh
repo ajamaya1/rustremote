@@ -11,7 +11,7 @@
 # MAC_NAME    the name the Mac is saved under in known_hosts, if not its address
 # KEY_FILE    the release signing key. Keep it out of this folder.
 # TARGET_DIR  build folder on this PC (default: C:/build/rustremote)
-# Needs: Rust on both, Xcode's command line tools on the Mac, WiX, PowerShell 7
+# Needs: Rust on both, Xcode's command line tools on the Mac, PowerShell 7
 # and the GitHub CLI (gh, signed in) here.
 set -eu
 cd "$(dirname "$0")/.."
