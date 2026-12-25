@@ -15,6 +15,7 @@ env -i HOME="$HOME" USER="${USER:-}" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 \
     PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
     DEVELOPER_DIR="$DEVELOPER_DIR" CARGO_TARGET_DIR="$out" \
     IPHONEOS_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" \
+    RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$repo=." \
     cargo rustc --manifest-path "$repo/Cargo.toml" --locked --release --lib --crate-type staticlib --target "$target"
 mkdir -p "$OBJROOT/core/$PLATFORM_NAME"
 # Only when it changed, so that Xcode doesn't link again for nothing.
