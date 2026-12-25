@@ -21,12 +21,19 @@ RustRemote uses the Mac's built-in **Screen Sharing** (VNC). This works from Win
 
 **Live video (high performance).** Smooth, encrypted 60 pictures a second. It is on by default (**VNC options → Live video**) and needs **all** of this:
 
-- you connect from a **Mac** with Apple silicon, or from a **Windows** PC with an NVIDIA graphics card (RTX 20 series or newer) or Microsoft's **HEVC Video Extensions** (many PCs have them; otherwise get them from the Microsoft Store). Without a graphics card that can decode this video, the processor does it, which can stutter when the whole screen moves,
+- you connect from a **Mac** with Apple silicon, an **iPad** whose chip can decode this video, or from a **Windows** PC with an NVIDIA graphics card (RTX 20 series or newer) or Microsoft's **HEVC Video Extensions** (many PCs have them; otherwise get them from the Microsoft Store). Without a graphics card that can decode this video, the processor does it, which can stutter when the whole screen moves,
 - the Mac you connect to has Apple silicon, macOS 14 or newer and one screen,
 - you log in with a Mac account,
 - UDP ports 5900 and 5901 are open between the two, and not used by another live session on your computer. If you connect from a Mac, nobody can be viewing that Mac's own screen live over the same network at that moment. Having Screen Sharing turned on is fine.
 
 If it can't start, the tab tells you why. It does **not** switch to standard mode by itself: turn off **Live video** in the session. There's no sound yet.
+
+**On an iPad**, live video also looks after the battery:
+
+- It stops when you leave the session, lock the vault or go to another app, and starts again when you come back. After half a minute away the connection is closed too, so coming back takes a moment longer.
+- In Low Power Mode, or when the iPad is hot, it shows 30 pictures a second at most, and 10 when it is very hot.
+- When the network changes, for example from Wi-Fi to cellular, it checks at once whether the Mac still answers, and connects again if not. With [Tailscale](Tailscale) your Mac stays reachable on any network.
+- The picture is made to fit the space you give it. The Mac keeps its own screen size.
 
 ## Other options
 
