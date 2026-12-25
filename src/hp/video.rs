@@ -160,26 +160,26 @@ mod tests {
 
     #[test]
     fn every_arrangement_gives_the_same_colours() {
-        let (w, h) = (7, 3);
+        let (w, h) = (37, 3);
         let sample = |x: usize, y: usize, c: usize| (x * 31 + y * 57 + c * 91) as u8;
         // Three planes with room at the end of each row, Cb and Cr in turn, V U Y A.
-        let mut planar = vec![0; 8 * 4 * 3];
-        let mut semi = vec![0; 8 * h + 16 * h];
+        let mut planar = vec![0; 40 * 4 * 3];
+        let mut semi = vec![0; 40 * h + 80 * h];
         let mut packed = vec![0; 4 * w * h];
         for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
             for c in 0..3 {
-                planar[c * 32 + y * 8 + x] = sample(x, y, c);
+                planar[c * 160 + y * 40 + x] = sample(x, y, c);
                 packed[(y * w + x) * 4 + 2 - c] = sample(x, y, c);
             }
-            semi[y * 8 + x] = sample(x, y, 0);
+            semi[y * 40 + x] = sample(x, y, 0);
             for c in 1..3 {
-                semi[8 * h + y * 16 + 2 * x + c - 1] = sample(x, y, c);
+                semi[40 * h + y * 80 + 2 * x + c - 1] = sample(x, y, c);
             }
         }
         let [mut a, mut b, mut c] = [(); 3].map(|_| Picture::default());
-        a.set(w, h, 8, 4, &planar);
-        let cb = Channel { at: 8 * h, stride: 16, step: 2 };
-        b.set_channels(w, h, [Channel { at: 0, stride: 8, step: 1 }, cb, Channel { at: cb.at + 1, ..cb }], &semi);
+        a.set(w, h, 40, 4, &planar);
+        let cb = Channel { at: 40 * h, stride: 80, step: 2 };
+        b.set_channels(w, h, [Channel { at: 0, stride: 40, step: 1 }, cb, Channel { at: cb.at + 1, ..cb }], &semi);
         c.set_channels(w, h, [2, 1, 0].map(|at| Channel { at, stride: 4 * w, step: 4 }), &packed);
         for y in 0..h {
             let [ra, rb, rc] = [&a, &b, &c].map(|p| {
