@@ -1153,7 +1153,9 @@ impl Vault {
             let pr = parse(&bytes).map_err(|e| anyhow!("{e}"))?;
             decrypt(&v.key, &pr).map_err(|e| anyhow!("verifying new vault: {e}"))?;
             for k in v.secrets.keys() {
-                crate::secrets::cm_delete(k);
+                if crate::secrets::cm_delete(k).is_err() {
+                    crate::audit::log_in(dir, "password.left_behind", &crate::secrets::audit_key(k));
+                }
             }
             let mut migrated = legacy.clone().into_os_string();
             migrated.push(".migrated");
@@ -1226,6 +1228,24 @@ impl Vault {
         if let Some(mut old) = self.secrets.remove(key) {
             old.zeroize();
         }
+    }
+    /// Stores (or with None removes) a password and saves. If saving fails,
+    /// everything is as it was.
+    pub fn save_secret(&mut self, key: &str, value: Option<&str>) -> Result<()> {
+        if value.is_none() && !self.has_secret(key) {
+            return Ok(());
+        }
+        let old = self.get_secret(key).map(Zeroizing::new);
+        let put = |v: &mut Self, value: Option<&str>| match value {
+            Some(p) => v.set_secret(key, p),
+            None => v.delete_secret(key),
+        };
+        put(self, value);
+        let r = self.save();
+        if r.is_err() {
+            put(self, old.as_ref().map(|o| o.as_str()));
+        }
+        r
     }
     pub fn auto_lock_minutes(&self) -> u32 {
         rustremote::policy::get().auto_lock(self.auto_lock_minutes)
@@ -1749,6 +1769,24 @@ mod tests {
     }
 
     #[test]
+    fn a_password_that_cannot_be_saved_or_removed_is_as_before() {
+        let d = tmpdir("secret");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        v.save_secret("session:a", Some("one")).unwrap();
+        let block = d.join(format!("{VAULT_FILE}.tmp"));
+        fs::create_dir(&block).unwrap();
+        assert!(v.save_secret("session:a", None).is_err());
+        assert!(v.save_secret("session:a", Some("two")).is_err());
+        assert!(v.save_secret("session:b", Some("new")).is_err());
+        assert_eq!((v.get_secret("session:a").as_deref(), v.has_secret("session:b")), (Some("one"), false));
+        assert!(v.save_secret("session:b", None).is_ok(), "nothing to remove");
+        fs::remove_dir(&block).unwrap();
+        v.save_secret("session:a", None).unwrap();
+        assert!(!Vault::open(&d, "correct horse battery").unwrap().has_secret("session:a"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn locking_saves_the_edit_that_was_open() {
         let d = tmpdir("draft");
         let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
@@ -1939,8 +1977,8 @@ mod tests {
         let res = Vault::create(&d, "correct horse battery", FAST, true);
         // cleanup first so a failure never leaves entries behind
         let after = (crate::secrets::cm_get(&sk), crate::secrets::cm_get(&ck));
-        crate::secrets::cm_delete(&sk);
-        crate::secrets::cm_delete(&ck);
+        let _ = crate::secrets::cm_delete(&sk);
+        let _ = crate::secrets::cm_delete(&ck);
         let v = res.unwrap();
         assert!(after.0.is_none() && after.1.is_none(), "CM entries should be deleted");
         assert_eq!(v.get_secret(&sk).as_deref(), Some("sess-pass"));

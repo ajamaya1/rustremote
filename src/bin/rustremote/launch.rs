@@ -921,7 +921,7 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
         Ok(ch) => ch,
         Err(e) => {
             if let Some(k) = &temp_key {
-                crate::secrets::delete(k);
+                let _ = crate::secrets::delete(k); // tried again at the next start
             }
             let _ = std::fs::remove_file(&batch);
             return Err(anyhow!(e).context("starting the SSH terminal"));
@@ -939,7 +939,7 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
         session: s.clone(),
         on_exit: Some(Box::new(move || {
             if let Some(k) = temp_key {
-                crate::secrets::delete(&k);
+                let _ = crate::secrets::delete(&k); // tried again at the next start
             }
             if !APP_EXITING.load(Ordering::Relaxed) {
                 let _ = std::fs::remove_file(&batch);

@@ -1368,9 +1368,9 @@ impl App {
                     let hint = if has_pw { "•••••••• (saved, type to replace)" } else { "not saved: you'll be asked" };
                     ui.add(egui::TextEdit::singleline(&mut self.pw_buffer).password(true).hint_text(hint).desired_width(260.0));
                     if has_pw && ui.button("Forget").on_hover_text("Remove the saved password").clicked() {
-                        secrets::delete(&pw_key);
-                        self.pw_cache.remove(&pw_key);
-                        self.info("Saved password removed.");
+                        if self.forget_password(&pw_key) {
+                            self.info("Saved password removed.");
+                        }
                     }
                 });
                 ui.end_row();
@@ -1621,6 +1621,16 @@ impl App {
         }
     }
 
+    /// Removes a saved password. If that fails, says so: it is still there.
+    fn forget_password(&mut self, key: &str) -> bool {
+        self.pw_cache.remove(key);
+        let r = secrets::delete(key);
+        if let Err(e) = &r {
+            self.error(format!("The saved password couldn't be removed, so it is still there: {e:#}"));
+        }
+        r.is_ok()
+    }
+
     /// Saves the typed password, if any. On failure says why, so that the
     /// other fields can still be saved.
     fn save_password(&mut self, key: String) -> Option<String> {
@@ -1691,9 +1701,9 @@ impl App {
                 let hint = if has_pw { "•••••••• (saved, type to replace)" } else { "not saved: you'll be asked" };
                 ui.add(egui::TextEdit::singleline(&mut self.pw_buffer).password(true).hint_text(hint).desired_width(260.0));
                 if has_pw && ui.button("Forget").clicked() {
-                    secrets::delete(&key);
-                    self.pw_cache.remove(&key);
-                    self.info("Saved password removed.");
+                    if self.forget_password(&key) {
+                        self.info("Saved password removed.");
+                    }
                 }
             });
             ui.end_row();
@@ -1714,22 +1724,21 @@ impl App {
                     if ui.button("🗑 Delete").clicked() {
                         self.confirm_delete = true;
                     }
-                } else if ui.button(RichText::new("Click again to delete").color(Color32::from_rgb(255, 120, 110))).clicked() {
-                    secrets::delete(&key);
+                } else if ui.button(RichText::new("Click again to delete").color(Color32::from_rgb(255, 120, 110))).clicked() && self.forget_password(&key) {
                     // Or "Remember password" would save it for a credential that is gone.
                     if self.prompt.as_ref().is_some_and(|p| p.remember_key.as_deref() == Some(&key)) {
                         self.prompt = None;
                     }
                     audit::log("credential.deleted", &format!("credential={}", c.id));
-                    self.pw_cache.remove(&key);
                     self.store.credentials.retain(|x| x.id != c.id);
                     for s in &mut self.store.sessions {
                         if s.credential_id.as_deref() == Some(&c.id) {
                             s.credential_id = None;
                         }
                     }
-                    self.save_store();
-                    self.info(format!("Deleted credential \"{}\"", c.name));
+                    if self.save_store() {
+                        self.info(format!("Deleted credential \"{}\"", c.name));
+                    }
                     actions.push(Action::Select(Selection::None));
                     deleted = true;
                 }
@@ -1870,13 +1879,14 @@ impl App {
             self.prompt = None;
         } else if go {
             let mut p = self.prompt.take().unwrap();
+            let mut failed = None;
             if p.remember {
                 if let Some(key) = &p.remember_key {
                     match secrets::set(key, &p.password) {
                         Ok(()) => {
                             self.pw_cache.insert(key.clone(), true);
                         }
-                        Err(e) => self.error(format!("{e:#}")),
+                        Err(e) => failed = Some(format!("The password wasn't saved: {e:#}")),
                     }
                 }
             }
@@ -1889,6 +1899,9 @@ impl App {
                 password: std::mem::take(&mut p.password),
             };
             self.launch(&p.session, creds);
+            if let Some(e) = failed.filter(|_| !self.status.1) {
+                self.error(e); // not hidden by "Opened ..."
+            }
         }
     }
 
@@ -2007,19 +2020,24 @@ impl App {
                 if let Some(i) = self.tab_of(&id) {
                     self.close_tab(i);
                 }
-                let key = secrets::session_key(&id);
-                secrets::delete(&key);
-                #[cfg(windows)]
-                crate::cloudpc::forget(&id);
-                audit::log("session.deleted", &format!("session={id}"));
-                self.pw_cache.remove(&key);
                 if self.prompt.as_ref().is_some_and(|p| p.session.id == id) {
                     self.prompt = None; // or it would still connect
                 }
+                // Without the session there would be no way left to remove them.
+                #[cfg(windows)]
+                if !crate::cloudpc::forget(&id) {
+                    self.error("Not deleted yet: Microsoft Edge is still using this session's saved sign-in. Wait a few seconds, then delete it again.");
+                    return;
+                }
+                if !self.forget_password(&secrets::session_key(&id)) {
+                    return;
+                }
+                audit::log("session.deleted", &format!("session={id}"));
                 self.store.sessions.retain(|s| s.id != id);
                 self.edit_session = None; // nothing left to save
-                self.save_store();
-                self.info("Session deleted.");
+                if self.save_store() {
+                    self.info("Session deleted.");
+                }
                 self.select(Selection::None);
             }
         }
@@ -2358,7 +2376,7 @@ mod tests {
         app.store = Store::load().unwrap();
         assert_eq!(saved(&app, &id).notes, "unsaved");
         assert_eq!(secrets::get(&secrets::session_key(&id)).as_deref(), Some("typed"));
-        secrets::delete(&secrets::session_key(&id));
+        secrets::delete(&secrets::session_key(&id)).unwrap();
 
         // Locking forgets the queue.
         app.queue.push_back(stale);
@@ -2373,9 +2391,32 @@ mod tests {
         let now = saved(&app, &id).clone();
         open_fake_tab(&mut app, &now, "h");
 
+        // What can't be removed is said, and the session stays.
+        secrets::set(&secrets::session_key(&id), "secret").unwrap();
+        let block = dir.join(format!("{}.tmp", vault::VAULT_FILE));
+        std::fs::create_dir(&block).unwrap();
+        app.apply(Action::DeleteSession(id.clone()));
+        assert!(app.status.1 && app.status.0.contains("still there"), "{}", app.status.0);
+        assert!(app.store.sessions.iter().any(|s| s.id == id) && secrets::has(&secrets::session_key(&id)));
+        std::fs::remove_dir(&block).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let web = crate::cloudpc::profile_dir(&id);
+            std::fs::create_dir_all(&web).unwrap();
+            let held = std::fs::OpenOptions::new().create(true).truncate(true).write(true).share_mode(0).open(web.join("cookies")).unwrap();
+            app.apply(Action::DeleteSession(id.clone()));
+            assert!(app.status.1 && app.status.0.contains("Not deleted yet"), "{}", app.status.0);
+            assert!(app.store.sessions.iter().any(|s| s.id == id));
+            drop(held);
+        }
+        app.connect_with(saved(&app, &id).clone(), true);
+        open_fake_tab(&mut app, &now, "h");
+
         // Deleting a session closes its tab.
         app.apply(Action::DeleteSession(id.clone()));
         assert!(app.tabs.is_empty() && app.store.sessions.is_empty() && app.prompt.is_none());
+        assert!(!app.status.1 && !secrets::has(&secrets::session_key(&id)), "{}", app.status.0);
         vault::lock().unwrap();
     }
 }
