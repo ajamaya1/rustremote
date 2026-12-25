@@ -23,6 +23,8 @@ mod srtp;
 mod video;
 #[cfg(target_vendor = "apple")]
 mod videotoolbox;
+#[cfg(windows)]
+mod winvideo;
 
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};

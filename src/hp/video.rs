@@ -38,7 +38,15 @@ pub trait Decoder {
 /// This computer's video decoder. Use it on the thread that created it.
 #[cfg(windows)]
 pub fn decoder() -> Result<Box<dyn Decoder>> {
-    Ok(Box::new(super::nvdec::Nvdec::new()?))
+    #[cfg(test)]
+    if let Some(d) = super::winvideo::tests::chosen() {
+        return d;
+    }
+    // NVIDIA's own way first: it's the fastest, and needs nothing installed.
+    if let Ok(d) = super::nvdec::Nvdec::new() {
+        return Ok(Box::new(d));
+    }
+    Ok(Box::new(super::winvideo::Windows::new()?))
 }
 #[cfg(target_vendor = "apple")]
 pub fn decoder() -> Result<Box<dyn Decoder>> {
@@ -133,6 +141,13 @@ impl Picture {
                 let cc = &self.bytes(1)[self.channels[1].at + y * self.channels[1].stride..][..2 * n];
                 for ((o, &y), c) in out.iter_mut().zip(a).zip(cc.as_chunks::<2>().0) {
                     *o = rgb(y, c[0], c[1]);
+                }
+            }
+            // V, U, Y and an unused byte.
+            [4, 4, 4] if self.channels.map(|c| (c.at, c.stride)) == [2, 1, 0].map(|i| (self.channels[2].at + i, self.channels[2].stride)) => {
+                let c = &self.data[self.channels[2].at + y * self.channels[2].stride..];
+                for (o, p) in out.iter_mut().zip(c.as_chunks::<4>().0) {
+                    *o = rgb(p[2], p[1], p[0]);
                 }
             }
             [s, t, u] => {
