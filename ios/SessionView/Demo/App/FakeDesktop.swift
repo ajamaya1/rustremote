@@ -96,7 +96,7 @@ final class FakeDesktop: SessionLink {
             UIRectFill(CGRect(x: 0, y: 0, width: width, height: 30))
             words("Finder   File   Edit   View   Window   Help", 16, 4, 17)
 
-            func window(_ r: CGRect, _ title: String) {
+            @MainActor func window(_ r: CGRect, _ title: String) {
                 UIColor(white: 0.55, alpha: 1).setFill()
                 UIRectFill(r.insetBy(dx: -1, dy: -1))
                 UIColor.white.setFill()
