@@ -81,7 +81,8 @@ fn open_typed(dir: &std::path::Path, typed: &str, code: Option<&str>) -> Result<
     match open(typed) {
         Ok(v) => Ok((v, zeroize::Zeroizing::new(typed.to_string()))),
         Err(e) => match as_code(typed).filter(|c| **c != typed) {
-            Some(c) => open(&c).map(|v| (v, c)).map_err(|_| e),
+            // "Newer" means this spelling was right: say that, not "wrong password".
+            Some(c) => open(&c).map(|v| (v, c)).map_err(|second| if matches!(second, vault::OpenError::Newer) { second } else { e }),
             None => Err(e),
         },
     }

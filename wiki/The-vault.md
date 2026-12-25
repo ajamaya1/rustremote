@@ -75,5 +75,6 @@ Copies of the vault you made yourself earlier still open with the old password.
 ## If it doesn't work
 
 - **Too many wrong passwords:** wait the time shown, then try again.
+- **"This vault was made by a newer version":** [update the app](Updates). The vault is left as it is.
 - **Hello or Touch ID fails:** use your master password or recovery code.
 - **After a Mac update macOS asks to use the keychain:** allow it, or use your password.

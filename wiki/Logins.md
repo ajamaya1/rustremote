@@ -35,7 +35,7 @@ A saved password shows **Saved, type to replace**. **Forget** removes it. Passwo
 
 1. A **Log in to …** box appears if no password is saved.
 2. Type the user name and password.
-3. Tick **Remember password** to skip this next time. (Not for an address you didn't save as a session, or if your company turned saving off.)
+3. Tick **Remember password** to skip this next time. (Not for an address you didn't save as a session, if your company turned saving off, or if you typed another user name than the saved login has.)
 4. Click **Connect**.
 
 If you connect several sessions with the same login, you type it once. **Skip this one** goes on with the next, **Cancel** stops them all.

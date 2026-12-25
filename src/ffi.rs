@@ -811,6 +811,8 @@ struct Screen {
     session: String,
     view_only: bool,
     clipboard: bool,
+    /// SSH: pasting there is typing, and never touches the other clipboard.
+    terminal: bool,
     /// Why there is no live video although the session asks for it.
     live_missing: Option<String>,
     state: Mutex<State>,
@@ -1044,7 +1046,9 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
     };
     let username = shared.as_ref().map_or(&s.username, |c| &c.username).clone();
     if let Some(l) = typed {
-        if let Some(key) = key.filter(|_| remember) {
+        // Not under a shared login for a name typed over its own: every session
+        // using it would send the wrong password.
+        if let Some(key) = key.filter(|_| remember && shared.as_ref().is_none_or(|c| c.username == l.username)) {
             secrets::set(&key, &l.password)?;
         }
         if saved && shared.is_none() && l.username != s.username {
@@ -1169,6 +1173,7 @@ fn new_screen(s: &Session, wake: Wake) -> Screen {
         session: s.id.clone(),
         view_only: is_vnc && s.vnc.view_only,
         clipboard: clipboard && !policy::get().no_clipboard,
+        terminal: s.protocol == Protocol::Ssh,
         live_missing: None,
         state: Mutex::new(State { status: "connecting", log: vec![format!("Connecting to {}:{} ...", s.host, s.port)], ..State::default() }),
         remote: OnceLock::new(),
@@ -1513,20 +1518,29 @@ pub extern "C" fn rr_screen_release_all(screen_id: u64) {
 }
 
 /// Puts text on the other computer's clipboard, or pastes it into a terminal.
-/// False if it can't take it.
+/// `RR_CLIP_SENT`, or `RR_CLIP_TYPE` if it can't take it and the text may be
+/// typed instead, or `RR_CLIP_NOT_ALLOWED`: then don't get it there another way.
 ///
 /// # Safety
 /// The text is readable during the call.
 #[no_mangle]
-pub unsafe extern "C" fn rr_screen_send_clipboard(screen_id: u64, clip: RrStr) -> bool {
+pub unsafe extern "C" fn rr_screen_send_clipboard(screen_id: u64, clip: RrStr) -> i32 {
     quiet(|| {
-        let (Some(sc), Ok(t)) = (screen(screen_id), text(clip)) else { return false };
-        if let Some(r) = sc.remote() {
-            return r.paste(&t);
+        let (Some(sc), Ok(t)) = (screen(screen_id), text(clip)) else { return RR_CLIP_NOT_ALLOWED };
+        if sc.view_only || (!sc.terminal && policy::get().no_clipboard) {
+            return RR_CLIP_NOT_ALLOWED;
         }
-        sc.clipboard && !sc.view_only && sc.shared().is_some_and(|sh| sh.send_clipboard(&t))
+        let sent = match sc.remote() {
+            Some(r) => r.paste(&t),
+            None => sc.clipboard && sc.shared().is_some_and(|sh| sh.send_clipboard(&t)),
+        };
+        if sent { RR_CLIP_SENT } else { RR_CLIP_TYPE }
     })
 }
+
+pub const RR_CLIP_NOT_ALLOWED: i32 = 0;
+pub const RR_CLIP_SENT: i32 = 1;
+pub const RR_CLIP_TYPE: i32 = 2;
 
 /// What was copied on the other computer since the last call, as plain text.
 #[no_mangle]

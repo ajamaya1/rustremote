@@ -166,12 +166,19 @@ fn h264_pictures_are_shown_in_both_kinds() {
         let pc = gfx_pc((w as u16, h as u16), pictures, n);
         let mut r = run(&pc);
         until(&r.ctx, &mut r.tab, None, "all pictures", |_| lock(&pc.shown).len() == n);
+        // The PC hears that a picture arrived just before it is on the screen.
+        let limit = if sharp { 5.0 } else { 10.0 };
+        let start = Instant::now();
+        while difference(&r.tab, &last) > limit && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("on the screen after {:?}", start.elapsed());
         frame(&r.ctx, &mut r.tab, vec![]);
         assert!(r.tab.tex.is_some() && r.tab.status() == TabStatus::Connected);
         result.push(difference(&r.tab, &last));
     }
     // Thin coloured lines lose their colour in the plain kind, not in the sharp one.
-    assert!(result[0] < 30.0 && result[1] < 5.0, "average difference {result:?}");
+    assert!(result[0] < 10.0 && result[1] < 5.0, "average difference {result:?}");
 }
 
 #[test]

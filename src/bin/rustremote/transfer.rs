@@ -101,7 +101,7 @@ fn read_export(path: &Path, pw: &str, code: Option<&str>) -> Result<Import> {
     // The master password of a copied vault may be a recovery code typed loosely.
     vault::open_export(&bytes, pw, code).or_else(|e| match as_code(pw).filter(|c| **c != pw) {
         // The other spelling may be right and still need the code.
-        Some(c) => vault::open_export(&bytes, &c, code).map_err(|second| if second.to_string() == vault::NEEDS_CODE { second } else { e }),
+        Some(c) => vault::open_export(&bytes, &c, code).map_err(|second| if second.to_string() == vault::NEEDS_CODE || second.to_string().contains("newer version") { second } else { e }),
         None => Err(e),
     })
 }

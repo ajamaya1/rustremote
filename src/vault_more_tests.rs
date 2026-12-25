@@ -100,10 +100,34 @@ fn a_vault_with_something_this_version_cannot_read_is_left_alone() {
 }
 
 #[test]
-#[ignore = "defect: a vault written by a newer version is called damaged (\"The vault file is damaged: payload is not valid.\") instead of asking to update"]
 fn a_vault_from_a_newer_version_asks_for_an_update() {
     let d = from_later(NEW_KIND);
+    let before = d.file();
     let why = Vault::open(&d.0, MASTER).err().unwrap().to_string();
+    assert!(why.contains("newer version") && !why.contains("damaged"), "{why}");
+    // Nothing is put on top of it, and no copy or other file appears.
+    assert!(Vault::create(&d.0, MASTER, FAST, false).is_err());
+    assert_eq!(d.file(), before);
+    assert_eq!(fs::read_dir(&d.0).unwrap().flatten().filter(|e| e.file_name() != "security.log").count(), 1);
+    // A wrong password learns nothing about it.
+    assert!(matches!(Vault::open(&d.0, "purple ladder eighteen"), Err(OpenError::BadPassword)));
+}
+
+#[test]
+fn a_newer_layout_or_shape_is_told_apart_from_damage() {
+    let next = Dir::with(b"RRV3 whatever comes after");
+    assert!(matches!(Vault::open(&next.0, MASTER), Err(OpenError::Newer)));
+    assert!(open_export(&next.file(), MASTER, None).err().unwrap().to_string().contains("newer version"));
+    assert_eq!(next.file(), b"RRV3 whatever comes after");
+    // A field that changed its type is newer too; text that isn't JSON is damage.
+    let changed = from_later(r#"{"store":{"sessions":{"by_id":{}}}}"#);
+    assert!(matches!(Vault::open(&changed.0, MASTER), Err(OpenError::Newer)));
+    for broken in ["", "{\"store\":", "not json"] {
+        let d = from_later(broken);
+        assert!(matches!(Vault::open(&d.0, MASTER), Err(OpenError::Corrupt(_))), "{broken:?}");
+    }
+    // A copy of it brought in by import says the same.
+    let why = open_export(&from_later(NEW_KIND).file(), MASTER, None).err().unwrap().to_string();
     assert!(why.contains("newer version"), "{why}");
 }
 
@@ -154,8 +178,22 @@ fn a_master_password_in_any_script_is_judged_by_its_characters() {
 }
 
 #[test]
-#[ignore = "defect: the \"short piece repeated\" rule counts bytes, not characters, so a 6-letter Cyrillic or Greek word typed three times is accepted while a Latin one is refused"]
 fn one_short_word_repeated_is_refused_in_every_script() {
     assert!(check_new_password("zeldaqzeldaqzeldaq").is_err());
     assert!(check_new_password("чайникчайникчайник").is_err());
+    assert!(check_new_password("λέξημαλέξημαλέξημα").is_err());
+    assert!(check_new_password("чайникЧайникЧАЙНИКчай").is_err(), "capitals, and cut off part way");
+    assert!(check_new_password("чайникворотаболото").is_ok(), "different words of the same length");
+}
+
+#[test]
+fn a_loosely_typed_code_still_learns_that_the_vault_is_newer() {
+    let code = new_recovery_code();
+    let salt = [7u8; 16];
+    let key = derive_key(&code, &salt, FAST).unwrap();
+    let d = Dir::with(&encrypt(MAGIC, &key, FAST, &salt, NEW_KIND.as_bytes()).unwrap());
+    let loose = code.to_lowercase().replace('-', " ");
+    assert!(matches!(crate::unlock::open_typed(&d.0, &loose, None), Err(OpenError::Newer)));
+    let why = crate::unlock::open_export(&d.file(), &loose, None).err().unwrap().to_string();
+    assert!(why.contains("newer version"), "{why}");
 }

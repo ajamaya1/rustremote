@@ -519,6 +519,16 @@ fn logins(mut s: Studio) {
     s.app.apply(Action::ConnectWith(office.clone(), home.clone()));
     let p = s.app.prompt.take().unwrap();
     assert_eq!((p.username.as_str(), p.remember_key.clone()), ("home", Some(secrets::credential_key(&home))));
+    // Its password is never kept under another user name, also when the login
+    // is only the folder's.
+    let folder = Session { credential_id: None, folder_login: true, ..office.clone() };
+    s.app.folder_login("Office", Some(work.clone()), false);
+    s.app.connect(folder);
+    let mut p = s.app.prompt.take().unwrap();
+    assert_eq!(p.remember_key, Some(secrets::credential_key(&work)));
+    assert!(p.keep_key(&s.app.store).is_some());
+    p.username = "someone.else".into();
+    assert!(p.keep_key(&s.app.store).is_none());
     s.app.connect(office);
     assert_eq!(s.app.prompt.take().unwrap().remember_key.clone(), Some(secrets::credential_key(&work)));
 

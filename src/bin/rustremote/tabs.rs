@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Context, ViewportId};
+use eframe::egui::{Context, Ui, ViewportId};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabStatus {
@@ -15,6 +15,13 @@ pub enum TabStatus {
     Reconnecting(String),
     /// Finished. `Some(reason)` if it ended with an error.
     Closed(Option<String>),
+}
+
+/// Is a dialog open over this? What is typed then is for the dialog, even if a
+/// click beside its fields left the keyboard to nobody. A session that takes
+/// it would send half a password to the wrong computer.
+pub fn behind_dialog(ui: &Ui) -> bool {
+    ui.memory(|m| !m.is_above_modal_layer(ui.layer_id()))
 }
 
 /// Redraws the window a session is shown in, from any thread. Only that one:
