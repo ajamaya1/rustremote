@@ -178,7 +178,7 @@ fn undecodable_pictures_lead_to_another_kind() {
 
 fn middle(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
-    v[v.len() / 2]
+    v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
 }
 
 /// cargo test --release -- --ignored --nocapture --test-threads=1 speed
@@ -187,6 +187,9 @@ fn middle(mut v: Vec<f64>) -> f64 {
 fn gfx_speed() {
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     for (w, h, sharp) in [(1920, 1088, false), (1920, 1088, true), (3840, 2160, false), (5120, 2880, false)] {
+        if std::env::var("WIDTH").is_ok_and(|only| only != w.to_string()) {
+            continue;
+        }
         let mut enc = Encoder::new(w, h, true);
         let pictures: Vec<_> = (0..20)
             .map(|i| {
@@ -195,7 +198,7 @@ fn gfx_speed() {
                 if sharp { Picture::Sharp(main, enc.encode(&rest)) } else { Picture::Plain(main) }
             })
             .collect();
-        let total = 200;
+        let total = std::env::var("PICTURES").map_or(200, |n| n.parse().unwrap());
         let pc = gfx_pc((w as u16, h as u16), pictures, total);
         let mut r = run(&pc);
         let (mut drawing, mut keys, mut asked) = (Vec::new(), Vec::new(), None::<(Instant, usize)>);

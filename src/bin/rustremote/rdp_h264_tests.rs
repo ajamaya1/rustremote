@@ -218,17 +218,19 @@ fn survives_damaged_and_changing_streams() {
     assert_eq!(dec.decode_yuv420(&lengths).unwrap().width(), 480);
 }
 
-/// Text-like picture: thin coloured lines, with a block that moves.
+/// Text-like picture: thin coloured lines, dark specks that scroll by, and a block that moves.
 pub fn busy_picture(w: usize, h: usize, n: usize) -> Vec<u8> {
     let mut px = Vec::with_capacity(w * h * 4);
     let (bx, by) = (n * 24 % (w - 200), n * 10 % (h - 200));
     for y in 0..h {
         for x in 0..w {
             let block = (bx..bx + 200).contains(&x) && (by..by + 200).contains(&y);
-            px.extend(match () {
+            let speck = ((x / 2) as u32 ^ (((y + n * 7) / 3) as u32) << 12).wrapping_mul(0x9E37_79B1) >> 30 == 0;
+            px.extend(match y / 40 % 4 {
                 _ if block => [240, (n * 20) as u8, 40, 255],
-                _ if y / 40 % 2 == 0 && x % 6 == 0 => [200, 20, 20, 255],
-                _ if y / 40 % 2 == 0 && x % 6 == 3 => [20, 20, 200, 255],
+                0 if x % 6 == 0 => [200, 20, 20, 255],
+                0 if x % 6 == 3 => [20, 20, 200, 255],
+                2 if speck => [30, 30, 35, 255],
                 _ => [230, 230, 235, 255],
             });
         }
