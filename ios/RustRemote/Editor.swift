@@ -65,9 +65,11 @@ struct Editor: View {
 struct NewSession: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var session = Session()
+    @State private var session: Session
     @State private var password = ""
     @State private var key = ""
+
+    init(_ session: Session = Session()) { _session = State(initialValue: session) }
 
     var body: some View {
         NavigationStack {

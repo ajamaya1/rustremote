@@ -9,7 +9,13 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlocks your vault, so you don't have to type the master password.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connects to the computers on your own network that you add here.</string>
+	<string>Finds the computers on your network and connects to the ones you choose.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_rfb._tcp</string>
+		<string>_rdp._tcp</string>
+		<string>_ssh._tcp</string>
+	</array>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

@@ -757,6 +757,29 @@ pub unsafe extern "C" fn rr_tailnet_refresh(own: RrStr, by_hand: bool, web: RrWe
     })
 }
 
+/// The computers on this network, from what Bonjour reported: a JSON list of
+/// `{"name", "service", "host", "ips", "port"}`. Cleaned, each once, and
+/// without those that are saved or on Tailscale: `[{"name", "ip", "host",
+/// "ways": [{"protocol", "port"}]}]`.
+///
+/// # Safety
+/// The text is readable during the call.
+#[no_mangle]
+pub unsafe extern "C" fn rr_nearby(heard: RrStr) -> RrReply {
+    reply(|| {
+        let heard: Vec<crate::nearby::Heard> = serde_json::from_str(&text(heard)?).map_err(anyhow::Error::from)?;
+        let mut known: std::collections::HashSet<String> = vault::with(|v| v.store().sessions.iter().map(|s| s.host.trim().to_lowercase()).collect()).ok_or_else(locked)?;
+        for c in lock(&LISTED)["computers"].as_array().into_iter().flatten() {
+            known.extend(c["known_as"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)));
+        }
+        let all = crate::nearby::computers(&heard, &known);
+        Ok(all.iter().map(|c| {
+            let ways: Vec<Value> = c.ways.iter().map(|(k, port)| json!({ "protocol": Protocol::from(*k), "port": port })).collect();
+            json!({ "name": c.name, "ip": c.ip.to_string(), "host": c.host, "ways": ways })
+        }).collect())
+    })
+}
+
 // ------------------------------------------------------------- screens ---
 
 /// Something changed: `RR_WAKE_STATE` or `RR_WAKE_PICTURE`. Comes from any

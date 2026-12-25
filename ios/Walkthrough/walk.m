@@ -2,9 +2,14 @@
 // Xcode's own UI tests can't run. Loaded into the simulator's copy by run.sh;
 // it is not part of the Xcode project, so never of the app itself.
 #import <UIKit/UIKit.h>
+#import <arpa/inet.h>
 #import <dlfcn.h>
+#import <dns_sd.h>
+#import <ifaddrs.h>
+#import <net/if.h>
 #import <mach/mach_time.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 @interface UITouch (Private)
 - (void)setWindow:(UIWindow *)w;
@@ -193,6 +198,89 @@ static UIResponder *first(UIView *v) {
     return nil;
 }
 
+// ---- a world of its own: nothing real is asked, and nothing real is seen
+
+static BOOL vpn = NO;
+
+/// The simulator has this Mac's own network. Tailscale is on or off as the
+/// script says, whatever it is here.
+static int my_getifaddrs(struct ifaddrs **list) {
+    int r = getifaddrs(list);
+    if (r) return r;
+    BOOL given = NO;
+    for (struct ifaddrs **at = list; *at;) {
+        struct ifaddrs *a = *at;
+        if (!strncmp(a->ifa_name, "utun", 4)) { *at = a->ifa_next; continue; }
+        if (vpn && !given && a->ifa_addr && a->ifa_addr->sa_family == AF_INET6) {
+            inet_pton(AF_INET6, "fd7a:115c:a1e0::1", &((struct sockaddr_in6 *)a->ifa_addr)->sin6_addr);
+            given = YES;
+        }
+        at = &a->ifa_next;
+    }
+    return r;
+}
+
+/// Only computers made up on this Mac itself (dns-sd -lo), never those around it.
+static DNSServiceErrorType my_resolve(DNSServiceRef *ref, DNSServiceFlags flags, uint32_t interface, const char *name, const char *type, const char *domain, DNSServiceResolveReply call, void *context) {
+    if (interface != kDNSServiceInterfaceIndexLocalOnly && interface != if_nametoindex("lo0")) return kDNSServiceErr_NoSuchName;
+    return DNSServiceResolve(ref, flags, interface, name, type, domain, call, context);
+}
+
+__attribute__((used, section("__DATA,__interpose"))) static struct { const void *mine, *real; } swapped[] = {
+    { (const void *)my_getifaddrs, (const void *)getifaddrs },
+    { (const void *)my_resolve, (const void *)DNSServiceResolve },
+};
+
+/// Every web request ends here. The key says what Tailscale answers.
+@interface FakeWeb : NSURLProtocol
+@end
+@implementation FakeWeb
++ (BOOL)canInitWithRequest:(NSURLRequest *)r { return YES; }
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
+- (void)stopLoading {}
+- (void)startLoading {
+    NSMutableData *body = [NSMutableData data];
+    NSInputStream *in = self.request.HTTPBodyStream;
+    [in open];
+    uint8_t part[1024];
+    for (NSInteger n; (n = [in read:part maxLength:sizeof part]) > 0;) [body appendBytes:part length:n];
+    if (self.request.HTTPBody) [body appendData:self.request.HTTPBody];
+    NSString *asked = [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] ?: @"";
+    NSString *url = self.request.URL.absoluteString, *answer = @"{}";
+    NSInteger status = 200;
+    if ([url isEqualToString:@"https://api.tailscale.com/api/v2/oauth/token"]) {
+        if ([asked containsString:@"kGONE"]) status = 401;
+        if ([asked containsString:@"kNOREAD"]) status = 403;
+        answer = @"{\"access_token\":\"pass\",\"expires_in\":3600}";
+    } else if ([url isEqualToString:@"https://api.tailscale.com/api/v2/tailnet/-/devices"]) {
+        answer = [NSString stringWithContentsOfFile:[@(getenv("WALK_DIR")) stringByAppendingPathComponent:@"devices.json"] encoding:NSUTF8StringEncoding error:nil];
+    } else status = 404;
+    NSHTTPURLResponse *r = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:status HTTPVersion:@"HTTP/1.1" headerFields:nil];
+    // As slow as the real one, so that "checking" can be seen.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_global_queue(0, 0), ^{
+        [self.client URLProtocol:self didReceiveResponse:r cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        [self.client URLProtocol:self didLoadData:[answer dataUsingEncoding:NSUTF8StringEncoding]];
+        [self.client URLProtocolDidFinishLoading:self];
+    });
+}
+@end
+
+static void fakeWeb(void) {
+    Method m = class_getClassMethod(NSURLSessionConfiguration.class, @selector(ephemeralSessionConfiguration));
+    id (*real)(id, SEL) = (void *)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(id me) {
+        NSURLSessionConfiguration *c = real(me, @selector(ephemeralSessionConfiguration));
+        c.protocolClasses = @[ FakeWeb.class ];
+        return c;
+    }));
+}
+
+static UIView *kindOf(UIView *v, NSString *name) {
+    if ([NSStringFromClass(v.class) containsString:name]) return v;
+    for (UIView *s in v.subviews.reverseObjectEnumerator) { UIView *f = kindOf(s, name); if (f) return f; }
+    return nil;
+}
+
 // ---- the script: one command per line, words split by "|"
 
 static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
@@ -238,6 +326,29 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
             [(UIWindowScene *)x requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:m]
                 errorHandler:^(NSError *e) { say([NSString stringWithFormat:@"not turned: %@", e.localizedDescription]); }];
         return next();
+    }
+    if ([what isEqualToString:@"vpn"]) {
+        vpn = [arg isEqualToString:@"on"];
+        return next();
+    }
+    if ([what isEqualToString:@"copy"]) {
+        UIPasteboard.generalPasteboard.string = arg;
+        return next();
+    }
+    if ([what isEqualToString:@"clipboard"]) { // is there still something?
+        say(UIPasteboard.generalPasteboard.hasStrings ? @"clipboard: full" : @"clipboard: empty");
+        return next();
+    }
+    if ([what isEqualToString:@"paste"]) { // Apple's button only believes real fingers
+        for (UIWindow *x in windows().reverseObjectEnumerator) {
+            UIPasteControl *c = (id)kindOf(x, @"UIPasteControl");
+            if (![c isKindOfClass:UIPasteControl.class]) continue;
+            id<UIPasteConfigurationSupporting> t = c.target;
+            if (!t) return say(@"FAILED: the paste button has no target");
+            [t pasteItemProviders:UIPasteboard.generalPasteboard.itemProviders];
+            return next();
+        }
+        return say(@"FAILED: no paste button");
     }
     if ([what isEqualToString:@"narrow"]) { // about as beside another app
         for (UIWindow *x in windows()) if ([x.rootViewController.view.window isEqual:x] && x.windowLevel == UIWindowLevelNormal) {
@@ -297,6 +408,7 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
 }
 
 __attribute__((constructor)) static void start(void) {
+    fakeWeb();
     folder = @(getenv("WALK_DIR") ?: "");
     if (!folder.length) return;
     void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);

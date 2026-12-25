@@ -28,6 +28,7 @@ struct Home: View {
             withAnimation { columns = shown ? .detailOnly : .all }
         }
         .sheet(item: $model.question) { LoginSheet(question: $0) }
+        .sheet(isPresented: $model.linksTailscale) { LinkTailscale() }
         .alert("LabCommander", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? "") }
@@ -45,6 +46,9 @@ struct SessionList: View {
     @AppStorage("closedFolders") private var closed = ""
     @State private var isAdding = false
     @State private var isInSettings = false
+    /// Chosen in Settings, which closes first.
+    @State private var linksNext = false
+    @State private var saving: Session?
     @State private var deleting: Session?
     @State private var renaming: String?
     @State private var newName = ""
@@ -62,6 +66,14 @@ struct SessionList: View {
         let words = search.trimmed
         return words.isEmpty ? model.found : model.found.filter { $0.name.localizedStandardContains(words) }
     }
+
+    private var nearby: [Nearby.Computer] {
+        let words = search.trimmed
+        return words.isEmpty ? model.nearby.computers : model.nearby.computers.filter { $0.name.localizedStandardContains(words) }
+    }
+
+    /// Nothing at all yet: the list makes room for a first step.
+    private var isNew: Bool { model.sessions.isEmpty && !model.tailnet.hasKey && model.nearby.computers.isEmpty }
 
     /// Folder names stay on this device only as long as they are closed ones,
     /// and as numbers: the list itself is secret.
@@ -94,9 +106,32 @@ struct SessionList: View {
                     }
                 }
             }
-            if !found.isEmpty {
-                Section(isExpanded: isShown(Session.found)) { ForEach(found) { row($0.session, isOnline: $0.online) } } header: {
-                    Text("Tailscale").font(.footnote.weight(.medium)).foregroundStyle(Look.ink3).textCase(nil)
+            if !isNew {
+                if !nearby.isEmpty {
+                    Section(isExpanded: isShown(Session.nearby)) {
+                        ForEach(nearby) { c in
+                            found(c.session, isOnline: true) {
+                                ForEach(c.ways.dropFirst(), id: \.self) { way in
+                                    Button("Connect with \(way.protocol.name)", systemImage: "play") { model.open(c.session(way)) }
+                                }
+                            }
+                        }
+                    } header: { header("Nearby") }
+                }
+                if search.trimmed.isEmpty || !found.isEmpty {
+                    Section(isExpanded: isShown(Session.found)) {
+                        TailscaleRows(computers: found, isSearching: !search.trimmed.isEmpty) { c in
+                            found(c.session, isOnline: c.online) { EmptyView() }
+                        }
+                    } header: { header("Tailscale") }
+                }
+            }
+            if model.nearby.isRefused, search.trimmed.isEmpty {
+                Section {
+                    Button("Allow Local Network in Settings to see computers nearby") {
+                        URL(string: UIApplication.openSettingsURLString).map { UIApplication.shared.open($0) }
+                    }
+                    .font(.callout).foregroundStyle(Look.ink2)
                 }
             }
         }
@@ -107,13 +142,35 @@ struct SessionList: View {
         .scrollContentBackground(.hidden)
         .background(Look.side)
         .overlay {
-            if model.sessions.isEmpty, model.found.isEmpty {
+            if isNew {
                 VStack(spacing: 14) {
                     Text("No sessions yet").foregroundStyle(Look.ink2)
                     Button("New session") { isAdding = true }.buttonStyle(MainButton())
+                    Button("Link Tailscale…") { model.linksTailscale = true }.foregroundStyle(Look.accentInk).frame(minHeight: 44)
                 }
-            } else if folders.isEmpty, found.isEmpty {
+            } else if !search.trimmed.isEmpty, folders.isEmpty, found.isEmpty, nearby.isEmpty {
                 Text("Nothing found").foregroundStyle(Look.ink3)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let notice = model.notice {
+                Text(notice).font(.callout).foregroundStyle(Look.ink).padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Look.solid, in: .rect(cornerRadius: 14)).shadow(color: .black.opacity(0.12), radius: 10, y: 3).padding(16)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.default, value: model.notice)
+        .onChange(of: model.offersPasskey, initial: true) { _, asks in
+            // The first search makes iPadOS ask about the local network: one
+            // question at a time.
+            if !asks { model.nearby.start() }
+        }
+        .onDisappear { model.nearby.stop() }
+        .task {
+            // The core decides whether it is time to.
+            while !Task.isCancelled {
+                model.askTailscale()
+                try? await Task.sleep(for: .seconds(30))
             }
         }
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
@@ -128,7 +185,10 @@ struct SessionList: View {
             }
         }
         .sheet(isPresented: $isAdding) { NewSession() }
-        .sheet(isPresented: $isInSettings) { SettingsView() }
+        .sheet(isPresented: $isInSettings) {
+            if linksNext { (linksNext, model.linksTailscale) = (false, true) }
+        } content: { SettingsView(linksTailscale: $linksNext) }
+        .sheet(item: $saving) { NewSession($0) }
         .deleteQuestion($deleting)
         .alert("Rename folder", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
@@ -137,20 +197,44 @@ struct SessionList: View {
         }
     }
 
-    private func row(_ s: Session) -> some View { row(s, isOnline: true) }
+    private func header(_ name: String) -> some View {
+        Text(name).font(.footnote.weight(.medium)).foregroundStyle(Look.ink3).textCase(nil)
+    }
 
-    private func row(_ s: Session, isOnline: Bool) -> some View {
+    private func label(_ s: Session, isOnline: Bool = true) -> some View {
         let connection = model.connections[s.id]
         let isChosen = model.selection == s.id && width == .regular
+        let state = connection == nil && !isOnline ? "Offline" : (connection?.state.status).words
         return HStack {
             Text(s.title).fontWeight(isChosen ? .semibold : .regular).foregroundStyle(s.protocol.works && isOnline ? Look.ink : Look.ink2).lineLimit(1)
             Spacer(minLength: 8)
-            Dot(status: connection?.state.status)
+            if connection == nil, !isOnline { Text("Offline").font(.footnote).foregroundStyle(Look.ink3) } else { Dot(status: connection?.state.status) }
         }
         .frame(minHeight: 28)
         .contentShape(.rect)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(connection.map { Optional($0.state.status).words } ?? "Not connected")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(s.title).accessibilityValue(state)
+    }
+
+    /// A computer nobody saved: there is nothing to look at first, so one tap
+    /// connects.
+    private func found(_ s: Session, isOnline: Bool, @ViewBuilder _ more: () -> some View) -> some View {
+        Button { model.open(s) } label: { label(s, isOnline: isOnline) }
+            .tag(s.id)
+            .contextMenu {
+                if model.connections[s.id] == nil {
+                    Button("Connect", systemImage: "play") { model.open(s) }
+                } else {
+                    Button("Disconnect", systemImage: "stop") { model.disconnect(s.id) }
+                }
+                more()
+                Button("Save as session", systemImage: "plus") { saving = model.savable(s) }
+            }
+    }
+
+    private func row(_ s: Session) -> some View {
+        let connection = model.connections[s.id]
+        return label(s)
         .tag(s.id)
         // Beside the list there is room to choose first. In a narrow
         // window a tap opens the session at once: nothing to tap twice.
@@ -202,6 +286,7 @@ struct LoginSheet: View {
     @State private var username = ""
     @State private var password = ""
     @State private var remember = true
+    private var isSaved: Bool { question.session.isSaved }
     @FocusState private var focus: Int?
 
     private var hint: String {
@@ -219,7 +304,7 @@ struct LoginSheet: View {
                         .focused($focus, equals: 0).submitLabel(.next).onSubmit { focus = 1 }
                     SecureField("Password", text: $password).secret().softField()
                         .focused($focus, equals: 1).submitLabel(.go).onSubmit(connect)
-                    if question.canRemember { Toggle("Remember", isOn: $remember).tint(Look.accent) }
+                    if question.canRemember || !isSaved { Toggle(isSaved ? "Remember" : "Save in my list", isOn: $remember).tint(Look.accent) }
                 }
                 .padding(24)
             }
@@ -245,6 +330,12 @@ struct LoginSheet: View {
         Task {
             try? await Task.sleep(for: .milliseconds(60))
             dismiss()
+            if !isSaved, remember {
+                var s = model.savable(question.session)
+                s.username = name
+                guard let id = model.save(s, password: secret), let saved = model.session(id) else { return }
+                return model.connect(saved)
+            }
             model.connect(question.session, username: name, password: secret, remember: remember && question.canRemember)
         }
     }

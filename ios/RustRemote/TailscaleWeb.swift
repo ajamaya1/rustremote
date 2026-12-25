@@ -32,7 +32,19 @@ enum TailscaleWeb {
 
     /// This device's own addresses: they tell the core which computers are the
     /// user's.
-    static func ownAddresses() -> [String] {
+    static func ownAddresses() -> [String] { addresses().map(\.address) }
+
+    /// Is Tailscale on, on this iPad? Mobile networks hand out 100.x addresses
+    /// too, so those only count on a VPN.
+    static func isOn() -> Bool {
+        addresses().contains { a in
+            if a.address.lowercased().hasPrefix("fd7a:115c:a1e0:") { return true }
+            let parts = a.address.split(separator: ".").compactMap { UInt8($0) }
+            return a.interface.hasPrefix("utun") && parts.count == 4 && parts[0] == 100 && parts[1] & 0xC0 == 64
+        }
+    }
+
+    private static func addresses() -> [(interface: String, address: String)] {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0 else { return [] }
         defer { freeifaddrs(first) }
@@ -42,7 +54,8 @@ enum TailscaleWeb {
             guard getnameinfo(a, socklen_t(a.pointee.sa_len), &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
             let end = name.firstIndex(of: 0) ?? name.count
             // Without "%en0", which only means something here.
-            return String(decoding: name[..<end].map(UInt8.init(bitPattern:)), as: UTF8.self).split(separator: "%").first.map(String.init)
+            let address = String(decoding: name[..<end].map(UInt8.init(bitPattern:)), as: UTF8.self).split(separator: "%").first
+            return address.map { (String(cString: item!.pointee.ifa_name), String($0)) }
         }
     }
 }

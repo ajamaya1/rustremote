@@ -1,0 +1,57 @@
+wait|Make your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Make vault
+wait|Not now
+tap|Not now
+wait|Den Mac
+sleep|2
+shot|find-01-nearby
+tap|Link Tailscale…
+wait|Open the page
+sleep|1
+shot|find-02-link
+copy|tskey-api-kFAKE-notreal
+paste
+sleep|1.5
+shot|find-03-too-powerful
+copy|tskey-client-kGONE-notreal
+paste
+sleep|2.5
+shot|find-04-refused
+copy|tskey-client-kNOREAD-notreal
+paste
+sleep|2.5
+shot|find-05-not-allowed
+clipboard
+copy|tskey-client-kFAKE-notreal
+paste
+sleep|2.5
+clipboard
+shot|find-06-linked
+vpn|on
+sleep|30
+shot|find-07-on
+tap|Search
+sleep|1
+type|office
+sleep|1
+shot|find-08-search
+delete|6
+hide
+sleep|1
+tap|Settings
+sleep|1.5
+tap|Tailscale
+sleep|1.5
+shot|find-09-settings
+tap|Settings
+sleep|1
+tap|Done
+sleep|1
+tap|Den Mac
+wait|Save in my list
+sleep|1
+shot|find-10-one-tap

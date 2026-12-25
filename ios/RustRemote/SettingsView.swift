@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// Leave for the page that links Tailscale.
+    @Binding var linksTailscale: Bool
     @State private var editing: Login?
     @State private var isPicking = false
     @State private var file: ImportFile?
@@ -37,7 +39,14 @@ struct SettingsView: View {
                     Button("New login") { editing = Login() }
                 } header: { Text("Shared logins") } footer: { Text("One name and password for several sessions.") }
                 Section {
-                    NavigationLink("Tailscale") { TailscaleSettings() }
+                    if model.tailnet.hasKey {
+                        NavigationLink("Tailscale") { TailscaleSettings() }
+                    } else {
+                        Button("Link Tailscale…") {
+                            linksTailscale = true
+                            dismiss()
+                        }
+                    }
                 } footer: { Text(model.tailnet.hasKey ? "Your Tailscale computers show in the list." : "Shows the computers on your Tailscale network in the list.") }
                 Section {
                     Button("Import from your computer") { isPicking = true }
@@ -85,48 +94,6 @@ struct SettingsView: View {
             model.message = error.shown
         }
     }
-}
-
-private struct TailscaleSettings: View {
-    @Environment(Model.self) private var model
-    @State private var key = ""
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if model.tailnet.hasKey {
-                    Text("A key is saved in your vault.").foregroundStyle(Look.ink)
-                    if let problem = model.tailnet.problem {
-                        Text(problem).foregroundStyle(Look.red)
-                    } else if model.isAskingTailscale {
-                        ProgressView()
-                    } else {
-                        Text(model.tailnet.computers.isEmpty ? "No computers found." : "\(model.tailnet.computers.count) found.").foregroundStyle(Look.ink2)
-                    }
-                    HStack(spacing: 20) {
-                        Button("Look again") { model.askTailscale(byHand: true) }.buttonStyle(MainButton())
-                        Button("Remove key") { _ = model.setTailscaleKey("") }.foregroundStyle(Look.red).frame(minHeight: 44)
-                    }
-                } else {
-                    Text("The app needs a key that can only read your list of devices.").foregroundStyle(Look.ink)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("1. Open Tailscale's admin page, then Settings, then Trust credentials.")
-                        Text("2. Make an OAuth credential. Under Devices, turn on Core: Read, and nothing else.")
-                        Text("3. Copy the client secret and paste it here.")
-                    }
-                    .foregroundStyle(Look.ink2)
-                    SecureField("Client secret", text: $key).secret().softField().submitLabel(.done).onSubmit(save)
-                    Button("Save", action: save).buttonStyle(MainButton()).disabled(key.trimmed.isEmpty)
-                    Text("Tailscale must also be on, on this iPad, to connect to them.").font(.footnote).foregroundStyle(Look.ink2)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(24)
-        }
-        .background(Look.solid)
-        .navigationTitle("Tailscale").navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func save() { if model.setTailscaleKey(key) { key = "" } }
 }
 
 private struct LoginEditor: View {

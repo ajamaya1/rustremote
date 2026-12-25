@@ -86,7 +86,9 @@ struct Session: Decodable, Identifiable, Hashable {
     var title: String { name.isEmpty ? host : name }
     /// How the ids of computers start that Tailscale found and nobody saved.
     static let found = "tailscale:"
-    var isSaved: Bool { !id.isEmpty && !id.hasPrefix(Self.found) }
+    /// And of those on the same Wi-Fi.
+    static let nearby = "nearby:"
+    var isSaved: Bool { !id.isEmpty && !id.hasPrefix(Self.found) && !id.hasPrefix(Self.nearby) }
 
     var json: String { Core.json(fields) }
 
@@ -141,6 +143,14 @@ struct Tailnet: Decodable {
     var hasKey = false
     var problem: String?
     var computers: [Computer] = []
+
+    var count: String {
+        switch computers.count {
+        case 0: "No computers found."
+        case 1: "1 computer found."
+        case let n: "\(n) computers found."
+        }
+    }
 }
 
 extension String {
@@ -186,6 +196,13 @@ final class Model {
     private(set) var logins: [Login] = []
     private(set) var tailnet = Tailnet()
     private(set) var isAskingTailscale = false
+    private(set) var isTailscaleOff = false
+    let nearby = Nearby()
+    /// The page for linking is open. Stays so while the app locks, since the
+    /// key comes from another app.
+    var linksTailscale = false
+    /// Good news, shown for a moment.
+    private(set) var notice: String?
     /// Open connections, by session.
     private(set) var connections: [String: Connection] = [:]
     var selection: String?
@@ -230,11 +247,13 @@ final class Model {
         vault = Self.readState()
         guard isOpen, let all = try? Core.decode(All.self, Core.take(rr_sessions())) else {
             (sessions, logins, tailnet) = ([], [], Tailnet())
+            nearby.refresh()
             return
         }
         readTailnet()
         sessions = all.sessions.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         logins = all.credentials.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        nearby.refresh()
     }
 
     func create(password: String) async throws {
@@ -271,8 +290,9 @@ final class Model {
     /// Connections stay, hidden, and carry on after unlocking.
     func lock() {
         for c in connections.values { c.sleep() }
+        nearby.stop()
         rr_vault_lock()
-        (question, message, offersPasskey) = (nil, nil, false)
+        (question, message, notice, offersPasskey) = (nil, nil, nil, false)
         asksByItself = true
         isActive = false
         refresh()
@@ -355,27 +375,56 @@ final class Model {
     }
 
     func session(_ id: String) -> Session? {
-        sessions.first { $0.id == id } ?? tailnet.computers.first { $0.id == id }?.session ?? connections[id]?.session
+        sessions.first { $0.id == id } ?? tailnet.computers.first { $0.id == id }?.session
+            ?? connections[id]?.session ?? nearby.computers.lazy.flatMap { c in c.ways.map(c.session) }.first { $0.id == id }
+    }
+
+    /// As a new session to save. On a home network an address can change, so
+    /// there it goes by name.
+    func savable(_ s: Session) -> Session {
+        var new = s
+        if s.id.hasPrefix(Session.nearby), let host = nearby.computers.first(where: { $0.ip == s.host })?.host { new.host = host }
+        new.id = ""
+        return new
     }
 
     private func readTailnet() {
         tailnet = (try? Core.decode(Tailnet.self, Core.take(rr_tailnet_state()))) ?? Tailnet()
+        nearby.refresh()
     }
 
-    /// False if the key was refused; `message` says why.
-    func setTailscaleKey(_ key: String) -> Bool {
-        do { try Core.take(Core.with(key) { rr_tailnet_set_key($0) }) } catch {
-            message = error.shown
-            return false
-        }
+    /// Keeps the key only if it works. Otherwise returns what to change.
+    func linkTailscale(_ key: String) async -> String? {
+        guard !key.trimmed.isEmpty else { return "There is nothing to paste. Copy the client secret first." }
+        do { try Core.take(Core.with(key) { rr_tailnet_set_key($0) }) } catch { return error.shown }
+        isAskingTailscale = true
+        _ = try? await Core.away { try TailscaleWeb.refresh(byHand: true) }
+        isAskingTailscale = false
+        guard isOpen else { return "The vault was locked. Paste the secret again." }
         readTailnet()
-        askTailscale(byHand: true)
-        return true
+        if let problem = tailnet.problem {
+            unlinkTailscale()
+            return problem
+        }
+        isTailscaleOff = !TailscaleWeb.isOn()
+        let news = "Tailscale is linked. \(tailnet.count)"
+        notice = news
+        UIAccessibility.post(notification: .announcement, argument: news)
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            if notice == news { notice = nil }
+        }
+        return nil
+    }
+
+    func unlinkTailscale() {
+        attempt { try Core.take(Core.with("") { rr_tailnet_set_key($0) }) }
     }
 
     /// The core decides whether it is time to.
     func askTailscale(byHand: Bool = false) {
         guard tailnet.hasKey, !isAskingTailscale else { return }
+        isTailscaleOff = !TailscaleWeb.isOn()
         isAskingTailscale = true
         Task {
             _ = try? await Core.away { try TailscaleWeb.refresh(byHand: byHand) }
@@ -413,6 +462,11 @@ final class Model {
     }
 
     func disconnect(_ id: String) { connections.removeValue(forKey: id)?.close() }
+
+    /// One tap on a computer nobody saved: to its screen, connected or not yet.
+    func open(_ s: Session) {
+        if connections[s.id] == nil { connect(s) } else { selection = s.id }
+    }
 
     func toggle(_ s: Session) {
         if connections[s.id] == nil { connect(s) } else { disconnect(s.id) }
