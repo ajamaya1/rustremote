@@ -1,47 +1,53 @@
 # RDP (Windows PCs)
 
-RDP is Microsoft's Remote Desktop. Nothing extra to install: Windows uses Microsoft's own Remote Desktop engine; the Mac version has its own built in.
+Use a Windows PC's screen with Microsoft's Remote Desktop.
 
-The PC you connect to must have Remote Desktop turned on (Settings → System → Remote Desktop).
+Windows uses Microsoft's own Remote Desktop. The Mac version has its own built in. The PC needs Remote Desktop turned on (Settings → System → Remote Desktop).
 
 ## Connect
 
 1. **New session** → **RDP**.
-2. Enter the host, username and password. **Domain** is optional.
+2. Type the host, username and password. **Domain** is optional.
 3. Click **Connect**.
 
-Login tips:
-
 - Local account on that PC: `.\user` or `PCNAME\user`.
-- Microsoft account: your full email address and its password (not your PIN).
+- Microsoft account: your full email and its password (not your PIN).
 
-## Options
+## RDP options
 
-- **Network**: **Auto**, **LAN (best quality)**, **Broadband / VPN**, **Cellular / high latency** or **Very slow (16-bit colour)**. The last two turn off wallpaper and animations.
-- **Reconnect automatically if the connection drops**
-- **Window size** (Mac: **Fixed size**). 0 × 0 means the default.
+- **Network**: **Auto**, **LAN (best quality)**, **Broadband / VPN**, **Cellular / high latency**, **Very slow (16-bit colour)**. The last two turn off wallpaper and animations.
+- **Reconnect automatically**
 - **Full screen**
+- **Window size** (Mac: **Fixed size**). Empty means automatic.
 - **Resize with the window**
 - **Share clipboard**
 - **Play remote sound here**
-- **Admin / console session**
-- **Only connect if the server's certificate is valid** (refuses self-signed PCs)
-- **Ignore certificate errors (not recommended)**
-- **RD Gateway** (for company gateways)
-- **Mac only:** **Allow PCs without Network Level Authentication (not recommended)**. Without it, a PC that doesn't offer this check never gets your password.
-- **Windows only:** **Use all monitors**, **Extra FreeRDP args**, and H.264 graphics with FreeRDP.
+- **Admin session**
+- **Only connect with a valid certificate**
+- **Ignore certificate errors** (not recommended)
+- **RD Gateway**
+- **Mac only:** **Allow PCs without Network Level Authentication** (not recommended).
+- **Windows only:** **Use all monitors**, **Extra FreeRDP arguments**, and **H.264 graphics** with FreeRDP.
 
 ## "Do you trust this PC?" (Mac)
 
-The first time, the Mac version shows the PC's certificate fingerprint **before** your password is sent. Choose **Cancel**, **Connect once** or **Connect and remember**. If it later says the certificate has **CHANGED** and you don't know why, cancel and check.
+The first time, you see the PC's certificate fingerprint **before** your password is sent. Choose **Cancel**, **Connect once** or **Connect and remember**. If you later see **This PC's certificate has CHANGED** and don't know why, cancel and check.
 
-On Windows, Windows shows its own certificate warnings.
+On Windows, Windows shows its own warnings.
 
 ## Keys
 
-- The **Send keys** menu above the session has Ctrl+Alt+Del, the Windows key, Alt+Tab and more. On Windows, the remote screen is hidden while the menu is open.
-- **On a Mac:** **Cmd** works as Ctrl (Cmd+C copies). **Option** works as Alt.
+- The **Send keys** menu has Ctrl+Alt+Del, the Windows key, Alt+Tab and more. On Windows the picture hides while the menu is open.
+- On a Mac, **Cmd** works as Ctrl and **Option** as Alt.
 
-## Separate windows (Windows only)
+To use other windows instead of tabs, see [Windows for sessions](Own-windows).
 
-**Settings → Where sessions open** lets you use separate windows instead of tabs, with Windows Remote Desktop (recommended) or FreeRDP 3 (install it yourself; it accepts a PC's first certificate without asking). Live video and Windows 365 always open in a tab. Changes save by themselves.
+## If it doesn't work
+
+The tab says why. The usual reasons:
+
+- **The PC can't be reached:** is it on, awake, with Remote Desktop turned on?
+- **The name or password isn't accepted:** right-click the tab → **Reconnect as…**.
+- **This account isn't allowed to use Remote Desktop:** someone who manages the PC can allow it.
+- **Didn't offer Network Level Authentication (Mac):** turn it on in the PC's Remote Desktop settings.
+- Right-click the tab → **Show log** for details.
