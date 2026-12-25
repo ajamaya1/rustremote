@@ -416,11 +416,8 @@ fn the_size_follows_and_text_is_shared() {
     t.connected();
     t.picture(640, 480);
 
-    let pasted = |text: &'static str| move |_: &Test| lock(&t_pasted(&pc)).last().is_some_and(|p| p == text);
-    fn t_pasted(pc: &Pc) -> Arc<Mutex<Vec<String>>> {
-        pc.pasted.clone()
-    }
-    t.until("our text on the PC", pasted("from the iPad\r\nsecond line"));
+    let pasted = |text: &str| lock(&pc.pasted).last().is_some_and(|p| p == text);
+    t.until("our text on the PC", |_| pasted("from the iPad\r\nsecond line"));
     pc.copy();
     t.until("the PC's text here", |t| lock(&t.app.texts).last().is_some_and(|x| x == FROM_PC));
     let offers = || lock(&pc.input).iter().filter(|l| l.starts_with("offered")).count();
@@ -428,7 +425,7 @@ fn the_size_follows_and_text_is_shared() {
     assert!(t.s.offer_clipboard(FROM_PC), "it came from there: not sent back");
     assert!(!t.s.offer_clipboard(&"x".repeat(9 << 20)), "too long");
     assert!(t.s.offer_clipboard("newer"));
-    t.until("the newer text on the PC", pasted("newer"));
+    t.until("the newer text on the PC", |_| pasted("newer"));
     assert_eq!(offers(), before + 1);
 
     // Only the last of several sizes is asked for.
