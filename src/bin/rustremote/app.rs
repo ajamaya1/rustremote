@@ -27,6 +27,8 @@ enum Selection {
 /// The shortcut key's name on this system.
 const MOD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 
+const PC: &str = if cfg!(target_os = "macos") { "Mac" } else { "PC" };
+
 /// Sessions that only work in a tab. The separate VNC window has no live video:
 /// it would quietly use the standard mode, which doesn't encrypt the screen.
 fn needs_tab(s: &Session) -> bool {
@@ -180,11 +182,13 @@ fn is_tailscale(host: &str) -> bool {
     host.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64)
 }
 
-/// Win32 handle of the main window, for hosting native controls (RDP).
+/// The main window (Windows) or its view (Mac), for hosting native controls
+/// (RDP, Windows 365).
 fn main_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match cc.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr() as isize,
         _ => 0,
     }
 }
@@ -197,6 +201,8 @@ impl App {
         vault_ui::watch_windows_lock(cc.egui_ctx.clone());
         // Real data arrives when the vault is unlocked (see VaultGate).
         crate::passkey::WINDOW.store(main_hwnd(cc), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(any(windows, target_os = "macos"))]
+        crate::cloudpc::finish_forgetting();
         let mut app = Self::with_window(cc.egui_ctx.clone(), main_hwnd(cc));
         if let Some(v) = crate::update::not_installed() {
             app.error(format!("The update to {v} was not installed. Use \"Check for updates\" to try again."));
@@ -508,10 +514,10 @@ impl App {
             Protocol::Rdp => Box::new(crate::rdp_embed::RdpTab::new(s, c)?),
             Protocol::Vnc => Box::new(crate::vnc_tab::VncTab::start(s, c, &self.ctx)),
             Protocol::Ssh => Box::new(crate::term_tab::SshTab::start(s, c, &self.ctx)?),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Protocol::CloudPc => Box::new(crate::cloudpc::CloudTab::new(s, &self.ctx)),
-            #[cfg(not(windows))]
-            Protocol::CloudPc => anyhow::bail!("Windows 365 tabs are only in the Windows version so far. On this computer, use Windows App or open https://windows.cloud.microsoft in a browser."),
+            #[cfg(not(any(windows, target_os = "macos")))]
+            Protocol::CloudPc => anyhow::bail!("Windows 365 tabs are only in the Windows and Mac versions. On this computer, use Windows App or open https://windows.cloud.microsoft in a browser."),
         })
     }
 
@@ -1161,7 +1167,7 @@ impl App {
                     t.inner.hidden();
                 }
             }
-            // Native session windows (RDP) would cover egui dialogs; step
+            // Native session windows (RDP, Windows 365) would cover egui dialogs; step
             // aside while one is open.
             let overlay = self.prompt.is_some()
                 || self.tab_log.is_some()
@@ -1172,7 +1178,7 @@ impl App {
                 || ctx.memory(|m| m.any_popup_open());
             if let Some(i) = active {
                 if let Some(t) = self.tabs.get_mut(i) {
-                    if overlay && cfg!(windows) && matches!(t.session.protocol, Protocol::Rdp | Protocol::CloudPc) {
+                    if overlay && ((cfg!(windows) && t.session.protocol == Protocol::Rdp) || t.session.protocol == Protocol::CloudPc) {
                         t.inner.hidden();
                         // Keep the area reserved so the layout doesn't jump.
                         let rect = ui.available_rect_before_wrap();
@@ -1282,7 +1288,7 @@ impl App {
                 ui.radio_value(&mut s.protocol, Protocol::Rdp, "RDP (Windows PCs)");
                 ui.radio_value(&mut s.protocol, Protocol::Vnc, "VNC (Mac / Linux)");
                 ui.radio_value(&mut s.protocol, Protocol::Ssh, "SSH (terminal)");
-                if cfg!(windows) || s.protocol == Protocol::CloudPc {
+                if cfg!(any(windows, target_os = "macos")) || s.protocol == Protocol::CloudPc {
                     ui.radio_value(&mut s.protocol, Protocol::CloudPc, "Windows 365");
                 }
                 if before != s.protocol && s.port == before.default_port() {
@@ -1358,22 +1364,29 @@ impl App {
         match s.protocol {
             Protocol::CloudPc => {
                 let o = &mut s.cloud;
-                let kept = !rustremote::policy::get().no_saved_passwords;
+                #[cfg(any(windows, target_os = "macos"))]
+                let kept = !rustremote::policy::get().no_saved_passwords && crate::cloudpc::can_keep();
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let kept = false;
                 ui.label("Opens Microsoft's Windows 365 page in a tab. You sign in there with your work account, as in Windows App.");
                 ui.add_space(4.0);
-                ui.radio_value(&mut o.stay_signed_in, false, "Ask me to sign in each time (nothing is kept on this PC)");
+                ui.radio_value(&mut o.stay_signed_in, false, format!("Ask me to sign in each time (nothing is kept on this {PC})"));
                 ui.add_enabled_ui(kept, |ui| {
-                    ui.radio_value(&mut o.stay_signed_in, true, "Stay signed in on this PC");
+                    ui.radio_value(&mut o.stay_signed_in, true, format!("Stay signed in on this {PC}"));
+                    #[cfg(windows)]
                     ui.add_enabled(o.stay_signed_in, egui::Checkbox::new(&mut o.windows_account, "Use the work account I'm signed in to Windows with"));
                 });
-                ui.weak("A kept sign-in is stored by Microsoft Edge for your Windows account, outside the encrypted vault.");
-                #[cfg(windows)]
-                if is_saved && crate::cloudpc::has_profile(&s.id) && ui.button("Forget the sign-in").clicked() {
-                    if crate::cloudpc::forget(&s.id) {
-                        self.status = ("The saved sign-in was removed.".into(), false);
-                    } else {
-                        self.status = ("Close the Windows 365 tab first, wait a few seconds, then try again.".into(), true);
-                    }
+                ui.weak(if cfg!(windows) {
+                    "A kept sign-in is stored by Microsoft Edge for your Windows account, outside the encrypted vault."
+                } else {
+                    "Needs macOS 14 or newer to stay signed in. A kept sign-in is stored by macOS for your Mac account, outside the encrypted vault.\nPasskeys, security keys, microphone, camera and file transfer don't work in this tab. Use Microsoft's Windows App for those."
+                });
+                #[cfg(any(windows, target_os = "macos"))]
+                if is_saved && crate::cloud_rules::has_profile(&s.id) && ui.button("Forget the sign-in").clicked() {
+                    self.status = match crate::cloudpc::forget(&s.id) {
+                        Ok(done) => (done.into(), false),
+                        Err(why) => (why.into(), true),
+                    };
                 }
             }
             Protocol::Vnc => {
@@ -1984,8 +1997,8 @@ impl App {
                 }
                 let key = secrets::session_key(&id);
                 secrets::delete(&key);
-                #[cfg(windows)]
-                crate::cloudpc::forget(&id);
+                #[cfg(any(windows, target_os = "macos"))]
+                crate::cloudpc::forget_deleted(&id);
                 audit::log("session.deleted", &format!("session={id}"));
                 self.pw_cache.remove(&key);
                 if self.prompt.as_ref().is_some_and(|p| p.session.id == id) {

@@ -14,8 +14,9 @@ pub enum TabStatus {
 
 /// What the container hands each tab every frame.
 pub struct TabHost {
-    #[cfg_attr(not(windows), allow(dead_code))]
-    /// Win32 HWND of the main eframe window (for native child windows), 0 if unknown.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    /// The main eframe window's Win32 HWND, or its NSView on a Mac (for native
+    /// child windows), 0 if unknown.
     pub parent_hwnd: isize,
     /// Physical pixels per egui point (for positioning native child windows).
     pub pixels_per_point: f32,

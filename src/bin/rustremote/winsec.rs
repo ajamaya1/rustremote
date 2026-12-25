@@ -201,8 +201,24 @@ pub fn workstation_locked() -> bool {
 pub fn workstation_locked() -> bool {
     false
 }
-/// Every session is drawn by RustRemote itself here, so it sees all input anyway.
-#[cfg(not(windows))]
+/// How long ago the user last touched mouse or keyboard, if RustRemote is the
+/// program in front. This also sees input that goes to a Windows 365 page.
+#[cfg(target_os = "macos")]
+pub fn idle_while_in_front() -> Option<Duration> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
+    }
+    const COMBINED_SESSION: i32 = 0;
+    const ANY_INPUT: u32 = u32::MAX;
+    let app = objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new()?);
+    if !app.isActive() {
+        return None;
+    }
+    // SAFETY: a plain query.
+    Duration::try_from_secs_f64(unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION, ANY_INPUT) }).ok()
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn idle_while_in_front() -> Option<Duration> {
     None
 }
