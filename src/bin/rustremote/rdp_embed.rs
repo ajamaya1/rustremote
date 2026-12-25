@@ -15,7 +15,7 @@ use anyhow::{anyhow, bail, Result};
 use eframe::egui;
 use zeroize::Zeroize;
 use windows::core::{implement, w, IUnknown, Interface, BSTR, VARIANT, GUID, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, RECT};
 use windows::Win32::System::Com::{
     IConnectionPoint, IConnectionPointContainer, IDispatch, IDispatch_Impl, IDispatch_Vtbl, ITypeInfo, DISPATCH_FLAGS, DISPATCH_METHOD,
     DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO,
@@ -24,13 +24,13 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD
 use windows::Win32::System::Ole::{OleInitialize, DISPID_PROPERTYPUT};
 use windows::Win32::System::Variant::{VT_BYREF, VT_I4};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, MoveWindow,
-    SendMessageW, SetWindowLongPtrW, ShowWindow, GWL_STYLE, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WM_SIZE, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, MoveWindow, SetWindowLongPtrW,
+    ShowWindow, GWL_STYLE, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
 use crate::launch::{split_user, ResolvedCreds};
 use crate::store::{RdpNetwork, Session};
+use crate::theme;
 use crate::tabs::{TabHost, TabSession, TabStatus};
 
 /// MsTscAx ProgIDs, newest first (ATL resolves the ProgID to the installed control).
@@ -44,10 +44,38 @@ const CLSIDS: &[&str] = &[
 const IID_EVENTS: GUID = GUID::from_u128(0x336D5562_EFA8_482E_8CB3_C5C0FC7A7DB6);
 /// IMsTscNonScriptable.
 const IID_NONSCRIPT: GUID = GUID::from_u128(0xC1E6743A_41C1_4A74_832A_0DD06C1C7A0E);
+/// IMsRdpClientNonScriptable, which has SendKeys.
+const IID_NONSCRIPT_KEYS: GUID = GUID::from_u128(0x2F079C4C_87B2_4AFD_97AB_20CDB43038AE);
 /// IMsRdpExtendedSettings.
 const IID_EXTSETTINGS: GUID = GUID::from_u128(0x302D8188_0052_4807_806A_362B628F9AC5);
 
 const LOCALE: u32 = 0x0400; // LOCALE_USER_DEFAULT
+
+/// A key: extended or not, and its scan code.
+type ScanKey = (bool, u8);
+const SHIFT: ScanKey = (false, 0x2a);
+const CTRL: ScanKey = (false, 0x1d);
+const ALT: ScanKey = (false, 0x38);
+const WIN: ScanKey = (true, 0x5b);
+
+/// The "Send keys" menu: the same names and order as on the Mac (rdp_iron.rs).
+const SEND_KEYS: [(&str, &[ScanKey]); 8] = [
+    ("Ctrl+Alt+Del", &[CTRL, ALT, (true, 0x53)]),
+    ("Windows key", &[WIN]),
+    ("Switch window (Alt+Tab)", &[ALT, (false, 0x0f)]),
+    ("Close window (Alt+F4)", &[ALT, (false, 0x3e)]),
+    ("Show desktop (Win+D)", &[WIN, (false, 0x20)]),
+    ("Lock (Win+L)", &[WIN, (false, 0x26)]),
+    ("Task Manager (Ctrl+Shift+Esc)", &[CTRL, SHIFT, (false, 0x01)]),
+    ("Screenshot (Win+Shift+S)", &[WIN, SHIFT, (false, 0x1f)]),
+];
+
+/// How long picked keys may wait for the session to get the keyboard.
+const KEYS_WAIT: Duration = Duration::from_secs(1);
+/// How long after connecting the server gets to accept a new size. The control
+/// refuses until the server has opened that channel, which takes several round
+/// trips.
+const RESIZE_WAIT: Duration = Duration::from_secs(20);
 
 type Shared = Arc<Mutex<State>>;
 
@@ -208,7 +236,12 @@ impl IDispatch_Impl for Sink_Impl {
                     st.status = TabStatus::Connected;
                 }
             }
-            3 => st.log("event: login complete"),
+            3 => {
+                st.log("event: login complete");
+                if matches!(st.status, TabStatus::Reconnecting(_)) {
+                    st.status = TabStatus::Connected;
+                }
+            }
             4 => {
                 let reason = arg(0);
                 st.log(format!("event: disconnected, reason {reason:#x}"));
@@ -297,25 +330,95 @@ struct Live {
     cp: Option<(IConnectionPoint, u32)>,
     shown: bool,
     last_rect: (i32, i32, i32, i32),
-    /// Last size we asked the server for (dynamic resolution).
-    req_size: (i32, i32),
+    /// Last size and scale we asked the server for (dynamic resolution).
+    req_size: (i32, i32, i32),
     pending_since: Option<Instant>,
+    /// The server can't change its size, so the picture is scaled.
+    scaling: bool,
     connect_sent: bool,
+    /// Since when the session is up; `None` while (re)connecting.
+    connected_at: Option<Instant>,
+    /// The scale every connection starts with.
+    first_scale: i32,
+    /// Typing belongs to the session: it had the keyboard last, or was just
+    /// opened. Not while the user is busy elsewhere in the app.
+    wants_keyboard: bool,
 }
 
 impl Live {
-    /// A hidden window keeps the keyboard if it had it, so typing in the
-    /// app (the session editor, the search box) would go nowhere.
-    fn give_back_keyboard(&self) {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
-        use windows_sys::Win32::UI::WindowsAndMessaging::IsChild;
+    fn has_keyboard(&self) -> bool {
+        use windows_sys::Win32::UI::{Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::IsChild};
+        // SAFETY: only compares window handles; a stale handle only fails.
+        unsafe {
+            let (f, me) = (GetFocus(), self.hwnd.0 as isize);
+            f != 0 && (f == me || IsChild(me, f) != 0)
+        }
+    }
+
+    /// Typing goes to the session. Only takes over from the app's own window,
+    /// so never while another program, or a question of the control, is in use.
+    fn take_keyboard(&self) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus};
         // SAFETY: focus calls on window handles; a stale handle only fails.
         unsafe {
-            let f = GetFocus();
-            let me = self.hwnd.0 as isize;
-            if f != 0 && (f == me || IsChild(me, f) != 0) {
-                SetFocus(self.parent.0 as isize);
+            let (f, app) = (GetFocus(), self.parent.0 as isize);
+            // Nobody has it after the control replaced its windows (reconnecting).
+            if f == app || (f == 0 && GetActiveWindow() == app) {
+                SetFocus(self.hwnd.0 as isize);
             }
+        }
+    }
+
+    /// The control's window keeps the keyboard if it had it, also when hidden
+    /// or when the app around it is clicked, so what is typed into the search
+    /// box or a password field would go to the other computer.
+    fn give_back_keyboard(&self) {
+        if self.has_keyboard() {
+            // SAFETY: a focus call on a window handle; a stale handle only fails.
+            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.parent.0 as isize) };
+        }
+    }
+
+    fn hide(&mut self) {
+        if self.shown {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.give_back_keyboard();
+            self.shown = false;
+        }
+        // It gets the keyboard when it is shown again.
+        self.wants_keyboard = true;
+    }
+
+    /// Presses the keys together in this control's session, whatever window
+    /// has the keyboard.
+    fn send_keys(&self, keys: &[ScanKey]) -> Result<()> {
+        let ns = query(&self.control.0.cast()?, &IID_NONSCRIPT_KEYS).ok_or_else(|| anyhow!("SendKeys not available"))?;
+        let (up, data) = key_strokes(keys);
+        // SAFETY: `ns` is an IMsRdpClientNonScriptable: 3 methods of IUnknown,
+        // 10 of IMsTscNonScriptable, NotifyRedirectDeviceChange, then
+        // SendKeys(LONG, VARIANT_BOOL*, LONG*). Both arrays have that length.
+        unsafe {
+            let this = Interface::as_raw(&ns);
+            let vtbl = *(this as *const *const usize);
+            let f: unsafe extern "system" fn(*mut c_void, i32, *const i16, *const i32) -> HRESULT = std::mem::transmute(*vtbl.add(14));
+            f(this, up.len() as i32, up.as_ptr(), data.as_ptr()).ok().map_err(|e| anyhow!("SendKeys: {e}"))
+        }
+    }
+
+    /// Asks the server for this size and scale.
+    fn ask_size(&self, (w, h, scale): (i32, i32, i32)) -> Result<()> {
+        let a = |v: i32| VARIANT::from(v as u32);
+        self.control.call("UpdateSessionDisplaySettings", &[a(w), a(h), a(0), a(0), a(0), a(scale), a(100)]).map(|_| ())
+    }
+
+    fn set_scaling(&mut self, on: bool) {
+        if self.scaling != on {
+            if let Some(adv) = sub(&self.control, "AdvancedSettings", 9) {
+                let _ = adv.put("SmartSizing", on);
+            }
+            self.scaling = on;
         }
     }
 
@@ -347,12 +450,16 @@ pub struct RdpTab {
     opts: crate::store::RdpOptions,
     live: Option<Live>,
     disconnect_requested: bool,
+    /// Picked in the "Send keys" menu, sent once the session is back on screen.
+    picked: Option<(&'static [ScanKey], Instant)>,
+    /// Shown next to the menu.
+    notice: Option<&'static str>,
 }
 
 impl RdpTab {
     pub fn new(s: &Session, c: &ResolvedCreds) -> Result<Self> {
         if s.host.trim().is_empty() {
-            bail!("no host");
+            bail!("This session has no address yet. Edit it and fill in the computer's name or address.");
         }
         let shared = Arc::new(Mutex::new(State {
             status: TabStatus::Connecting,
@@ -370,6 +477,8 @@ impl RdpTab {
             opts: s.rdp.clone(),
             live: None,
             disconnect_requested: false,
+            picked: None,
+            notice: None,
         })
     }
 
@@ -381,6 +490,9 @@ impl RdpTab {
         let mut st = self.shared.lock().unwrap();
         if !matches!(st.status, TabStatus::Closed(_)) {
             st.status = TabStatus::Closed(reason);
+            if let Some(c) = &st.ctx {
+                c.request_repaint();
+            }
         }
     }
 
@@ -471,7 +583,7 @@ impl RdpTab {
             }
         }
         let (hwnd, control, unk, clsid) =
-            made.ok_or_else(|| anyhow!("Remote Desktop ActiveX control could not be created ({last_err})"))?;
+            made.ok_or_else(|| anyhow!("The Remote Desktop part of Windows could not be started on this computer ({last_err})"))?;
         self.log(format!("created control {clsid}"));
         if let Ok(v) = control.get("Version") {
             if let Ok(s) = BSTR::try_from(&v) {
@@ -514,9 +626,13 @@ impl RdpTab {
             cp,
             shown: true,
             last_rect: rect,
-            req_size: (w, h),
+            req_size: (0, 0, 0),
             pending_since: None,
+            scaling: !self.opts.dynamic_resolution,
             connect_sent: false,
+            connected_at: None,
+            first_scale: scale_factor(ppp),
+            wants_keyboard: true,
         };
         if let Err(e) = self.configure(&live, &unk, (w, h), ppp) {
             live.destroy();
@@ -593,7 +709,9 @@ impl RdpTab {
         require(adv.as_ref(), "AuthenticationLevel", VARIANT::from(o.auth_level()))?;
         set(&[&adv], "PromptForCredentials", VARIANT::from(false));
         set(&[&adv], "NegotiateSecurityLayer", VARIANT::from(true));
-        set(&[&adv], "GrabFocusOnConnect", VARIANT::from(true));
+        // The control would take the keyboard even in a tab that isn't on
+        // screen. The tab hands it over itself.
+        set(&[&adv], "GrabFocusOnConnect", VARIANT::from(false));
         // Redirection.
         set(&[&adv, &sec], "RedirectClipboard", VARIANT::from(o.clipboard));
         for k in ["RedirectDrives", "RedirectPrinters", "RedirectPorts", "RedirectSmartCards", "RedirectDevices", "RedirectPOSDevices"] {
@@ -644,9 +762,9 @@ impl RdpTab {
         // the fixed-size desktop is scaled to the tab.
         set(&[&adv], "SmartSizing", VARIANT::from(!o.dynamic_resolution));
         if let Some(ext) = &live.ext {
-            let scale = scale_factor(ppp);
-            let _ = ext_put(ext, "DesktopScaleFactor", VARIANT::from(scale));
-            let _ = ext_put(ext, "DeviceScaleFactor", VARIANT::from(100i32));
+            // Unsigned: the control refuses a signed number.
+            log("DesktopScaleFactor", ext_put(ext, "DesktopScaleFactor", VARIANT::from(scale_factor(ppp) as u32)));
+            log("DeviceScaleFactor", ext_put(ext, "DeviceScaleFactor", VARIANT::from(100u32)));
         }
         self.log(format!("configured: {}x{}, network {:?}, dynamic={}", w, h, o.network, o.dynamic_resolution));
         Ok(())
@@ -658,17 +776,19 @@ impl RdpTab {
             Ok(_) => live.connect_sent = true,
             Err(e) => {
                 self.log(format!("Connect failed: {e}"));
-                self.close(Some(format!("Could not start the connection: {e}")));
+                self.close(Some(format!("Windows could not start the connection. Check the address and settings of this session. ({e})")));
             }
         }
     }
 
     fn describe_disconnect(&self, live: &Live, reason: i32) -> Option<String> {
-        // 1 = local disconnect, 2 = remote disconnect by user, 3 = by server (e.g. logoff)
-        if let 0..=3 = reason {
-            return None;
-        }
         let ext = live.control.get_i32("ExtendedDisconnectReason").unwrap_or(0);
+        if let Some(text) = explain(reason, ext, &self.host, self.port) {
+            return Some(text);
+        }
+        if let 0..=3 = reason {
+            return None; // closed by us, by the user over there, or by the PC (e.g. signed out)
+        }
         let text = live
             .control
             .call("GetErrorDescription", &[VARIANT::from(reason as u32), VARIANT::from(ext as u32)])
@@ -677,13 +797,182 @@ impl RdpTab {
             .map(|b| b.to_string())
             .unwrap_or_default();
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut msg = if text.is_empty() { format!("Disconnected (error {reason:#x})") } else { format!("{text} (error {reason:#x}/{ext:#x})") };
-        let lower = msg.to_lowercase();
-        if lower.contains("logon") || lower.contains("credential") || lower.contains("password") || lower.contains("account") {
-            msg.push_str(" - Right-click the tab > \"Reconnect as…\" to retype the login. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.");
-        }
-        Some(msg)
+        let text = if text.is_empty() { "The connection ended because of an error.".into() } else { text };
+        Some(format!("{text} (error {reason:#x}/{ext:#x})"))
     }
+
+    /// Follows what the control says, in case events were missed.
+    fn poll(&mut self, live: &mut Live) {
+        let connected = live.control.get_i32("Connected").unwrap_or(0);
+        // While it reconnects by itself, `Connected` stays 1.
+        if connected != 1 || matches!(self.status(), TabStatus::Reconnecting(_)) {
+            live.connected_at = None;
+            self.picked = None;
+        } else if live.connected_at.is_none() {
+            // The size this connection started with, which may not be the tab's any more.
+            live.connected_at = Some(Instant::now());
+            let size = |name| live.control.get_i32(name).unwrap_or(0);
+            live.req_size = (size("DesktopWidth"), size("DesktopHeight"), live.first_scale);
+        }
+        let reason = self.shared.lock().unwrap().disconnect_reason.take();
+        if let Some(r) = reason {
+            if ends_session(&self.status(), connected) {
+                let text = self.describe_disconnect(live, r);
+                self.close(text);
+            } else {
+                // A drop while auto-reconnect is still working. Kept: if it
+                // gives up (Connected == 0), this is why.
+                self.shared.lock().unwrap().disconnect_reason.get_or_insert(r);
+            }
+        } else if connected == 1 {
+            let mut st = self.shared.lock().unwrap();
+            if st.status == TabStatus::Connecting {
+                st.status = TabStatus::Connected;
+            }
+        }
+    }
+
+    /// Who gets what is typed: the session, until the app around it is clicked
+    /// or one of its text boxes is in use.
+    fn keyboard(&self, live: &mut Live, ctx: &egui::Context) {
+        let clicked = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. })));
+        // Until the button is up, a text box may still be about to take over.
+        let pressing = ctx.input(|i| i.pointer.any_down());
+        if clicked {
+            live.give_back_keyboard();
+            live.wants_keyboard = false;
+        } else if live.has_keyboard() {
+            live.wants_keyboard = true;
+        } else if live.wants_keyboard && !pressing && ctx.memory(|m| m.focused().is_none()) {
+            live.take_keyboard();
+        }
+    }
+
+    /// The line above the session. Returns whether its menu is open.
+    fn toolbar(&mut self, ui: &mut egui::Ui, status: &TabStatus) -> bool {
+        let mut open = false;
+        // Always there, or connecting would change the size of the session.
+        theme::tool_row(ui, |ui| {
+            let on = *status == TabStatus::Connected;
+            ui.add_enabled_ui(on, |ui| {
+                ui.menu_button("Send keys", |ui| {
+                    open = true; // egui returns nothing while the menu stays open
+                    for (label, keys) in SEND_KEYS {
+                        if theme::menu_item(ui, label) {
+                            self.picked = Some((keys, Instant::now()));
+                            self.notice = None;
+                        }
+                    }
+                });
+            });
+            if let Some(n) = self.notice.filter(|_| on) {
+                theme::tool_gap(ui);
+                ui.colored_label(theme::of(ui.ctx()).warn, n);
+            }
+        });
+        open
+    }
+
+    /// Hands picked keys to this tab's own control, once it has the keyboard.
+    fn send_picked(&mut self, live: &mut Live, ctx: &egui::Context) {
+        let Some((keys, since)) = self.picked.take() else { return };
+        live.wants_keyboard = true;
+        live.take_keyboard();
+        match live.send_keys(keys) {
+            Ok(()) => {}
+            Err(_) if since.elapsed() < KEYS_WAIT => {
+                self.picked = Some((keys, since));
+                ctx.request_repaint_after(Duration::from_millis(30));
+            }
+            Err(e) => {
+                self.log(format!("send keys: {e:#}"));
+                self.notice = Some("The keys were not sent. Click on the remote screen, then try again.");
+            }
+        }
+    }
+
+    /// Follows the tab's size and scale, once resizing settles.
+    fn follow_size(&mut self, live: &mut Live, want: (i32, i32, i32), ctx: &egui::Context) {
+        let (Some(since), Some(connected_at)) = (live.pending_since, live.connected_at) else { return };
+        if since.elapsed() < Duration::from_millis(400) {
+            return ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        live.pending_since = None;
+        if want == live.req_size {
+            return;
+        }
+        match live.ask_size(want) {
+            Ok(()) => {
+                live.req_size = want;
+                live.set_scaling(false);
+            }
+            Err(_) if connected_at.elapsed() < RESIZE_WAIT => {
+                // Not ready yet, or never will be: scale until it is.
+                live.set_scaling(true);
+                live.pending_since = Some(Instant::now());
+                ctx.request_repaint_after(Duration::from_millis(400));
+            }
+            Err(e) => {
+                self.log(format!("the PC can't change its screen size, scaling the picture instead: {e}"));
+                live.set_scaling(true);
+                live.req_size = want;
+            }
+        }
+    }
+}
+
+/// Each key down in order, then up in reverse order, for SendKeys.
+fn key_strokes(keys: &[ScanKey]) -> (Vec<i16>, Vec<i32>) {
+    // As in a WM_KEYDOWN message: repeat count 1, the scan code from bit 16, extended at 24.
+    let data = |&(ext, code): &ScanKey| 1 | i32::from(code) << 16 | i32::from(ext) << 24;
+    let down = keys.iter().map(|k| (0i16, data(k)));
+    let up = keys.iter().rev().map(|k| (-1i16, data(k) | (3u32 << 30) as i32)); // VARIANT_TRUE
+    down.chain(up).unzip()
+}
+
+const LOGIN_TIP: &str = "Right-click the tab > \"Reconnect as…\" to retype the login. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.";
+
+/// Why a session ended, in plain words. `None`: nothing went wrong, or not a
+/// reason we know. Numbers: IMsTscAxEvents::OnDisconnected and
+/// ExtendedDisconnectReasonCode in Microsoft's documentation.
+fn explain(reason: i32, ext: i32, host: &str, port: u16) -> Option<String> {
+    let by_server = match ext {
+        3 => "The PC ended the session because it was not used for a while.",
+        4 => "The PC ended the session because signing in took too long.",
+        5 => "Someone connected to this PC from another place, so this session ended.",
+        6 => "The PC ran out of memory.",
+        7 | 8 => "The PC refused the connection.",
+        9 => "This account isn't allowed to use Remote Desktop on that PC. Someone who manages the PC can allow it in its Remote Desktop settings.",
+        256..=267 => "The PC has a problem with its Remote Desktop licenses. Ask whoever manages it.",
+        _ => "",
+    };
+    if !by_server.is_empty() {
+        return Some(format!("{by_server} (error {reason:#x}/{ext:#x})"));
+    }
+    let login = |s: &str| format!("{s} {LOGIN_TIP}");
+    let text = match reason {
+        0x104 | 0x208 | 0x508 | 0x604 => format!("No computer called \"{host}\" was found. Check the name, and whether you need a VPN or Tailscale to reach it."),
+        0x308 | 0x804 => format!("\"{host}\" is not a valid address. Edit the session to correct it."),
+        0x204 => format!("{host} can't be reached on port {port}. Check that the PC is on and awake, and that Remote Desktop is turned on there."),
+        0x108 | 0x704 => format!("{host} took too long to answer. Check that the PC is on and awake, and your network."),
+        0x304 | 0x404 | 0x904 => format!("The connection to {host} was lost."),
+        0x106 | 0x206 | 0x306 => "This computer ran out of memory.".into(),
+        0x807 => login("The PC did not accept the user name or password."),
+        0xa07 => login("The PC doesn't know this user name."),
+        0x2107 => login("The PC wants the password typed again."),
+        0xb07 => "This account is turned off on the PC.".into(),
+        0xc07 => "The PC doesn't let this account sign in now. Accounts without a password can't use Remote Desktop, and some may only sign in at certain times.".into(),
+        0xd07 => "This account is locked after too many wrong passwords. Wait a while, or ask whoever manages the PC.".into(),
+        0xe07 => "This account has expired.".into(),
+        0xf07 => "The password has expired. Change it on the PC itself, then connect again.".into(),
+        0x1207 => "The password must be changed before the first sign-in. Change it on the PC itself, then connect again.".into(),
+        0x1607 | 0x1707 => "A rule on this computer doesn't allow sending your login to that PC.".into(),
+        0x1807 => login("The login could not be checked. The domain name may be wrong, or the domain can't be reached."),
+        0x1b07 => "The PC's certificate has expired, so its identity can't be verified.".into(),
+        0x808 | 0x908 => "The PC has a problem with its Remote Desktop licenses. Ask whoever manages it.".into(),
+        _ => return None,
+    };
+    Some(format!("{text} (error {reason:#x})"))
 }
 
 /// Does a disconnect event end the tab? Not while the control is still
@@ -719,6 +1008,15 @@ fn require(settings: Option<&Disp>, name: &str, wanted: VARIANT) -> Result<()> {
     match settings.get_i32(name) {
         Ok(got) if got == want => Ok(()),
         _ => Err(refused()),
+    }
+}
+
+fn message(ui: &egui::Ui, rect: egui::Rect, text: &str, sub: Option<&str>) {
+    let (p, color) = (ui.painter_at(rect), ui.visuals().text_color());
+    let r = p.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), color);
+    if let Some(sub) = sub {
+        let g = p.layout(sub.to_string(), egui::FontId::proportional(14.0), color, (rect.width() - 40.0).clamp(100.0, 700.0));
+        p.galley(egui::Pos2::new(rect.center().x - g.size().x / 2.0, r.bottom() + 8.0), g, color);
     }
 }
 
@@ -773,35 +1071,22 @@ fn ext_put(ext: &IUnknown, name: &str, v: VARIANT) -> Result<()> {
 
 impl TabSession for RdpTab {
     fn ui(&mut self, ui: &mut egui::Ui, host: &TabHost) {
+        let ctx = ui.ctx().clone();
+        self.shared.lock().unwrap().ctx.get_or_insert_with(|| ctx.clone());
+        let status = self.status();
+        let menu_open = self.toolbar(ui, &status);
         let rect = ui.available_rect_before_wrap();
-        let (_, _) = ui.allocate_exact_size(rect.size(), egui::Sense::hover());
+        ui.allocate_rect(rect, egui::Sense::hover());
         let ppp = host.pixels_per_point.max(0.1);
-        {
-            let mut st = self.shared.lock().unwrap();
-            if st.ctx.is_none() {
-                st.ctx = Some(ui.ctx().clone());
-            }
-        }
-        let closed = matches!(self.status(), TabStatus::Closed(_));
-        if closed {
+        if let TabStatus::Closed(why) = &status {
             if let Some(l) = &mut self.live {
-                if l.shown {
-                    unsafe {
-                        let _ = ShowWindow(l.hwnd, SW_HIDE);
-                    }
-                    l.give_back_keyboard();
-                    l.shown = false;
-                }
+                l.hide();
             }
-            let msg = match self.status() {
-                TabStatus::Closed(Some(r)) => format!("Disconnected: {r}"),
-                _ => "Disconnected".to_string(),
-            };
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(16.0), ui.visuals().text_color());
+            message(ui, rect, "Disconnected", why.as_deref());
             return;
         }
         if host.parent_hwnd == 0 {
-            self.close(Some("The main window handle is not available, cannot embed Remote Desktop".into()));
+            self.close(Some("Remote Desktop can't be shown inside this window. Restart the app, or choose separate windows in Settings.".into()));
             return;
         }
         let parent = HWND(host.parent_hwnd as *mut c_void);
@@ -827,18 +1112,27 @@ impl TabSession for RdpTab {
             }
         }
         let mut live = self.live.take().unwrap();
-        // Position / show.
+        self.poll(&mut live);
+        if menu_open {
+            // The native window would cover the menu.
+            live.hide();
+            message(ui, rect, "Pick the keys to send", None);
+            // Bring the picture back right after a pick; else still notice events.
+            ctx.request_repaint_after(if self.picked.is_some() { Duration::ZERO } else { Duration::from_secs(1) });
+            self.live = Some(live);
+            return;
+        }
+
+        let (w, h) = clamp_size(px.2, px.3);
+        let want = (w, h, scale_factor(ppp));
         if live.last_rect != px {
             unsafe {
                 let _ = MoveWindow(live.hwnd, px.0, px.1, px.2, px.3, true);
-                // Make sure the ActiveX in-place site follows the new size.
-                let mut r = RECT::default();
-                if GetClientRect(live.hwnd, &mut r).is_ok() {
-                    SendMessageW(live.hwnd, WM_SIZE, WPARAM(0), LPARAM((r.bottom as isize) << 16 | (r.right as isize & 0xffff)));
-                }
             }
             live.last_rect = px;
             live.pending_since = Some(Instant::now());
+        } else if live.pending_since.is_none() && live.req_size != want {
+            live.pending_since = Some(Instant::now()); // another scale, or a new connection
         }
         if !live.shown {
             unsafe {
@@ -846,74 +1140,25 @@ impl TabSession for RdpTab {
             }
             live.shown = true;
         }
-        // The parent may have been re-created (should not happen); ignore.
-        let _ = live.parent;
 
-        // Poll state in case events were missed.
-        let connected = live.control.get_i32("Connected").unwrap_or(0);
-        let reason = self.shared.lock().unwrap().disconnect_reason.take();
-        if let Some(r) = reason {
-            if ends_session(&self.status(), connected) {
-                let text = self.describe_disconnect(&live, r);
-                self.close(text);
-            } else {
-                // A drop while auto-reconnect is still working. Kept: if it
-                // gives up (Connected == 0), this is why.
-                self.shared.lock().unwrap().disconnect_reason.get_or_insert(r);
+        if live.connected_at.is_some() {
+            self.keyboard(&mut live, &ctx);
+            if self.opts.dynamic_resolution {
+                self.follow_size(&mut live, want, &ctx);
             }
-        } else if connected == 1 {
-            let mut st = self.shared.lock().unwrap();
-            if matches!(st.status, TabStatus::Connecting | TabStatus::Reconnecting(_)) {
-                st.status = TabStatus::Connected;
-            }
-        }
-
-        // Dynamic resolution: ask the server for the new size once resizing settles.
-        if self.opts.dynamic_resolution && connected == 1 {
-            if let Some(t) = live.pending_since {
-                if t.elapsed() > Duration::from_millis(400) {
-                    let (w, h) = clamp_size(px.2, px.3);
-                    if (w, h) != live.req_size {
-                        let a = |v: i32| VARIANT::from(v as u32);
-                        let r = live.control.call(
-                            "UpdateSessionDisplaySettings",
-                            &[a(w), a(h), a(0), a(0), a(0), a(scale_factor(ppp)), a(100)],
-                        );
-                        match r {
-                            Ok(_) => live.req_size = (w, h),
-                            Err(e) => {
-                                self.log(format!("dynamic resize unsupported by server, scaling instead: {e}"));
-                                if let Some(adv) = sub(&live.control, "AdvancedSettings", 9) {
-                                    let _ = adv.put("SmartSizing", true);
-                                }
-                                live.req_size = (w, h);
-                            }
-                        }
-                    }
-                    live.pending_since = None;
-                } else {
-                    ui.ctx().request_repaint_after(Duration::from_millis(100));
-                }
-            }
-        }
-        if matches!(self.status(), TabStatus::Connecting | TabStatus::Reconnecting(_)) {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
-        } else {
-            // Cheap safety net so a missed event is still noticed.
-            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            self.send_picked(&mut live, &ctx);
         }
         self.live = Some(live);
+        // Cheap safety net so a missed event is still noticed.
+        let connecting = matches!(self.status(), TabStatus::Connecting | TabStatus::Reconnecting(_));
+        ctx.request_repaint_after(Duration::from_millis(if connecting { 250 } else { 1000 }));
     }
 
     fn hidden(&mut self) {
+        // Keys picked for a session that is no longer on screen are dropped.
+        self.picked = None;
         if let Some(l) = &mut self.live {
-            if l.shown {
-                unsafe {
-                    let _ = ShowWindow(l.hwnd, SW_HIDE);
-                }
-                l.give_back_keyboard();
-                l.shown = false;
-            }
+            l.hide();
         }
     }
 
@@ -1091,5 +1336,222 @@ mod user_tests {
         assert_eq!(split_user("amy@outlook.com", ""), ("amy@outlook.com".into(), "".into()));
         assert_eq!(split_user("amy", "PC1"), ("amy".into(), "PC1".into()));
         assert_eq!(split_user("X\\amy", "PC1"), ("X\\amy".into(), "PC1".into()));
+    }
+
+    /// Reads back what `ext_put` set (vtable slot 4, get_Property).
+    fn ext_get(ext: &IUnknown, name: &str) -> Option<u32> {
+        let (b, mut v) = (BSTR::from(name), VARIANT::default());
+        // SAFETY: as in `ext_put`; get_Property(BSTR, VARIANT*) follows it.
+        unsafe {
+            let this = Interface::as_raw(ext);
+            let vtbl = *(this as *const *const usize);
+            let f: unsafe extern "system" fn(*mut c_void, *const u16, *mut VARIANT) -> HRESULT = std::mem::transmute(*vtbl.add(4));
+            f(this, b.as_ptr(), &mut v).ok().ok()?;
+        }
+        u32::try_from(&v).ok()
+    }
+
+    /// Scale, keyboard and speed settings, read back from the real control.
+    #[test]
+    fn real_control_takes_scale_keyboard_and_network_settings() {
+        if std::env::var_os("SKIP_HARDWARE_TESTS").is_some() {
+            return eprintln!("skipped: SKIP_HARDWARE_TESTS");
+        }
+        let parent = unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 900, 700, None, None, None, None)
+        }
+        .unwrap();
+        for (ppp, scale, network, conn, flags) in [
+            (1.0, 100, RdpNetwork::Auto, 7, FAST_FLAGS),
+            (1.25, 125, RdpNetwork::Lan, 6, FAST_FLAGS),
+            (1.5, 150, RdpNetwork::Broadband, 4, FAST_FLAGS),
+            (2.0, 200, RdpNetwork::Cellular, 2, SLOW_FLAGS),
+            (1.0, 100, RdpNetwork::VerySlow, 1, SLOW_FLAGS),
+        ] {
+            let s = Session {
+                host: "127.0.0.1".into(),
+                protocol: Protocol::Rdp,
+                rdp: crate::store::RdpOptions { network, ..Default::default() },
+                ..Session::default()
+            };
+            let c = ResolvedCreds { username: "tester".into(), domain: String::new(), password: String::new() };
+            let mut tab = RdpTab::new(&s, &c).unwrap();
+            let live = tab.create(parent, (0, 0, 800, 600), ppp).unwrap();
+            let ext = live.ext.as_ref().unwrap();
+            assert_eq!((ext_get(ext, "DesktopScaleFactor"), ext_get(ext, "DeviceScaleFactor")), (Some(scale), Some(100)));
+            let adv = sub(&live.control, "AdvancedSettings", 9).unwrap();
+            assert_eq!(adv.get_i32("NetworkConnectionType").unwrap(), conn);
+            assert_eq!(adv.get_i32("PerformanceFlags").unwrap(), flags as i32);
+            assert_eq!(adv.get_i32("GrabFocusOnConnect").unwrap(), 0, "a tab in the background must not take the keyboard");
+            assert!(live.send_keys(SEND_KEYS[0].1).is_err(), "nothing to send keys to");
+            // The control follows its window by itself.
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_CHILD};
+                MoveWindow(live.hwnd, 0, 0, 640, 500, true).unwrap();
+                let mut r = RECT::default();
+                GetWindowRect(GetWindow(live.hwnd, GW_CHILD).unwrap(), &mut r).unwrap();
+                assert_eq!((r.right - r.left, r.bottom - r.top), (640, 500));
+            }
+            live.destroy();
+        }
+        let _ = unsafe { DestroyWindow(parent) };
+    }
+
+    #[test]
+    fn send_keys_menu_is_the_same_as_on_the_mac() {
+        let mac = include_str!("rdp_iron.rs");
+        let list = &mac[mac.find("ui.menu_button(\"Send keys\"").unwrap()..];
+        let list = &list[..list.find("];").unwrap()];
+        let names: Vec<&str> = list.lines().filter_map(|l| l.trim().strip_prefix("(\"")?.split('"').next()).collect();
+        assert_eq!(names, SEND_KEYS.map(|(n, _)| n));
+    }
+
+    #[test]
+    fn keys_go_down_in_order_and_up_in_reverse() {
+        let (up, data) = key_strokes(SEND_KEYS[0].1); // Ctrl+Alt+Del
+        assert_eq!(up, [0, 0, 0, -1, -1, -1]);
+        let codes: Vec<(bool, i32)> = data.iter().map(|d| (d >> 24 & 1 == 1, d >> 16 & 0xff)).collect();
+        assert_eq!(codes, [(false, 0x1d), (false, 0x38), (true, 0x53), (true, 0x53), (false, 0x38), (false, 0x1d)]);
+        assert!(SEND_KEYS.iter().all(|(_, k)| k.len() * 2 <= 20), "the control takes 20 at a time");
+    }
+
+    #[test]
+    fn keys_picked_for_a_tab_that_left_the_screen_are_dropped() {
+        let s = Session { host: "pc.example".into(), protocol: Protocol::Rdp, ..Session::default() };
+        let c = ResolvedCreds { username: String::new(), domain: String::new(), password: String::new() };
+        let mut tab = RdpTab::new(&s, &c).unwrap();
+        tab.picked = Some((SEND_KEYS[1].1, Instant::now()));
+        tab.hidden();
+        assert!(tab.picked.is_none());
+    }
+
+    /// The native window makes room for the menu and comes back after it.
+    #[test]
+    fn the_menu_is_not_covered_by_the_session() {
+        if std::env::var_os("SKIP_HARDWARE_TESTS").is_some() {
+            return eprintln!("skipped: SKIP_HARDWARE_TESTS");
+        }
+        let s = Session { host: "127.0.0.1".into(), protocol: Protocol::Rdp, ..Session::default() };
+        let c = ResolvedCreds { username: String::new(), domain: String::new(), password: String::new() };
+        let mut tab = RdpTab::new(&s, &c).unwrap();
+        let parent = unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 900, 700, None, None, None, None)
+        }
+        .unwrap();
+        // As if connected; nothing is.
+        tab.live = Some(tab.create(parent, (0, 30, 800, 570), 1.0).unwrap());
+        tab.shared.lock().unwrap().status = TabStatus::Connected;
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |tab: &mut RdpTab, events: Vec<egui::Event>| {
+            time += 0.05;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, focused: true, ..Default::default() };
+            let out = ctx.run(raw, |ctx| {
+                let host = TabHost { parent_hwnd: parent.0 as isize, pixels_per_point: 1.0 };
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| tab.ui(ui, &host));
+            });
+            // Where each text was drawn.
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos + t.galley.size() / 2.0)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let find = |texts: &[(String, egui::Pos2)], what: &str| texts.iter().find(|(t, _)| t == what).map(|(_, p)| *p);
+        let click = |pos, pressed| {
+            vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]
+        };
+        frame(&mut tab, vec![]);
+        let texts = frame(&mut tab, vec![]);
+        let button = find(&texts, "Send keys").expect("the menu button");
+        assert!(tab.live.as_ref().unwrap().shown);
+        frame(&mut tab, click(button, true));
+        frame(&mut tab, click(button, false));
+        let texts = (0..3).map(|_| frame(&mut tab, vec![])).last().unwrap();
+        assert!(!tab.live.as_ref().unwrap().shown, "out of the way");
+        for (name, _) in SEND_KEYS {
+            assert!(find(&texts, name).is_some(), "{name} in {texts:?}");
+        }
+        let item = find(&texts, "Lock (Win+L)").unwrap();
+        frame(&mut tab, click(item, true));
+        tab.notice = Some("old");
+        frame(&mut tab, click(item, false));
+        assert!(tab.notice.is_none(), "picked");
+        assert!(tab.picked.is_none(), "not kept for later: there is no connection");
+        frame(&mut tab, vec![]);
+        let live = tab.live.as_ref().unwrap();
+        assert!(live.shown && live.wants_keyboard, "back, and ready to type");
+        drop(tab);
+        let _ = unsafe { DestroyWindow(parent) };
+    }
+
+    /// Clicking the app around the session takes the keyboard away from it, and
+    /// only a session that should have it gets it back.
+    #[test]
+    fn a_click_in_the_app_takes_the_keyboard_from_the_session() {
+        if std::env::var_os("SKIP_HARDWARE_TESTS").is_some() {
+            return eprintln!("skipped: SKIP_HARDWARE_TESTS");
+        }
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+        let s = Session { host: "127.0.0.1".into(), protocol: Protocol::Rdp, ..Session::default() };
+        let c = ResolvedCreds { username: String::new(), domain: String::new(), password: String::new() };
+        let mut tab = RdpTab::new(&s, &c).unwrap();
+        let parent = unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 900, 700, None, None, None, None)
+        }
+        .unwrap();
+        let mut live = tab.create(parent, (0, 0, 800, 600), 1.0).unwrap();
+        unsafe {
+            let _ = ShowWindow(parent, SW_SHOWNA);
+            SetFocus(parent.0 as isize);
+        }
+        if unsafe { GetFocus() } == parent.0 as isize {
+            let ctx = egui::Context::default();
+            let frame = |events: Vec<egui::Event>, live: &mut Live| {
+                let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| tab.keyboard(live, ctx));
+            };
+            let mouse = |pressed| {
+                let (pos, button) = (egui::pos2(5.0, 5.0), egui::PointerButton::Primary);
+                vec![egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }]
+            };
+            frame(vec![], &mut live);
+            assert!(live.has_keyboard(), "a session that was just opened");
+            frame(mouse(true), &mut live);
+            assert_eq!(unsafe { GetFocus() }, parent.0 as isize, "typing goes to the app");
+            // As after a menu closed by this same click.
+            live.wants_keyboard = true;
+            frame(vec![], &mut live);
+            assert!(!live.has_keyboard(), "not while the button is down");
+            live.wants_keyboard = false;
+            frame(mouse(false), &mut live);
+            assert!(!live.has_keyboard(), "stays with the app");
+            live.hide();
+            frame(vec![], &mut live);
+            assert!(live.has_keyboard(), "back on screen");
+        } else {
+            eprintln!("skipped: this desktop gives no window the keyboard");
+        }
+        live.destroy();
+        let _ = unsafe { DestroyWindow(parent) };
+    }
+
+    #[test]
+    fn endings_are_explained_in_plain_words() {
+        let why = |reason, ext| explain(reason, ext, "pc.example", 3390);
+        assert_eq!(why(1, 0), None);
+        assert_eq!(why(2, 11), None, "disconnected by the user over there");
+        assert_eq!(why(3, 12), None, "signed out");
+        assert_eq!(why(0x7777, 0), None, "unknown: Windows' own text is used");
+        assert!(why(3, 5).unwrap().contains("another place"));
+        assert!(why(0x204, 0).unwrap().contains("pc.example can't be reached on port 3390"));
+        assert!(why(0x807, 0).unwrap().contains("Reconnect as"));
+        assert!(why(0xc07, 0).unwrap().contains("without a password"));
+        for code in [0x104, 0x108, 0x204, 0x308, 0x807, 0x904, 0xd07, 0xf07, 0x1807, 0x1b07] {
+            let t = why(code, 0).unwrap();
+            assert!(t.contains(". ") && t.ends_with(&format!("(error {code:#x})")), "{t}");
+        }
     }
 }

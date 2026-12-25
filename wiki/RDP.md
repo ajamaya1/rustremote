@@ -37,12 +37,10 @@ The first time, the Mac version shows the PC's certificate fingerprint **before*
 
 On Windows, Windows shows its own certificate warnings.
 
-## Keys on a Mac
+## Keys
 
-- **Cmd** works as Ctrl (Cmd+C copies). **Option** works as Alt.
-- The **Send keys** menu has Ctrl+Alt+Del, the Windows key, Alt+Tab and more.
-
-**Windows:** there is no **Send keys** menu in RustRemote.
+- The **Send keys** menu above the session has Ctrl+Alt+Del, the Windows key, Alt+Tab and more. On Windows, the remote screen is hidden while the menu is open.
+- **On a Mac:** **Cmd** works as Ctrl (Cmd+C copies). **Option** works as Alt.
 
 ## Separate windows (Windows only)
 

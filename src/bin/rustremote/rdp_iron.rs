@@ -557,10 +557,11 @@ impl RdpTab {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, status: &TabStatus) {
-        if *status != TabStatus::Connected {
-            return;
-        }
+        // Always there, or connecting would change the size of the session.
         theme::tool_row(ui, |ui| {
+            if *status != TabStatus::Connected {
+                ui.disable();
+            }
             ui.menu_button("Send keys", |ui| {
                 const DEL: (bool, u8) = (true, 0x53);
                 let list: [(&str, &[(bool, u8)]); 8] = [
