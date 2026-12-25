@@ -292,7 +292,7 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         if ([what isEqualToString:@"tap"] && ![o conformsToProtocol:@protocol(UITextInput)]) {
             if ([o accessibilityActivate]) return next();
             // Perhaps one that only holds a keyboard shortcut, out of sight.
-            for (NSObject *x in everything()) if (x != o && [nameOf(x) isEqualToString:nameOf(o)] && ![x conformsToProtocol:@protocol(UITextInput)] && [x accessibilityActivate]) return next();
+            if (o.accessibilityTraits & UIAccessibilityTraitNotEnabled) for (NSObject *x in everything()) if (x != o && [nameOf(x) isEqualToString:nameOf(o)] && ![x conformsToProtocol:@protocol(UITextInput)] && [x accessibilityActivate]) return next();
         }
         if ([what isEqualToString:@"tap"]) return touch(p, p, 0.05, 1, next);
         return touch(p, p, 0.05, 1, ^{ after(0.05, ^{ touch(p, p, 0.05, 2, next); }); });

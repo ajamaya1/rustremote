@@ -120,6 +120,8 @@ sleep|1.5
 js|String(innerHeight === tall)|true
 # A real keyboard: A, C with Ctrl, Tab with Alt, F3 with Alt, Escape, W with Command (which
 # would close the app)
+touch|0.05|0.4|0.57|0.4|0.57
+sleep|1
 js|keys.length = 0; document.body.focus(); 1
 key|4|
 key|6|224

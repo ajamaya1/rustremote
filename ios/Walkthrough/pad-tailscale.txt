@@ -36,9 +36,24 @@ sleep|1
 tap|User name
 type|tester
 tap|Password
-type|test-only
+type|test-login
 tap|Connect
-sleep|8
+# the made-up Mac can't do live video, and hangs up
+wait|Reconnect
+sleep|1
+shot|tailscale-04-hung-up
+tap|Back
+sleep|1.5
+tap|More
+sleep|1
+touch|0.4|0.6|0.8|0.6|0.4
+sleep|1.2
+tap|Live video, For Macs
+tap|Save
+sleep|1
+tap|Connect
+wait|Show keyboard
+sleep|4
 shot|tailscale-04-connected
 away
 sleep|2
@@ -47,6 +62,8 @@ type|walkthrough only
 tap|Unlock
 sleep|6
 shot|tailscale-05-still-connected
+tap|Session
+sleep|1
 tap|Disconnect
 sleep|1
 narrow|on

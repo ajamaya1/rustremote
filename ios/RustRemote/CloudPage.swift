@@ -366,4 +366,8 @@ final class WatchedWindow: UIWindow {
         used?()
         super.sendEvent(event)
     }
+
+    /// Command+W: see AppDelegate.
+    @available(iOS 26, *)
+    override func performClose(_ sender: Any?) {}
 }
