@@ -20,6 +20,7 @@ mod play;
 mod nvdec;
 mod record;
 mod srtp;
+mod stage;
 mod video;
 #[cfg(target_vendor = "apple")]
 mod videotoolbox;
@@ -36,6 +37,7 @@ pub(crate) use auth::{login, SECURITY_TYPE};
 pub(crate) use auth::server as login_server;
 pub use link::{connect, connect_within, scroll, set_clipboard, Connection};
 pub use video::{decoder, Channel, Decoder, MakeDecoder, Picture};
+pub use stage::{Frame, Stage, Strip, Surface};
 #[cfg(target_vendor = "apple")]
 pub use videotoolbox::Pixels;
 
@@ -44,13 +46,19 @@ use crate::net::{NetEvent, Shared};
 /// This version of the app has live video. If the computer can run it: `usable`.
 pub const SUPPORTED: bool = cfg!(any(windows, target_vendor = "apple"));
 
-/// Can live video run on this computer? If not: why.
+/// Can live video run on this computer? If not: why. An iPad's decoder can be
+/// busy or out of reach for a moment, so there only a "yes" is remembered.
 pub fn usable() -> Result<MakeDecoder, String> {
     static DECODER: OnceLock<Option<String>> = OnceLock::new();
-    match DECODER.get_or_init(|| decoder().err().map(|e| format!("{e:#}"))) {
-        Some(why) => Err(why.clone()),
-        None => Ok(decoder),
-    }
+    let find = || decoder().err().map(|e| format!("{e:#}"));
+    let known = match DECODER.get() {
+        Some(k) => k.clone(),
+        None => match find() {
+            Some(why) if cfg!(target_os = "ios") => Some(why),
+            found => DECODER.get_or_init(|| found).clone(),
+        },
+    };
+    known.map_or(Ok(decoder), Err)
 }
 
 /// Runs a live session in the background, like `net::spawn_reader`.
@@ -64,7 +72,7 @@ pub fn spawn(c: Connection, shared: Arc<Shared>, tx: Sender<NetEvent>) {
 #[cfg(test)]
 mod fuzz;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod decoder_tests {

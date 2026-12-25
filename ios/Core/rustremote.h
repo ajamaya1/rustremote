@@ -101,6 +101,9 @@ RrReply rr_screen_open(RrStr json, RrStr username, RrStr password, bool remember
 RrReply rr_screen_state(uint64_t screen);
 bool rr_screen_frame(uint64_t screen, void *context, RrSize size, RrRect rect);
 void rr_screen_redraw(uint64_t screen);
+// Live video, uncopied; buffer is a CVPixelBuffer. Gives microseconds since its last piece came in, 0: nothing new.
+typedef void (*RrStrip)(void *context, size_t y, size_t rows, const void *buffer);
+uint64_t rr_screen_video(uint64_t screen, void *context, RrSize size, RrStrip strip);
 bool rr_screen_cursor(uint64_t screen, void *context, RrCursor cursor);
 void rr_screen_pointer(uint64_t screen, uint8_t buttons, uint16_t x, uint16_t y);
 void rr_screen_scroll(uint64_t screen, float dx, float dy);
@@ -114,6 +117,7 @@ void rr_screen_release_all(uint64_t screen);
 int32_t rr_screen_send_clipboard(uint64_t screen, RrStr clip);  // RR_CLIP_...
 RrBytes rr_screen_take_clipboard(uint64_t screen);
 void rr_screen_set_visible(uint64_t screen, bool visible);
+void rr_screen_network_changed(uint64_t screen);
 void rr_screen_close(uint64_t screen);
 
 bool rr_host_is_private(RrStr host);

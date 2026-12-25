@@ -103,9 +103,11 @@ impl Picture {
     }
 
     /// The decoder's own memory, to draw it without a copy.
-    #[cfg(target_vendor = "apple")]
-    pub fn pixels(&self) -> Option<&super::videotoolbox::Pixels> {
-        self.pixels.as_ref()
+    pub fn surface(&self) -> Option<super::Surface> {
+        #[cfg(target_vendor = "apple")]
+        return self.pixels.as_ref().map(|p| p.surface());
+        #[cfg(not(target_vendor = "apple"))]
+        None
     }
 
     /// The bytes that hold channel `i`.

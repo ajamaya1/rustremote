@@ -55,7 +55,7 @@ struct ConnectionView: View {
     private var isPasteOff: Bool { Managed.rules.noClipboard && connection.terminal == nil }
 
     private var details: String {
-        [isPasteOff ? Managed.blocked : "", state.name, state.liveMissing == nil ? "" : "No live video: this iPad can't show it"].filter { !$0.isEmpty }.joined(separator: "\n")
+        [isPasteOff ? Managed.blocked : "", state.name, state.live ? "Live video" : ""].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     @ViewBuilder private var waiting: some View {
@@ -69,7 +69,7 @@ struct ConnectionView: View {
                 }
             } else {
                 ProgressView()
-                Text(state.status == .connected ? "Waiting for the picture" : Optional(state.status).words).foregroundStyle(Look.ink2)
+                Text(state.status == .connected ? (state.live ? "Starting live video" : "Waiting for the picture") : Optional(state.status).words).foregroundStyle(Look.ink2)
                 Button("Cancel") { model.disconnect(session.id) }.frame(minHeight: 44)
             }
         }

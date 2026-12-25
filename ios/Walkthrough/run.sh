@@ -24,7 +24,7 @@ sim install "$device" "$app"
 (
     # Without a made-up Tailscale: nowhere, so never the real one.
     export SIMCTL_CHILD_TAILSCALE_STAND_IN="${TAILSCALE_STAND_IN:-http://127.0.0.1:9}"
-    export SIMCTL_CHILD_WALK_DIR="$WALK_DIR" SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$WALK_DIR/walk.dylib"
+    export SIMCTL_CHILD_RR_FIGURES="$pictures/figures.txt" SIMCTL_CHILD_WALK_DIR="$WALK_DIR" SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$WALK_DIR/walk.dylib"
     sim launch "$device" $id
 )
 n=0

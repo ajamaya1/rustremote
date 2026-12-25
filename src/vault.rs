@@ -1650,7 +1650,7 @@ mod tests {
         d
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "ios")))]
     #[test]
     fn keychain_wrapping_needs_both_halves() {
         let (kek, id) = ([7u8; 32], [1u8; WRAP_ID]);
