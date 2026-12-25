@@ -50,6 +50,7 @@ RrReply rr_sessions(void);
 RrReply rr_session_save(RrStr json, RrStr password);
 RrReply rr_session_delete(RrStr id);
 RrReply rr_session_forget_password(RrStr id);
+RrReply rr_session_set_key(RrStr id, RrStr key);
 RrReply rr_credential_save(RrStr json, RrStr password);
 RrReply rr_credential_delete(RrStr id);
 RrReply rr_folder_rename(RrStr from, RrStr to);
@@ -83,7 +84,11 @@ void rr_screen_redraw(uint64_t screen);
 bool rr_screen_cursor(uint64_t screen, void *context, RrCursor cursor);
 void rr_screen_pointer(uint64_t screen, uint8_t buttons, uint16_t x, uint16_t y);
 void rr_screen_scroll(uint64_t screen, float dx, float dy);
-void rr_screen_key(uint64_t screen, bool down, uint32_t keysym);
+void rr_screen_key(uint64_t screen, bool down, uint32_t keysym);  // VNC
+void rr_screen_press(uint64_t screen, uint16_t usage, bool down, uint8_t mods, RrStr typed, RrStr base);  // the others
+void rr_screen_resize(uint64_t screen, uint32_t width, uint32_t height, uint32_t scale, uint16_t cols, uint16_t rows);
+bool rr_screen_answer(uint64_t screen, uint64_t question, int32_t answer, RrStr typed);
+RrReply rr_screen_terminal(uint64_t screen, uint64_t since);
 void rr_screen_text(uint64_t screen, RrStr typed);
 void rr_screen_release_all(uint64_t screen);
 bool rr_screen_send_clipboard(uint64_t screen, RrStr clip);

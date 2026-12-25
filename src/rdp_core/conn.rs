@@ -235,7 +235,7 @@ fn wants_no_nla(e: &ConnectorError) -> bool {
 
 const NO_NLA: &str = "This PC didn't offer Network Level Authentication (NLA), so the password was not sent. Turn on NLA in the PC's Remote Desktop settings.";
 /// iOS answers "no route" when the user didn't allow the local network.
-const LOCAL_NETWORK: &str = " If this PC is on your own network, check that RustRemote is allowed under Settings > Privacy & Security > Local Network.";
+const LOCAL_NETWORK: &str = " If this PC is on your own network, check that LabCommander is allowed under Settings > Privacy & Security > Local Network.";
 
 fn explain_failure(e: &ConnectorError, refused: bool, o: &Options) -> End {
     let text = causes(e);

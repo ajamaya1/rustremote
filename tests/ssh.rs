@@ -5,3 +5,7 @@
 #[allow(dead_code, unused_imports)] // the iPad app uses the rest
 #[path = "../src/ssh_core/mod.rs"]
 mod ssh_core;
+
+#[allow(dead_code)]
+#[path = "../src/remote/ssh.rs"]
+mod remote_ssh;

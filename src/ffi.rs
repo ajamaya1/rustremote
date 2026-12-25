@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::net::Shared;
+use crate::remote::{self, Login, Mods, Press, Remote, Shape, Tell, View};
 use crate::store::{Credential, Protocol, Session, Store};
 use crate::tailnet::{self, Tailnet};
 use crate::vault::{self, Import, KdfParams, OpenError, Vault};
@@ -367,7 +368,10 @@ pub extern "C" fn rr_sessions() -> RrReply {
                 j["has_password"] = v.has_secret(&key).into();
                 Ok(j)
             };
-            let sessions: Vec<Value> = v.store().sessions.iter().map(|s| with_flag(serde_json::to_value(s), secrets::session_key(&s.id))).collect::<Result<_, _>>()?;
+            let mut sessions: Vec<Value> = v.store().sessions.iter().map(|s| with_flag(serde_json::to_value(s), secrets::session_key(&s.id))).collect::<Result<_, _>>()?;
+            for (j, s) in sessions.iter_mut().zip(&v.store().sessions) {
+                j["has_key"] = v.has_secret(&key_name(&s.id)).into();
+            }
             let credentials: Vec<Value> = v.store().credentials.iter().map(|c| with_flag(serde_json::to_value(c), secrets::credential_key(&c.id))).collect::<Result<_, _>>()?;
             Ok(json!({ "sessions": sessions, "credentials": credentials }))
         })
@@ -483,6 +487,7 @@ pub unsafe extern "C" fn rr_session_delete(id: RrStr) -> RrReply {
             st.sessions.retain(|s| s.id != *id);
             Ok(())
         })?;
+        secrets::delete(&key_name(&id))?;
         secrets::delete(&secrets::session_key(&id))?;
         Ok(Value::Null)
     })
@@ -504,6 +509,29 @@ pub unsafe extern "C" fn rr_credential_delete(id: RrStr) -> RrReply {
             Ok(())
         })?;
         secrets::delete(&secrets::credential_key(&id))?;
+        Ok(Value::Null)
+    })
+}
+
+/// Saves the private key an SSH session logs in with, or removes it if the
+/// text is empty.
+///
+/// # Safety
+/// The texts are readable during the call.
+#[no_mangle]
+pub unsafe extern "C" fn rr_session_set_key(id: RrStr, key: RrStr) -> RrReply {
+    reply(|| {
+        let (id, key) = (text(id)?, text(key)?);
+        if !vault::with(|v| v.store().sessions.iter().any(|s| s.id == *id)).ok_or_else(locked)? {
+            return Err(Fail(RR_ERROR, "Save the session first.".into()));
+        }
+        if key.trim().is_empty() {
+            secrets::delete(&key_name(&id))?;
+        } else if !key.contains("PRIVATE KEY") && !key.trim_start().starts_with("PuTTY-User-Key-File") {
+            return Err(Fail(RR_ERROR, "That isn't a private key. It starts with a line like \"-----BEGIN OPENSSH PRIVATE KEY-----\".".into()));
+        } else {
+            secrets::set(&key_name(&id), &format!("{}\n", key.trim()))?;
+        }
         Ok(Value::Null)
     })
 }
@@ -723,9 +751,13 @@ struct State {
     detail: String,
     log: Vec<String>,
     clipboard: Option<String>,
+    /// Shown by the app, answered with `rr_screen_answer`.
+    question: Option<Value>,
+    /// Ask for a login before connecting again.
+    login_refused: bool,
 }
 
-/// A connected computer whose screen is shown: a VNC session for now.
+/// A connected computer whose screen is shown.
 struct Screen {
     session: String,
     view_only: bool,
@@ -733,8 +765,12 @@ struct Screen {
     /// Why there is no live video although the session asks for it.
     live_missing: Option<String>,
     state: Mutex<State>,
+    /// The connection, unless it is VNC: that uses the next two.
+    remote: OnceLock<Box<dyn Remote>>,
     shared: Mutex<Option<Arc<Shared>>>,
     input: Mutex<Input>,
+    /// The mouse pointer's new shape, unless it is VNC.
+    pointer: Mutex<Option<Shape>>,
     wake: Mutex<Option<Wake>>,
     /// Size the app was last told.
     size: Mutex<(usize, usize)>,
@@ -772,6 +808,10 @@ impl Screen {
         lock(&self.shared).clone()
     }
 
+    fn remote(&self) -> Option<&dyn Remote> {
+        self.remote.get().map(|r| &**r)
+    }
+
     /// Input goes only to a working connection the user may control.
     fn send(&self, f: impl FnOnce(&mut Input, bool)) {
         if self.view_only || lock(&self.state).status != "connected" {
@@ -793,6 +833,63 @@ impl Screen {
         if let Some(sh) = self.shared() {
             sh.close();
         }
+    }
+}
+
+/// News from a connection that isn't VNC. Weak: the screen owns the connection.
+struct News(Weak<Screen>);
+
+impl News {
+    fn with(&self, f: impl FnOnce(&Screen)) {
+        if let Some(sc) = self.0.upgrade() {
+            f(&sc);
+        }
+    }
+}
+
+impl Tell for News {
+    fn status(&self, status: &'static str, reason: Option<String>) {
+        self.with(|sc| {
+            let line = reason.as_ref().map_or(status.into(), |r| format!("{status}: {r}"));
+            sc.say(Some(status), reason, line);
+        });
+    }
+
+    fn login_refused(&self) {
+        self.with(|sc| lock(&sc.state).login_refused = true);
+    }
+
+    fn ask(&self, question: Option<Value>) {
+        self.with(|sc| {
+            let old = std::mem::replace(&mut lock(&sc.state).question, question.clone());
+            if old != question {
+                sc.wake(RR_WAKE_STATE);
+            }
+        });
+    }
+
+    fn picture(&self) {
+        self.with(|sc| sc.wake(RR_WAKE_PICTURE));
+    }
+
+    fn pointer(&self, shape: Shape) {
+        self.with(|sc| {
+            *lock(&sc.pointer) = Some(shape);
+            sc.wake(RR_WAKE_PICTURE);
+        });
+    }
+
+    fn clipboard(&self, text: String) {
+        self.with(|sc| {
+            if sc.clipboard {
+                lock(&sc.state).clipboard = Some(text);
+                sc.wake(RR_WAKE_STATE);
+            }
+        });
+    }
+
+    fn security(&self, what: &str, detail: &str) {
+        audit::log(what, detail);
     }
 }
 
@@ -889,11 +986,6 @@ impl Input {
     }
 }
 
-struct Login {
-    username: String,
-    password: Zeroizing<String>,
-}
-
 /// Finds the login of a session, or says that it has to be asked for.
 fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> Result<Login, Fail> {
     let shared = match s.credential_id.as_deref() {
@@ -919,6 +1011,8 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
     }
     match key.as_deref().and_then(secrets::get) {
         Some(p) => Ok(Login { username, password: Zeroizing::new(p) }),
+        // SSH asks later, for what the server wants. That may be a key only.
+        None if s.protocol == Protocol::Ssh => Ok(Login { username, password: Zeroizing::default() }),
         None => {
             let ask = json!({ "username": username, "can_remember": key.is_some() && !policy::get().no_saved_passwords });
             Err(Fail(RR_NEEDS_LOGIN, ask.to_string()))
@@ -926,8 +1020,19 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
     }
 }
 
+/// Where an SSH session's private key is kept.
+fn key_name(session: &str) -> String {
+    secrets::session_key(&format!("{session}:key"))
+}
+
+/// The number called `name` in `v`, or 0.
+fn number(v: &Value, name: &str) -> u32 {
+    v[name].as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0)
+}
+
 /// Connects to a session, given as JSON: `{"id": ...}` for a saved one, or its
-/// fields for one that isn't saved. Without a typed login (`username` and
+/// fields for one that isn't saved. `view` in it is the room there is: `width`
+/// and `height` in pixels, `scale` in percent, `cols` and `rows`. Without a typed login (`username` and
 /// `password` null) the saved one is used, or `RR_NEEDS_LOGIN` comes back.
 /// Gives back `{"screen": number}`; the rest follows through `wake`.
 ///
@@ -938,6 +1043,8 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
 pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: RrStr, remember: bool, wake: RrWake, context: *mut c_void) -> RrReply {
     reply(|| {
         let (fields, id) = parse(&text(json)?)?;
+        let v = &fields["view"];
+        let view = View { width: number(v, "width"), height: number(v, "height"), scale: number(v, "scale"), cols: number(v, "cols") as u16, rows: number(v, "rows") as u16 };
         let typed = if username.data.is_null() && password.data.is_null() { None } else { Some(Login { username: text(username)?.to_string(), password: text(password)? }) };
         let saved = vault::with(|v| v.store().sessions.iter().find(|s| s.id == id).cloned()).ok_or_else(locked)?;
         let is_saved = saved.is_some();
@@ -947,11 +1054,8 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
             None => Session { credential_id: None, ..patched(&Session::default(), fields)? },
         };
         s.host = s.host.trim().to_string();
-        match s.protocol {
-            Protocol::Vnc => {}
-            Protocol::Rdp => return Err(Fail(RR_NOT_YET, "Remote Desktop (RDP)".into())),
-            Protocol::Ssh => return Err(Fail(RR_NOT_YET, "SSH".into())),
-            Protocol::CloudPc => return Err(Fail(RR_NOT_YET, "Windows 365".into())),
+        if s.protocol == Protocol::CloudPc {
+            return Err(Fail(RR_NOT_YET, "Windows 365".into()));
         }
         if s.host.is_empty() {
             return Err(Fail(RR_ERROR, "Enter a host name or IP address first.".into()));
@@ -959,12 +1063,48 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
         if s.host.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(Fail(RR_ERROR, "The host name contains characters that aren't allowed there.".into()));
         }
+        // Someone who types "name@company" or "DOMAIN\name" means just that.
+        let own_domain = typed.as_ref().is_some_and(|l| l.username.contains(['\\', '@']));
+        let domain = match s.credential_id.as_deref() {
+            _ if own_domain => String::new(),
+            Some(id) => vault::with(|v| v.store().credential(id).map(|c| c.domain.clone())).flatten().unwrap_or_default(),
+            None => s.domain.clone(),
+        };
         let login = login_for(&s, is_saved, typed, remember)?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        audit::log("session.opened", &format!("session={} protocol={}", if good_id(&s.id) { &s.id } else { "other" }, s.protocol.label()));
-        start(n, s, login, Wake(wake, context));
+        let what = format!("session={} protocol={}", if good_id(&s.id) { &s.id } else { "other" }, s.protocol.label());
+        if s.protocol == Protocol::Vnc {
+            audit::log("session.opened", &what);
+            start(n, s, login, Wake(wake, context));
+        } else {
+            let sc = Arc::new(new_screen(&s, Wake(wake, context)));
+            let remote = start_remote(&s, &domain, login, view, Arc::new(News(Arc::downgrade(&sc))))?;
+            audit::log("session.opened", &what);
+            let _ = sc.remote.set(remote);
+            lock(&SCREENS).get_or_insert_with(HashMap::new).insert(n, sc.clone());
+            // News that came before the app could look.
+            sc.wake(RR_WAKE_STATE);
+            sc.wake(RR_WAKE_PICTURE);
+        }
         Ok(json!({ "screen": n }))
     })
+}
+
+#[allow(unused_variables)] // the two engines aren't built everywhere
+fn start_remote(s: &Session, domain: &str, login: Login, view: View, news: Arc<dyn Tell>) -> Result<Box<dyn Remote>, Fail> {
+    let (folder, rules) = (store::data_dir(), policy::get());
+    match s.protocol {
+        #[cfg(not(windows))]
+        Protocol::Rdp => Ok(remote::rdp::start(remote::rdp::options(s, domain, login, view, folder.join("rdp-known-pcs.txt"), rules), s.rdp.dynamic_resolution, news)),
+        #[cfg(target_os = "ios")]
+        Protocol::Ssh => {
+            let key = secrets::get(&key_name(&s.id)).filter(|_| good_id(&s.id)).map(Zeroizing::new);
+            let failed = |e| Fail(RR_ERROR, e);
+            let o = remote::ssh::options(s, login, key, view, folder.join("known_hosts"), rules).map_err(failed)?;
+            remote::ssh::start(o, news).map_err(failed)
+        }
+        p => Err(Fail(RR_NOT_YET, p.label().into())),
+    }
 }
 
 /// Live video needs a decoder for this device. This is the only place that
@@ -976,21 +1116,33 @@ fn live_video(s: &Session) -> Result<bool, String> {
     hp::usable().map(|_| true)
 }
 
-fn start(n: u64, s: Session, login: Login, wake: Wake) {
-    let p = policy::get();
-    let live = live_video(&s);
-    let sc = Arc::new(Screen {
+fn new_screen(s: &Session, wake: Wake) -> Screen {
+    let is_vnc = s.protocol == Protocol::Vnc;
+    let clipboard = match s.protocol {
+        Protocol::Vnc => s.vnc.clipboard,
+        Protocol::Rdp => s.rdp.clipboard,
+        Protocol::Ssh | Protocol::CloudPc => false,
+    };
+    Screen {
         session: s.id.clone(),
-        view_only: s.vnc.view_only,
-        clipboard: s.vnc.clipboard && !p.no_clipboard,
-        live_missing: live.as_ref().err().cloned(),
+        view_only: is_vnc && s.vnc.view_only,
+        clipboard: clipboard && !policy::get().no_clipboard,
+        live_missing: None,
         state: Mutex::new(State { status: "connecting", log: vec![format!("Connecting to {}:{} ...", s.host, s.port)], ..State::default() }),
+        remote: OnceLock::new(),
         shared: Mutex::new(None),
         input: Mutex::new(Input::default()),
+        pointer: Mutex::new(None),
         wake: Mutex::new(Some(wake)),
         size: Mutex::new((0, 0)),
         cancelled: login::Stop::default(),
-    });
+    }
+}
+
+fn start(n: u64, s: Session, login: Login, wake: Wake) {
+    let p = policy::get();
+    let live = live_video(&s);
+    let sc = Arc::new(Screen { live_missing: live.as_ref().err().cloned(), ..new_screen(&s, wake) });
     lock(&SCREENS).get_or_insert_with(HashMap::new).insert(n, sc.clone());
     let allow_public = s.vnc.allow_public && !p.no_public_vnc;
     let conn = session::connector_with(s.host.clone(), s.port, login.username.clone(), login.password.to_string(), s.vnc.quality, allow_public, live.unwrap_or(false), s.vnc.allow_old_login, sc.cancelled.clone());
@@ -1012,6 +1164,7 @@ fn one_line(t: &str) -> String {
 fn run(sc: &Arc<Screen>, conn: session::Connector) {
     let failed = |e: anyhow::Error| {
         let e = format!("{e:#}");
+        lock(&sc.state).login_refused = e.contains("authentication failed");
         sc.say(Some("closed"), Some(e.clone()), format!("Connection failed: {e}"));
     };
     let (link, info) = match conn() {
@@ -1088,6 +1241,8 @@ pub extern "C" fn rr_screen_state(screen_id: u64) -> RrReply {
             "pictures": sh.as_ref().map_or(0, |s| s.pictures.load(Ordering::Relaxed)),
             "rtt_ms": sh.as_ref().map_or(0, |s| s.rtt_us.load(Ordering::Relaxed).div_ceil(1000)),
             "has_clipboard": st.clipboard.is_some(),
+            "question": st.question,
+            "login_refused": st.login_refused,
         }))
     })
 }
@@ -1106,6 +1261,9 @@ pub type RrRect = extern "C" fn(context: *mut c_void, x: usize, y: usize, width:
 pub extern "C" fn rr_screen_frame(screen_id: u64, context: *mut c_void, size: RrSize, rect: RrRect) -> bool {
     quiet(|| {
         let Some(sc) = screen(screen_id) else { return false };
+        if let Some(r) = sc.remote() {
+            return r.frame(&mut |w, h| size(context, w, h), &mut |x, y, w, h, px, stride| rect(context, x, y, w, h, px.as_ptr(), stride));
+        }
         sc.send(|i, _| i.overdue());
         let Some(sh) = sc.shared() else { return false };
         let mut areas = sh.take_damage();
@@ -1139,20 +1297,31 @@ pub extern "C" fn rr_screen_redraw(screen_id: u64) {
             if let Some(sh) = sc.shared() {
                 sh.cursor_changed.store(true, Ordering::Release);
             }
+            if let Some(r) = sc.remote() {
+                r.redraw();
+            }
             sc.wake(RR_WAKE_PICTURE);
         }
     });
 }
 
 /// `pixels`: `width` x `height`, 0xAARRGGBB in little endian (BGRA bytes),
-/// either solid or fully clear.
+/// colours multiplied by the opacity. `width` 0 hides the pointer.
 pub type RrCursor = extern "C" fn(context: *mut c_void, width: usize, height: usize, hot_x: usize, hot_y: usize, pixels: *const u32);
 
 /// Calls `cursor` before returning if the pointer has a new shape.
 #[no_mangle]
 pub extern "C" fn rr_screen_cursor(screen_id: u64, context: *mut c_void, cursor: RrCursor) -> bool {
     quiet(|| {
-        let Some(sh) = screen(screen_id).and_then(|s| s.shared()) else { return false };
+        let Some(sc) = screen(screen_id) else { return false };
+        if sc.remote().is_some() {
+            let Some(p) = lock(&sc.pointer).take() else { return false };
+            let is_whole = p.width > 0 && p.width.checked_mul(p.height) == Some(p.pixels.len());
+            let (w, h) = if is_whole { (p.width, p.height) } else { (0, 0) };
+            cursor(context, w, h, p.hot_x, p.hot_y, p.pixels.as_ptr());
+            return true;
+        }
+        let Some(sh) = sc.shared() else { return false };
         if !sh.cursor_changed.swap(false, Ordering::AcqRel) {
             return false;
         }
@@ -1169,12 +1338,14 @@ pub extern "C" fn rr_screen_cursor(screen_id: u64, context: *mut c_void, cursor:
 }
 
 /// Pointer at `x`, `y` in the other screen's pixels. `buttons`: 1 left,
-/// 2 middle, 4 right, added up.
+/// 2 middle, 4 right, added up; and not with VNC 8 back, 16 forward.
 #[no_mangle]
 pub extern "C" fn rr_screen_pointer(screen_id: u64, buttons: u8, x: u16, y: u16) {
     quiet(|| {
-        if let Some(sc) = screen(screen_id) {
-            sc.send(|i, _| i.pointer(buttons & 7, x, y));
+        let Some(sc) = screen(screen_id) else { return };
+        match sc.remote() {
+            Some(r) => r.pointer(buttons & 31, x, y),
+            None => sc.send(|i, _| i.pointer(buttons & 7, x, y)),
         }
     });
 }
@@ -1183,13 +1354,74 @@ pub extern "C" fn rr_screen_pointer(screen_id: u64, buttons: u8, x: u16, y: u16)
 #[no_mangle]
 pub extern "C" fn rr_screen_scroll(screen_id: u64, dx: f32, dy: f32) {
     quiet(|| {
-        if let Some(sc) = screen(screen_id) {
-            sc.send(|i, live| i.scroll(dx, dy, live));
+        let Some(sc) = screen(screen_id) else { return };
+        match sc.remote() {
+            Some(r) => r.scroll(dx, dy),
+            None => sc.send(|i, live| i.scroll(dx, dy, live)),
         }
     });
 }
 
-/// A key as X11 keysym, pressed or released.
+/// A key for anything but VNC: which one it is (USB HID usage), what it types
+/// now and what it would type alone. `mods`, added up: 1 Control, 2 Option,
+/// 4 Command, 8 Shift, 16 the Windows key.
+///
+/// # Safety
+/// The texts are readable during the call.
+#[no_mangle]
+pub unsafe extern "C" fn rr_screen_press(screen_id: u64, usage: u16, down: bool, mods: u8, typed: RrStr, base: RrStr) {
+    quiet(|| {
+        let (Some(sc), Ok(typed), Ok(base)) = (screen(screen_id), text(typed), text(base)) else { return };
+        if let Some(r) = sc.remote() {
+            r.press(&Press { usage, down, mods: Mods::from_bits(mods), typed: &typed, base: &base });
+        }
+    });
+}
+
+/// The session's room on this device changed: pixels, the scale in percent,
+/// and characters for a terminal.
+#[no_mangle]
+pub extern "C" fn rr_screen_resize(screen_id: u64, width: u32, height: u32, scale: u32, cols: u16, rows: u16) {
+    quiet(|| {
+        if let Some(r) = screen(screen_id).as_ref().and_then(|s| s.remote()) {
+            r.resize(View { width, height, scale, cols, rows });
+        }
+    });
+}
+
+/// Answers the `question` with this number in `rr_screen_state`. `answer`: 0
+/// no, 1 yes (or here is the text), 2 yes and remember it. False if it isn't
+/// open any more.
+///
+/// # Safety
+/// The text is readable during the call.
+#[no_mangle]
+pub unsafe extern "C" fn rr_screen_answer(screen_id: u64, question: u64, answer: i32, typed: RrStr) -> bool {
+    quiet(|| {
+        let (Some(sc), Ok(typed)) = (screen(screen_id), text(typed)) else { return false };
+        {
+            let mut st = lock(&sc.state);
+            if st.question.as_ref().is_none_or(|q| q["id"] != question) {
+                return false;
+            }
+            st.question = None;
+        }
+        let answer = match answer {
+            1 => remote::Answer::Yes,
+            2 => remote::Answer::Always,
+            _ => remote::Answer::No,
+        };
+        sc.remote().is_some_and(|r| r.answer(question, answer, typed))
+    })
+}
+
+/// A terminal's screen, and the lines that left it from number `since` on.
+#[no_mangle]
+pub extern "C" fn rr_screen_terminal(screen_id: u64, since: u64) -> RrReply {
+    reply(|| Ok(screen(screen_id).and_then(|s| s.remote().map(|r| r.terminal(since))).unwrap_or_default()))
+}
+
+/// A key as X11 keysym, pressed or released: for VNC.
 #[no_mangle]
 pub extern "C" fn rr_screen_key(screen_id: u64, down: bool, keysym: u32) {
     quiet(|| {
@@ -1207,6 +1439,9 @@ pub extern "C" fn rr_screen_key(screen_id: u64, down: bool, keysym: u32) {
 pub unsafe extern "C" fn rr_screen_text(screen_id: u64, typed: RrStr) {
     quiet(|| {
         let (Some(sc), Ok(t)) = (screen(screen_id), text(typed)) else { return };
+        if let Some(r) = sc.remote() {
+            return r.text(&t);
+        }
         sc.send(|i, _| {
             for c in t.chars() {
                 let sym = match c {
@@ -1227,13 +1462,16 @@ pub unsafe extern "C" fn rr_screen_text(screen_id: u64, typed: RrStr) {
 #[no_mangle]
 pub extern "C" fn rr_screen_release_all(screen_id: u64) {
     quiet(|| {
-        if let Some(sc) = screen(screen_id) {
-            sc.send(|i, _| i.release_all());
+        let Some(sc) = screen(screen_id) else { return };
+        match sc.remote() {
+            Some(r) => r.release_all(),
+            None => sc.send(|i, _| i.release_all()),
         }
     });
 }
 
-/// Puts text on the other computer's clipboard. False if it can't take it.
+/// Puts text on the other computer's clipboard, or pastes it into a terminal.
+/// False if it can't take it.
 ///
 /// # Safety
 /// The text is readable during the call.
@@ -1241,6 +1479,9 @@ pub extern "C" fn rr_screen_release_all(screen_id: u64) {
 pub unsafe extern "C" fn rr_screen_send_clipboard(screen_id: u64, clip: RrStr) -> bool {
     quiet(|| {
         let (Some(sc), Ok(t)) = (screen(screen_id), text(clip)) else { return false };
+        if let Some(r) = sc.remote() {
+            return r.paste(&t);
+        }
         sc.clipboard && !sc.view_only && sc.shared().is_some_and(|sh| sh.send_clipboard(&t))
     })
 }
@@ -1256,6 +1497,9 @@ pub extern "C" fn rr_screen_take_clipboard(screen_id: u64) -> RrBytes {
 pub extern "C" fn rr_screen_set_visible(screen_id: u64, visible: bool) {
     quiet(|| {
         let Some(sc) = screen(screen_id) else { return };
+        if let Some(r) = sc.remote() {
+            return if visible { r.hurry() } else { r.release_all() };
+        }
         if !visible {
             sc.send(|i, _| i.release_all());
         }

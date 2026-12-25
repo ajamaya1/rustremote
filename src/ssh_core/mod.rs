@@ -367,7 +367,7 @@ impl Shared {
     }
 
     fn notice(&self, text: &str) {
-        self.print(&format!("\x1b[33m[RustRemote] {text}\x1b[0m\r\n"));
+        self.print(&format!("\x1b[33m[LabCommander] {text}\x1b[0m\r\n"));
     }
 
     /// Shows what the server sent, in parts so that the app can draw between them.

@@ -62,7 +62,10 @@ fn rsa_key() -> PrivateKey {
 
 impl Server {
     fn start(self) -> Running {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        self.on(TcpListener::bind("127.0.0.1:0").unwrap())
+    }
+
+    fn on(self, listener: TcpListener) -> Running {
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -949,7 +952,7 @@ fn the_same_words_as_the_desktop() {
     // These two name what is different here.
     assert!(desktop.contains(Problem::HostKeyChanged.message().split(" from the list").next().unwrap()));
     assert!(desktop.contains(Problem::Settings.message().split(" and the jump").next().unwrap()));
-    for t in ["contains characters that aren't allowed there", "The port can't be 0", "[RustRemote] ", "ssh exited with code ", "gave up after {MAX_ATTEMPTS} attempts: ", "SSH ended (exit code ", "Connection failed or lost \\u{2013} reconnecting in {wait} s (attempt {attempt})"] {
+    for t in ["contains characters that aren't allowed there", "The port can't be 0", "ssh exited with code ", "gave up after {MAX_ATTEMPTS} attempts: ", "SSH ended (exit code ", "Connection failed or lost \\u{2013} reconnecting in {wait} s (attempt {attempt})"] {
         assert!(desktop.contains(t) && ours.contains(t), "{t}");
     }
 }
@@ -966,4 +969,128 @@ fn when_to_try_again() {
         assert!(matches!(decide(&Err(f), true, 0, true), Next::Done(Some(_))));
     }
     assert_eq!([1, 2, 3, 4, 5, 30].map(backoff), [3, 6, 12, 24, 30, 30]);
+}
+
+// ----------------------------------------------- through the app's interface --
+
+mod app {
+    use super::*;
+    use crate::remote_ssh;
+    use rustremote::policy::Policies;
+    use rustremote::remote::{self, Login, Press, Remote, Tell, View};
+    use rustremote::store;
+    use serde_json::Value;
+
+    #[derive(Default)]
+    struct App {
+        statuses: Mutex<Vec<(&'static str, Option<String>)>>,
+        question: Mutex<Option<Value>>,
+    }
+    impl Tell for App {
+        fn status(&self, s: &'static str, why: Option<String>) {
+            lock(&self.statuses).push((s, why));
+        }
+        fn login_refused(&self) {}
+        fn ask(&self, q: Option<Value>) {
+            *lock(&self.question) = q;
+        }
+        fn picture(&self) {}
+    }
+
+    fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(t) = f() {
+                return t;
+            }
+            assert!(Instant::now() < end, "waited for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn view(cols: u16, rows: u16) -> View {
+        View { cols, rows, ..View::default() }
+    }
+
+    #[test]
+    fn asks_shows_and_types() {
+        let server = Server { password: "secret", ..Server::default() }.start();
+        let mut s = store::Session { host: "127.0.0.1".into(), port: server.port, ..Default::default() };
+        s.ssh.auto_reconnect = false;
+        let login = Login { username: "me".into(), password: Zeroizing::default() };
+        let o = remote_ssh::options(&s, login, None, view(40, 10), temp_dir().join("known_hosts"), &Policies::default()).unwrap();
+        let app = Arc::new(App::default());
+        let r = remote_ssh::start(o, app.clone()).unwrap();
+
+        let question = |kind: &str| until(kind, || lock(&app.question).clone().filter(|q| q["type"] == kind));
+        let q = question("host_key");
+        assert!(q["fingerprint"].as_str().unwrap().starts_with("SHA256:"), "{q}");
+        assert_eq!(server.saw("password"), 0, "nothing before the key is accepted");
+        assert!(!r.answer(q["id"].as_u64().unwrap() + 1, remote::Answer::Always, Zeroizing::default()));
+        assert!(r.answer(q["id"].as_u64().unwrap(), remote::Answer::Always, Zeroizing::default()));
+        let q = question("login");
+        assert_eq!((&q["echo"], &q["again"]), (&false.into(), &false.into()));
+        assert!(r.answer(q["id"].as_u64().unwrap(), remote::Answer::Yes, Zeroizing::new("secret".into())));
+
+        let shows = |t: &str| until(t, || Some(r.terminal(0)).filter(|j| j["lines"].to_string().contains(t)));
+        let j = shows("welcome");
+        assert_eq!((&j["cols"], &j["rows"], j["lines"].as_array().unwrap().len()), (&40.into(), &10.into(), 10));
+        assert!(j["lines"].as_array().unwrap().iter().any(|l| l[1][2].as_str().unwrap().trim_end() == "welcome"), "{j}");
+        assert!(lock(&app.question).is_none() && server.saw("pty xterm-256color 40x10") == 1);
+
+        let press = |usage, mods: u8, typed: &str, base: &str| {
+            r.press(&Press { usage, down: true, mods: remote::Mods::from_bits(mods), typed, base });
+            r.press(&Press { usage, down: false, mods: remote::Mods::from_bits(mods), typed: "", base: "" });
+        };
+        press(0x1b, 0, "x", "x");
+        press(0x04, 4, "a", "a"); // Command belongs to this device
+        press(0x0f, 2, "@", "l"); // Option+L on a German keyboard
+        r.text("Zoë");
+        shows("$ x@Zoë");
+
+        // What scrolls off is handed over once.
+        for n in 0..12 {
+            r.text(&format!("line {n}\r\n"));
+        }
+        let j = until("the last line", || Some(r.terminal(0)).filter(|j| j["lines"].to_string().contains("line 11")));
+        let (end, older) = (j["history_end"].as_u64().unwrap(), j["older"].as_array().unwrap().len() as u64);
+        assert!(end > 0 && older == end, "{j}");
+        assert_eq!(r.terminal(end)["older"], serde_json::json!([]));
+        assert_eq!(r.terminal(end - 1)["older"].as_array().unwrap().len(), 1);
+
+        r.resize(view(50, 12));
+        until("the new size", || (server.saw("size 50x12") == 1).then_some(()));
+        drop(r);
+        assert!(lock(&app.statuses).iter().any(|s| s.0 == "connected"));
+    }
+
+    #[test]
+    fn a_key_logs_in_and_policy_stops_jump_hosts() {
+        let key = new_key();
+        let server = Server { password: "unused", key: Some(key.public_key().clone()), ..Server::default() }.start();
+        let mut s = store::Session { host: "127.0.0.1".into(), port: server.port, ..Default::default() };
+        let options = |s: &store::Session, rules: &Policies| {
+            let login = Login { username: "me".into(), password: Zeroizing::default() };
+            remote_ssh::options(s, login, Some(key.to_openssh(LineEnding::LF).unwrap()), view(0, 0), temp_dir().join("known_hosts"), rules)
+        };
+        let app = Arc::new(App::default());
+        let r = remote_ssh::start(options(&s, &Policies::default()).unwrap(), app.clone()).unwrap();
+        let q = until("the question", || lock(&app.question).clone());
+        r.answer(q["id"].as_u64().unwrap(), remote::Answer::Always, Zeroizing::default());
+        until("logging in", || lock(&app.statuses).iter().any(|s| s.0 == "connected").then_some(()));
+        assert_eq!(server.saw("password"), 0);
+
+        s.ssh.jump_host = "me@jump".into();
+        assert!(options(&s, &Policies { no_legacy_ssh: true, ..Default::default() }).is_err());
+    }
+
+    /// For trying the app in the simulator: any name, password "test-login".
+    #[test]
+    #[ignore = "runs until it is stopped"]
+    fn stand_in() {
+        let _server = Server { password: "test-login", ..Server::default() }.on(TcpListener::bind("127.0.0.1:2299").unwrap());
+        loop {
+            std::thread::park();
+        }
+    }
 }

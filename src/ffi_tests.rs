@@ -505,6 +505,24 @@ fn an_old_login_is_only_sent_when_allowed() {
 
 /// The header is written by hand: same names, same number of arguments, same codes.
 #[test]
+fn a_private_key_is_kept_and_goes_with_its_session() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----";
+    let set = |id: &str, key: &str| take(unsafe { rr_session_set_key(s(id), s(key)) }).0;
+    assert_eq!(set("nobody", key), RR_ERROR);
+    let id = ok(unsafe { rr_session_save(s(r#"{"host":"server","protocol":"Ssh"}"#), NONE) })["id"].as_str().unwrap().to_string();
+    let has = || ok(rr_sessions())["sessions"][0]["has_key"].clone();
+    assert!(set(&id, "ssh-ed25519 AAAA") == RR_ERROR && has() == false, "that is the public half");
+    assert!(set(&id, key) == RR_OK && has() == true);
+    assert!(!ok(rr_sessions()).to_string().contains("BEGIN"));
+    assert!(set(&id, " ") == RR_OK && has() == false);
+    set(&id, key);
+    ok(unsafe { rr_session_delete(s(&id)) });
+    assert!(!vault::with(|v| v.has_secret(&key_name(&id))).unwrap());
+}
+
+#[test]
 fn the_header_matches() {
     let header = include_str!("../ios/Core/rustremote.h");
     let code = include_str!("ffi.rs");

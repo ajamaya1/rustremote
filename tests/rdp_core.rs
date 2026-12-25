@@ -627,3 +627,118 @@ fn a_gateway_needs_a_valid_certificate() {
         assert_eq!(gateway.join().unwrap(), (false, vec![]), "{check:?}: it got nothing");
     }
 }
+
+// ------------------------------------------------- the app's interface --
+
+mod app {
+    use super::*;
+    use rustremote::ffi::*;
+    use serde_json::{json, Value};
+    use std::ffi::c_void;
+
+    const NONE: RrStr = RrStr { data: std::ptr::null(), len: 0 };
+    fn s(t: &str) -> RrStr {
+        RrStr { data: t.as_ptr(), len: t.len() }
+    }
+    fn take(r: RrReply) -> (i32, String) {
+        let body = if r.body.len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(r.body.data, r.body.len) }.to_vec() };
+        unsafe { rr_bytes_free(r.body) };
+        (r.status, String::from_utf8(body).unwrap())
+    }
+    fn ok(r: RrReply) -> Value {
+        let (status, body) = take(r);
+        assert_eq!(status, RR_OK, "{body}");
+        serde_json::from_str(&body).unwrap_or_default()
+    }
+    fn until(what: &str, mut f: impl FnMut() -> bool) {
+        let began = Instant::now();
+        while !f() {
+            assert!(began.elapsed() < Duration::from_secs(20), "waited for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    extern "C" fn no_wake(_: *mut c_void, _: i32) {}
+    extern "C" fn size(v: *mut c_void, w: usize, h: usize) {
+        unsafe { (*v.cast::<(usize, usize, u32)>()).0 = w };
+        unsafe { (*v.cast::<(usize, usize, u32)>()).1 = h };
+    }
+    extern "C" fn rect(v: *mut c_void, _: usize, _: usize, w: usize, h: usize, px: *const u32, stride: usize) {
+        unsafe { (*v.cast::<(usize, usize, u32)>()).2 = *px.add((h - 1) * stride + w - 1) };
+    }
+
+    #[test]
+    fn a_saved_session_asks_connects_and_works() {
+        let d = temp_dir();
+        std::env::set_var("RUSTREMOTE_DATA_DIR", d.0.join("data"));
+        let cert = make_cert(&d.0, "a");
+        let (password, port, pc) = (random(), free_port(), Pc::default());
+        let _server = TestServer::start(port, &cert, &password, &pc, true);
+        ok(unsafe { rr_vault_create(s("only for this test")) });
+        let session = json!({ "protocol": "Rdp", "host": "127.0.0.1", "port": port, "username": "tester", "rdp": { "sound": false } }).to_string();
+        let id = ok(unsafe { rr_session_save(s(&session), NONE) })["id"].as_str().unwrap().to_string();
+
+        let open = json!({ "id": id, "view": { "width": 1280, "height": 768, "scale": 200 } }).to_string();
+        let open = |name: RrStr, pw: RrStr, remember| unsafe { rr_screen_open(s(&open), name, pw, remember, no_wake, std::ptr::null_mut()) };
+        let (status, ask) = take(open(NONE, NONE, false));
+        assert!(status == RR_NEEDS_LOGIN && ask.contains("tester"), "{ask}");
+
+        // A wrong password, and its certificate accepted once only.
+        let state = |n: u64| ok(rr_screen_state(n));
+        let answer = |n: u64, a: i32| {
+            until("the question", || !state(n)["question"].is_null());
+            let q = state(n)["question"].clone();
+            assert!(q["type"] == "certificate" && q["changed"] == false && q["fingerprint"].as_str().unwrap().len() == 95, "{q}");
+            let number = q["id"].as_u64().unwrap();
+            assert!(!unsafe { rr_screen_answer(n, number + 1, a, NONE) });
+            assert!(unsafe { rr_screen_answer(n, number, a, NONE) });
+            assert!(!unsafe { rr_screen_answer(n, number, a, NONE) }, "answered already");
+        };
+        let n = ok(open(s("tester"), s("wrong"), false))["screen"].as_u64().unwrap();
+        answer(n, 1);
+        until("the end", || state(n)["status"] == "closed");
+        assert_eq!(state(n)["login_refused"], true);
+        rr_screen_close(n);
+
+        let n = ok(open(s("tester"), s(&password), true))["screen"].as_u64().unwrap();
+        answer(n, 2);
+        until("connecting", || state(n)["status"] == "connected");
+        let mut seen = (0, 0, 0);
+        until("the picture", || {
+            rr_screen_frame(n, (&mut seen as *mut (usize, usize, u32)).cast(), size, rect);
+            seen.0 > 0 && seen.2 != 0
+        });
+        assert!(seen.2.to_be_bytes().iter().zip(0xFF22_66CCu32.to_be_bytes()).all(|(a, b)| a.abs_diff(b) < 10), "{:x}", seen.2);
+        rr_screen_pointer(n, 0, 30, 40);
+        rr_screen_pointer(n, 4, 30, 40);
+        rr_screen_pointer(n, 0, 30, 40);
+        unsafe { rr_screen_press(n, 0x04, true, 0, s("a"), s("a")) };
+        unsafe { rr_screen_press(n, 0x04, false, 0, NONE, NONE) };
+        unsafe { rr_screen_text(n, s("é")) };
+        until("the input", || ["x: 30, y: 40", "Right, pressed: true", "Right, pressed: false", "Pressed { code: 30", "233"].iter().all(|w| pc.saw(w)));
+        rr_screen_resize(n, 1024, 768, 100, 0, 0);
+        until("the new size", || pc.saw("layout 1024x768"));
+        pc.copy();
+        until("the PC's text", || state(n)["has_clipboard"] == true);
+        assert_eq!(ok(rr_sessions())["sessions"][0]["has_password"], true);
+        rr_screen_close(n);
+
+        // Password and certificate are both remembered now.
+        let n = ok(open(NONE, NONE, false))["screen"].as_u64().unwrap();
+        until("connecting", || state(n)["status"] == "connected");
+        rr_screen_close(n);
+        rr_vault_lock();
+    }
+
+    /// For trying the app in the simulator: name "tester", password "test-login".
+    #[test]
+    #[ignore = "runs until it is stopped"]
+    fn stand_in() {
+        let d = temp_dir();
+        let cert = make_cert(&d.0, "a");
+        let _server = TestServer::start(3399, &cert, "test-login", &Pc::default(), true);
+        loop {
+            std::thread::park();
+        }
+    }
+}

@@ -19,6 +19,7 @@ pub mod passkey;
 pub mod prompt;
 #[cfg(not(windows))]
 pub mod rdp_core;
+pub mod remote;
 pub mod rfb;
 pub mod secrets;
 pub mod session;
