@@ -761,6 +761,15 @@ fn default_auto_lock() -> u32 {
 
 // ---------------------------------------------------------------- export
 
+/// Wiped when dropped.
+struct Passwords(BTreeMap<String, String>);
+
+impl Drop for Passwords {
+    fn drop(&mut self) {
+        self.0.values_mut().for_each(Zeroize::zeroize);
+    }
+}
+
 /// The contents of an opened export file (or of a copied vault).
 pub struct Import {
     store: Store,
@@ -870,9 +879,11 @@ impl Vault {
     }
 
     fn export_under(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
-        let none = BTreeMap::new();
         let store = Store { settings: Default::default(), ..self.store.clone() };
-        let p = PayloadRef { store: &store, secrets: if with_passwords { &self.secrets } else { &none }, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
+        // The password of a KeePass file is for this computer only.
+        let mut secrets = Passwords(if with_passwords { self.secrets.clone() } else { BTreeMap::new() });
+        secrets.0.retain(|k, v| k.starts_with("session:") || k.starts_with("credential:") || { v.zeroize(); false });
+        let p = PayloadRef { store: &store, secrets: &secrets.0, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
         secret_json(&p)
     }
 

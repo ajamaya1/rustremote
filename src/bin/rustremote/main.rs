@@ -14,11 +14,14 @@ mod fonts;
 mod known;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
+#[cfg(windows)]
+mod fill_keys;
 #[cfg(target_os = "macos")]
 mod macwindow;
 mod nearby;
 #[cfg(any(windows, target_os = "macos"))]
 mod place;
+mod pw_ui;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
 mod tabs;
@@ -32,7 +35,11 @@ mod vnc_tab;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod winrdp;
 #[cfg(windows)]
+mod wincover;
+#[cfg(windows)]
 mod wincursor;
+#[cfg(windows)]
+mod winkeys;
 #[cfg(windows)]
 mod wintitle;
 

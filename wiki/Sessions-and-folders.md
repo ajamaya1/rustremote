@@ -96,6 +96,7 @@ You can do it earlier too: right-click the session → **Forget this computer's 
 - Click a tab to switch. Its cross, or a middle-click, ends it.
 - Right-click a tab for the same menu as in the list, and **Show log**.
 - **Full screen** shows only the session. **Exit full screen** brings it all back.
+- **Windows:** **F11** does the same, in every kind of session. In full screen the bar hides; move the mouse to the top edge to see it. **Ctrl+Alt+Home** goes back to the list. The other computer doesn't get these keys.
 - **Show or hide the session list** is at the top left.
 
 ## Closing the app
@@ -103,6 +104,7 @@ You can do it earlier too: right-click the session → **Forget this computer's 
 - Ending the app ends open sessions, also those in their own windows, so it asks first. It doesn't ask during an update you started, or when Windows shuts down or signs out.
 - **Windows:** closing the main window ends the app. **Mac:** the app and its sessions keep running, see [Mac menus, closing and quitting](Mac-menus-and-quitting).
 - The main window comes back where you left it. If that screen is gone, it opens on one you can see.
+- **Windows:** **Settings** → **Hide from screenshots and screen sharing** keeps the app's windows out of pictures, recordings and shared screens, yours included. While the vault is locked, the small taskbar preview shows nothing of your sessions.
 
 ## If it doesn't work
 

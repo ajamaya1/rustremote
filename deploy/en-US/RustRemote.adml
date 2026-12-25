@@ -14,6 +14,8 @@
       <string id="RequireLockWithWindows_Help">If you enable this policy, the vault locks together with Windows and users cannot turn that off. Open sessions keep running. Changes apply the next time LabCommander starts.</string>
       <string id="DisablePasswordSaving">Do not save passwords</string>
       <string id="DisablePasswordSaving_Help">If you enable this policy, users cannot save new passwords in the vault, and Windows 365 tabs ask for the sign-in every time. Passwords saved earlier are no longer used either: LabCommander asks for them at every connection. They stay in the encrypted vault until they are removed, and work again if the policy is turned off. Changes apply the next time LabCommander starts.</string>
+      <string id="DisablePasswordManagers">Turn off password managers and Fill login</string>
+      <string id="DisablePasswordManagers_Help">If you enable this policy, the app does not use 1Password or KeePass, and users cannot have a saved login typed into a session ("Fill login"). Saved credentials that are linked to a password manager ask for the password at every connection. Changes apply the next time the app starts.</string>
       <string id="RequireValidRdpCertificate">Require a valid certificate for RDP</string>
       <string id="RequireValidRdpCertificate_Help">If you enable this policy, RDP connects only to computers whose certificate can be verified. Computers with a self-signed certificate are refused. Extra FreeRDP arguments are refused too, because they could turn this off. Changes apply the next time LabCommander starts.</string>
       <string id="DisableClipboard">Turn off clipboard sharing</string>
