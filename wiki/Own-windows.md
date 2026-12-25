@@ -17,7 +17,7 @@ Windows come back at the same size and place until you quit. When the vault lock
 
 ## Windows only: always use separate windows
 
-1. Open **Settings → Where sessions open**.
+1. Open **Settings → Sessions**.
 2. Turn **Tabs in this window** off.
 3. Choose **RDP app for separate windows**: **Windows Remote Desktop** (recommended) or **FreeRDP 3**.
 

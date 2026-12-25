@@ -9,7 +9,7 @@
 **Everyday use**
 - [Sessions and folders](Sessions-and-folders)
 - [Windows for sessions](Own-windows)
-- [Credentials](Credentials)
+- [Logins](Logins)
 - [The vault](The-vault)
 
 **Connecting**

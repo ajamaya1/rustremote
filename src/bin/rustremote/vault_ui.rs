@@ -882,6 +882,7 @@ fn how_it_unlocks(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
     let mut to = shown;
     more(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add_space(8.0);
         theme::strong(ui, "How it unlocks on this computer", 14.0);
         let required = v.passkey_required();
         let first = "Turn off \"Require the passkey\" first.";

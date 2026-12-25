@@ -49,7 +49,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 20.0;
             use crate::store::Protocol::{Rdp, Ssh, Vnc};
-            for (p, name) in [(Rdp, "Windows (RDP)"), (Vnc, "Mac screen (VNC)"), (Ssh, "Terminal (SSH)")] {
+            for (p, name) in [(Rdp, "RDP (Windows)"), (Vnc, "VNC (Mac or Linux screen)"), (Ssh, "SSH (terminal)")] {
                 theme::radio(ui, &mut self.quick_proto, p, name);
             }
         });

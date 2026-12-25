@@ -6,7 +6,7 @@ Find computers on your own network without typing an address.
 
 1. Open **On this network** in the list on the left.
 2. Click **Look for computers** (later **Look again**).
-3. Double-click a computer, or right-click → **Save as session**.
+3. Double-click a computer, or right-click → **Save as session…**.
 
 It finds Macs with Screen Sharing or Remote Login on, and Linux computers set up to announce themselves. **Windows PCs don't announce themselves.** A found computer never gets a saved password by itself, because anyone can use any name.
 

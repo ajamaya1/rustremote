@@ -1186,9 +1186,9 @@ impl App {
             Ask::Delete(ids) => (format!("Delete {}?", named(&self.store, ids)), format!("{} of them are connected now, and will be disconnected.", running(ids)), "Delete"),
             Ask::Forget(id, changed) => {
                 let name = named(&self.store, std::slice::from_ref(id));
-                let next = "it is asked whether you trust this computer. Compare the fingerprint if you can.";
+                let next = "you are asked whether you trust this computer. Compare the fingerprint if you can.";
                 if *changed {
-                    let text = format!("{name} showed another key than last time. That is normal after a reinstall. It can also mean that someone answers in its place, who could then get your password. Go on only if you know why it changed. Then {next}");
+                    let text = format!("{name} showed another key than last time. That is normal after a reinstall. It can also mean that someone answers in its place, who could then get your password. Go on only if you know why it changed: {next}");
                     ("This computer's key has changed".to_string(), text, "Forget the old key and connect")
                 } else {
                     (format!("Forget the key of {name}?"), format!("The next time you connect, {next} Your password stays saved."), "Forget")
