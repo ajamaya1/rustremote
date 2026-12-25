@@ -19,6 +19,7 @@ use super::record::{RecordReader, Records, MAX_BODY};
 use super::srtp::u16_at;
 use super::MakeDecoder;
 use crate::decode::{check_size, Cursor};
+use crate::login::Limit;
 use crate::net::{NetEvent, Out, Shared};
 use crate::rfb::{self, read_u16, read_u32, read_u8, read_vec, skip};
 
@@ -83,8 +84,13 @@ pub struct Connection {
     pub make: MakeDecoder,
 }
 
-/// The sequence up to the first encryption keys, all in the clear.
-pub fn connect(mut s: TcpStream, user: &str, password: &str, key: String, make: MakeDecoder) -> Result<Connection> {
+pub fn connect(s: TcpStream, user: &str, password: &str, key: String, make: MakeDecoder) -> Result<Connection> {
+    connect_within(s, user, password, key, make, &Limit::new(Default::default()))
+}
+
+/// The sequence up to the first encryption keys, all in the clear. Ends when
+/// `limit` says so.
+pub fn connect_within(mut s: TcpStream, user: &str, password: &str, key: String, make: MakeDecoder, limit: &Limit) -> Result<Connection> {
     let mut version = [0; 12];
     s.read_exact(&mut version).context("reading server protocol version")?;
     ensure!(version == *b"RFB 003.889\n", "this isn't a Mac with live video");
@@ -92,7 +98,7 @@ pub fn connect(mut s: TcpStream, user: &str, password: &str, key: String, make: 
     let n = read_u8(&mut s)? as usize;
     let types = read_vec(&mut s, n)?;
     ensure!(types.contains(&auth::SECURITY_TYPE), "this Mac doesn't offer the login that live video needs");
-    let wrap = auth::login(&mut s, user, password)?;
+    let wrap = auth::login(&mut s, user, password, &|| limit.check())?;
 
     let sent = Instant::now();
     s.write_all(&[0xc1])?;

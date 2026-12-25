@@ -283,7 +283,7 @@ fn an_oversized_list_of_login_options_is_refused() {
     let c = [before, 1u64.to_be_bytes().to_vec(), after].concat();
     let nested = [&[0, 0, 0, 2][..], &((c.len() + 4) as u16).to_be_bytes(), &(c.len() as u32).to_be_bytes(), &c].concat();
     let mut s = Script(Cursor::new([framed(&key_message()), framed(&nested)].concat()));
-    let why = auth::login(&mut s, "someone", "test-only").unwrap_err().to_string();
+    let why = auth::login(&mut s, "someone", "test-only", &|| Ok(())).unwrap_err().to_string();
     assert!(why.contains("variant"), "{why}");
 }
 
@@ -332,6 +332,8 @@ proptest! {
 
     #[test]
     fn damaged_login_messages(d in damage(), junk in bytes(300), rounds: u64) {
+        // Damage may make the number of rounds a valid one: skip the work.
+        let check = || Err(std::io::Error::other("stopped"));
         auth::inner(&junk).ok();
         auth::public_key(&junk).ok();
         auth::public_key(&apply(key_message(), &d)).ok();
@@ -340,10 +342,10 @@ proptest! {
         let nested = [&[0, 0, 0, 2][..], &((c.len() + 4) as u16).to_be_bytes(), &(c.len() as u32).to_be_bytes(), &c].concat();
         for second in [framed(&nested), framed(&apply(nested.clone(), &d)), junk.clone()] {
             let mut s = Script(Cursor::new([framed(&key_message()), second].concat()));
-            prop_assert!(auth::login(&mut s, "someone", "test-only").is_err());
+            prop_assert!(auth::login(&mut s, "someone", "test-only", &check).is_err());
         }
         let mut s = Script(Cursor::new([framed(&apply(key_message(), &d)), junk].concat()));
-        prop_assert!(auth::login(&mut s, "someone", "test-only").is_err());
+        prop_assert!(auth::login(&mut s, "someone", "test-only", &check).is_err());
     }
 }
 
@@ -360,7 +362,7 @@ proptest! {
         let c = [start.to_vec(), vec![salt.len() as u8], salt, long(&b), rounds.to_be_bytes().to_vec(), after].concat();
         let nested = |c: &[u8]| framed(&[&[0, 0, 0, 2][..], &((c.len() + 4) as u16).to_be_bytes(), &(c.len() as u32).to_be_bytes(), c].concat());
         let mut s = Script(Cursor::new([framed(&key_message()), nested(&c), nested(&proof), vec![0; 4]].concat()));
-        prop_assert!(auth::login(&mut s, "someone", "test-only").is_err());
+        prop_assert!(auth::login(&mut s, "someone", "test-only", &|| Ok(())).is_err());
     }
 }
 

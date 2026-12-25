@@ -73,7 +73,7 @@ fn run() -> Result<()> {
     println!("Connection: {}", session::describe(&info));
     let title = info.name.clone();
     let pointer = info.tuning.pointer_interval;
-    let reconnect = session::connector_with(host, port, creds.username, creds.password, quality, allow_public, false, allow_old_login);
+    let reconnect = session::connector_with(host, port, creds.username, creds.password, quality, allow_public, false, allow_old_login, Default::default());
     let sess = session::start(stream, info, Some(reconnect))?;
     viewer::run(sess, &viewer::ViewerOptions { swap, clipboard, view_only, title }, pointer)
 }

@@ -12,6 +12,7 @@ use rand::RngCore;
 use zeroize::Zeroize;
 
 use crate::decode::check_screen;
+use crate::login::{Limit, Limited};
 use crate::prompt;
 use crate::tuning::{Quality, Tuning};
 
@@ -60,6 +61,10 @@ pub trait Credentials {
     /// VNC authentication, whose DES challenge can be cracked offline.
     fn expects_account(&self) -> bool {
         false
+    }
+    /// An error once nobody wants this login any more.
+    fn check(&self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -211,7 +216,12 @@ pub fn handshake(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Qualit
 /// `handshake`, where `allow_old_login` permits a Mac account login that
 /// can't check that the server really is the user's Mac (type 30).
 pub fn handshake_with(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Quality, allow_old_login: bool) -> Result<ServerInfo> {
-    let info = handshake_io(s, creds, quality, allow_old_login)?;
+    handshake_within(s, creds, quality, allow_old_login, &Limit::new(Default::default()))
+}
+
+/// `handshake_with`, which ends when `limit` says so.
+pub fn handshake_within(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Quality, allow_old_login: bool, limit: &Limit) -> Result<ServerInfo> {
+    let info = handshake_io(s, &mut Limited { inner: creds, limit }, quality, allow_old_login)?;
     // `viewer::connect` sets timeouts so a stalling server can't hang the
     // handshake; an idle desktop afterwards is normal.
     s.set_read_timeout(None)?;
@@ -385,7 +395,7 @@ fn vnc_auth<S: Read + Write>(s: &mut S, creds: &mut dyn Credentials) -> Result<(
 fn srp_auth<S: Read + Write>(s: &mut S, user: &str, creds: &mut dyn Credentials) -> Result<()> {
     let password = zeroize::Zeroizing::new(creds.password(&format!("Password for {user}: "))?);
     // The key is only for encryption, which the standard mode doesn't use.
-    crate::hp::login(s, user, &password)?;
+    crate::hp::login(s, user, &password, &|| creds.check())?;
     Ok(())
 }
 

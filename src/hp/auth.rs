@@ -4,7 +4,7 @@
 //! knows the account too, so an impostor is noticed. The user name travels
 //! encrypted to a key the Mac sends first.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 
 use anyhow::{bail, ensure, Context, Result};
 use hmac::{Hmac, Mac};
@@ -17,9 +17,12 @@ pub const SECURITY_TYPE: u8 = 33;
 /// The Mac said no, rather than something going wrong on the way.
 pub const REJECTED: &str = "the Mac didn't accept this user name or password";
 
-/// More password-stretching rounds than any Mac uses; a hostile server could
-/// otherwise keep us busy for hours.
-const MAX_ROUNDS: u64 = 20_000_000;
+/// Most password-stretching rounds a Mac may ask for. A Mac picks what takes
+/// it a tenth of a second when the password is set: about 170,000 on an M6,
+/// the newest there is. More than ten times that is a few seconds' work here.
+const MAX_ROUNDS: u64 = 2_000_000;
+/// Rounds between two looks at whether the login is still wanted.
+const ROUNDS_PER_LOOK: u64 = 4096;
 /// The list of options is sent back, in fields that hold 65535 bytes.
 const MAX_OPTIONS: usize = 4096;
 
@@ -59,8 +62,8 @@ fn int(b: &[u8]) -> BigUint {
     BigUint::from_bytes_be(b)
 }
 
-/// PBKDF2-HMAC-SHA512, 128 bytes.
-fn stretch(password: &[u8], salt: &[u8], rounds: u64) -> Zeroizing<[u8; 128]> {
+/// PBKDF2-HMAC-SHA512, 128 bytes. Ends early once `check` fails.
+fn stretch(password: &[u8], salt: &[u8], rounds: u64, check: &dyn Fn() -> io::Result<()>) -> io::Result<Zeroizing<[u8; 128]>> {
     let key = <Hmac<Sha512> as Mac>::new_from_slice(password).expect("any length");
     let mut out = Zeroizing::new([0u8; 128]);
     for (i, block) in out.chunks_mut(64).enumerate() {
@@ -69,14 +72,17 @@ fn stretch(password: &[u8], salt: &[u8], rounds: u64) -> Zeroizing<[u8; 128]> {
         m.update(&(i as u32 + 1).to_be_bytes());
         let mut u = m.finalize().into_bytes();
         block.copy_from_slice(&u);
-        for _ in 1..rounds {
+        for round in 1..rounds {
+            if round % ROUNDS_PER_LOOK == 0 {
+                check()?;
+            }
             let mut m = key.clone();
             m.update(&u);
             u = m.finalize().into_bytes();
             block.iter_mut().zip(&u).for_each(|(a, b)| *a ^= b);
         }
     }
-    out
+    Ok(out)
 }
 
 /// x, from the stretched password.
@@ -236,8 +242,9 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Logs in, from choosing the method to the Mac's final answer. Returns the
-/// key that protects the first encryption keys.
-pub fn login<S: Read + Write>(s: &mut S, user: &str, password: &str) -> Result<Zeroizing<[u8; 16]>> {
+/// key that protects the first encryption keys. `check` fails once nobody wants
+/// the login any more.
+pub fn login<S: Read + Write>(s: &mut S, user: &str, password: &str, check: &dyn Fn() -> io::Result<()>) -> Result<Zeroizing<[u8; 16]>> {
     let mut first = vec![SECURITY_TYPE];
     first.extend(envelope(0, &[], 0));
     s.write_all(&first)?;
@@ -265,7 +272,7 @@ pub fn login<S: Read + Write>(s: &mut S, user: &str, password: &str) -> Result<Z
 
     let mut secret = Zeroizing::new([0u8; 64]);
     rand::rngs::OsRng.fill_bytes(&mut *secret);
-    let (ours, proof) = client(&*stretch(password.as_bytes(), salt, rounds), salt, b, &*secret)?;
+    let (ours, proof) = client(&*stretch(password.as_bytes(), salt, rounds, check)?, salt, b, &*secret)?;
 
     let mut m = (ours.len() as u16).to_be_bytes().to_vec();
     m.extend(&ours);
@@ -301,6 +308,11 @@ pub mod server {
 
     /// Accepts any user with `password`; returns the wrapping key.
     pub fn accept<S: Read + Write>(s: &mut S, password: &str) -> Result<[u8; 16]> {
+        accept_after(s, password, 1000)
+    }
+
+    /// `accept`, asking for this many rounds.
+    pub fn accept_after<S: Read + Write>(s: &mut S, password: &str, rounds: u64) -> Result<[u8; 16]> {
         let mut one = [0; 1];
         s.read_exact(&mut one)?;
         ensure!(one == [SECURITY_TYPE]);
@@ -319,8 +331,9 @@ pub mod server {
         s.write_all(&m)?;
         ensure!(packet(s)?.len() == 650);
 
-        let (n, g, salt, rounds) = (modulus(), BigUint::from(5u8), [7u8; 32], 1000u64);
-        let v = g.modpow(&exponent(&*stretch(password.as_bytes(), &salt, rounds), &salt), &n);
+        let (n, g, salt) = (modulus(), BigUint::from(5u8), [7u8; 32]);
+        // Beyond what the viewer accepts, the sums would only take time.
+        let v = g.modpow(&exponent(&*stretch(password.as_bytes(), &salt, rounds.min(1000), &|| Ok(()))?, &salt), &n);
         let secret = int(&[0x5a; 64]);
         let k = int(&hash(&[&pad(&n), &pad(&g)]));
         let b = pad(&((k * &v + g.modpow(&secret, &n)) % &n));
@@ -359,11 +372,40 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     fn run(password: &'static str) -> (Result<Zeroizing<[u8; 16]>>, Result<[u8; 16]>) {
+        run_with(password, 1000, &|| Ok(()))
+    }
+
+    fn run_with(password: &'static str, rounds: u64, check: &dyn Fn() -> io::Result<()>) -> (Result<Zeroizing<[u8; 16]>>, Result<[u8; 16]>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
-        let t = std::thread::spawn(move || server::accept(&mut l.accept().unwrap().0, "test-only"));
-        let r = login(&mut TcpStream::connect(addr).unwrap(), "someone", password);
+        let t = std::thread::spawn(move || server::accept_after(&mut l.accept().unwrap().0, "test-only", rounds));
+        let r = login(&mut TcpStream::connect(addr).unwrap(), "someone", password, check);
         (r, t.join().unwrap())
+    }
+
+    #[test]
+    fn a_server_cannot_ask_for_endless_work() {
+        for rounds in [0, MAX_ROUNDS + 1, 20_000_000, u64::MAX] {
+            let looks = std::cell::Cell::new(0);
+            let e = run_with("test-only", rounds, &|| {
+                looks.set(looks.get() + 1);
+                Err(io::Error::other("started on it"))
+            });
+            assert!(e.0.unwrap_err().to_string().contains("variant") && looks.get() == 0, "{rounds}");
+        }
+    }
+
+    #[test]
+    fn long_work_ends_when_nobody_wants_it_any_more() {
+        let looks = std::cell::Cell::new(0);
+        let t = std::time::Instant::now();
+        let r = run_with("test-only", MAX_ROUNDS, &|| {
+            looks.set(looks.get() + 1);
+            if looks.get() < 3 { Ok(()) } else { Err(io::Error::other("closed")) }
+        });
+        assert_eq!(r.0.unwrap_err().to_string(), "closed");
+        assert_eq!(looks.get(), 3);
+        println!("ended after {:?}", t.elapsed());
     }
 
     #[test]
@@ -380,8 +422,8 @@ mod tests {
     #[test]
     fn stretching_matches_known_values() {
         // PBKDF2-HMAC-SHA512 ("password", "salt") with 1 and 2 rounds.
-        assert_eq!(stretch(b"password", b"salt", 1)[..8], [0x86, 0x7f, 0x70, 0xcf, 0x1a, 0xde, 0x02, 0xcf]);
-        assert_eq!(stretch(b"password", b"salt", 2)[..8], [0xe1, 0xd9, 0xc1, 0x6a, 0xa6, 0x81, 0x70, 0x8a]);
+        assert_eq!(stretch(b"password", b"salt", 1, &|| Ok(())).unwrap()[..8], [0x86, 0x7f, 0x70, 0xcf, 0x1a, 0xde, 0x02, 0xcf]);
+        assert_eq!(stretch(b"password", b"salt", 2, &|| Ok(())).unwrap()[..8], [0xe1, 0xd9, 0xc1, 0x6a, 0xa6, 0x81, 0x70, 0x8a]);
     }
 
     #[test]
