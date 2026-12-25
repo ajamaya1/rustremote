@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
-    /// Leave for the page that links Tailscale.
-    @Binding var linksTailscale: Bool
+    /// Leave, to sign in to Tailscale.
+    @Binding var signsIn: Bool
     @State private var editing: Login?
     @State private var isPicking = false
     @State private var file: ImportFile?
@@ -42,8 +42,8 @@ struct SettingsView: View {
                     if model.tailnet.hasKey {
                         NavigationLink("Tailscale") { TailscaleSettings() }
                     } else {
-                        Button("Link Tailscale…") {
-                            linksTailscale = true
+                        Button("Sign in to Tailscale") {
+                            signsIn = true
                             dismiss()
                         }
                     }
@@ -61,7 +61,7 @@ struct SettingsView: View {
             .sheet(item: $editing) { LoginEditor(login: $0) }
             .sheet(item: $file) { ImportView(file: $0) }
             .fileImporter(isPresented: $isPicking, allowedContentTypes: [.data], onCompletion: read)
-            .alert("LabCommander", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+            .alert(Device.appName, isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
                 Button("OK") {}
             } message: { Text(model.message ?? "") }
         }
@@ -131,7 +131,7 @@ private struct LoginEditor: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .alert("LabCommander", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+        .alert(Device.appName, isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? "") }
     }

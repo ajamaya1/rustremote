@@ -235,7 +235,9 @@ fn wants_no_nla(e: &ConnectorError) -> bool {
 
 const NO_NLA: &str = "This PC didn't offer Network Level Authentication (NLA), so the password was not sent. Turn on NLA in the PC's Remote Desktop settings.";
 /// iOS answers "no route" when the user didn't allow the local network.
-const LOCAL_NETWORK: &str = " If this PC is on your own network, check that LabCommander is allowed under Settings > Privacy & Security > Local Network.";
+fn local_network() -> String {
+    format!(" If this PC is on your own network, check that {} is allowed under Settings > Privacy & Security > Local Network.", crate::NAME)
+}
 
 fn explain_failure(e: &ConnectorError, refused: bool, o: &Options) -> End {
     let text = causes(e);
@@ -262,7 +264,7 @@ fn explain_failure(e: &ConnectorError, refused: bool, o: &Options) -> End {
         }
         _ => {
             let blocked = cfg!(target_os = "ios") && text.contains("(os error 65)");
-            let tip = if blocked { LOCAL_NETWORK } else { "" };
+            let tip = if blocked { local_network() } else { String::new() };
             End::failed(FailureKind::Unreachable, format!("Could not connect: {text}.{tip}"), true)
         }
     }

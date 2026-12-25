@@ -220,9 +220,10 @@ static int my_getifaddrs(struct ifaddrs **list) {
     return r;
 }
 
-/// Only computers made up on this Mac itself (dns-sd -lo), never those around it.
+/// Only the made-up computers, never those really around. Announce them on this
+/// Mac alone: dns-sd -i lo0 -P "Den Mac" _rfb._tcp local 5998 den.local 127.0.0.1
 static DNSServiceErrorType my_resolve(DNSServiceRef *ref, DNSServiceFlags flags, uint32_t interface, const char *name, const char *type, const char *domain, DNSServiceResolveReply call, void *context) {
-    if (interface != kDNSServiceInterfaceIndexLocalOnly && interface != if_nametoindex("lo0")) return kDNSServiceErr_NoSuchName;
+    if (![@[ @"Den Mac", @"Garage Pi", @"Studio" ] containsObject:@(name)]) return kDNSServiceErr_NoSuchName;
     return DNSServiceResolve(ref, flags, interface, name, type, domain, call, context);
 }
 
