@@ -150,7 +150,7 @@ fn whole_app() {
     let dir = store::data_dir();
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    vault::install(Vault::create(&dir, &store::new_id().repeat(2), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap());
+    vault::install(Vault::create(&dir, &format!("{}-uncommon-walrus", store::new_id()), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap());
     let opened = Instant::now();
     let frames = Arc::new(AtomicU64::new(0));
     let (seen, name) = (frames.clone(), format!("{scene:<11} {state:<5}"));

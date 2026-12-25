@@ -431,7 +431,7 @@ fn connects_draws_sends_input_and_reconnects() {
     let behind = |t: &mut RdpTab, events: Vec<Event>| {
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 560.0))), events, focused: true, ..Default::default() };
         let _ = ctx.run(raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: 1.0 }));
+            egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: 1.0, full: None }));
             egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| ui.label("Log in"));
         });
     };

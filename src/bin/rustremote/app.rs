@@ -2956,7 +2956,7 @@ mod tests {
         }
         let dir = store::data_dir();
         std::fs::create_dir_all(&dir).unwrap();
-        let password = store::new_id().repeat(2);
+        let password = format!("{}-uncommon-walrus", store::new_id());
         vault::install(Vault::create(&dir, &password, KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap());
         let mut app = App::with_window(egui::Context::default(), 0);
         let s = Session { name: "a".into(), host: "old-host".into(), ..Session::default() };
