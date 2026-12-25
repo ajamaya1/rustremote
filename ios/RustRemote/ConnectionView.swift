@@ -39,7 +39,7 @@ struct ConnectionView: View {
     }
 
     private var details: String {
-        [state.name, state.liveMissing == nil ? nil : "Live video is not on \(Device.name) yet"].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: "\n")
+        [state.name, state.liveMissing == nil ? "" : "Live video is not on \(Device.name) yet"].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     @ViewBuilder private var waiting: some View {
