@@ -18,6 +18,7 @@ pub mod rfb;
 pub mod secrets;
 pub mod session;
 pub mod store;
+pub mod tailnet;
 pub mod tuning;
 pub mod pace;
 pub mod policy;

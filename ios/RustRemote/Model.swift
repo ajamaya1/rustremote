@@ -65,6 +65,9 @@ struct Session: Decodable, Identifiable, Hashable {
     var hasPassword = false
 
     var title: String { name.isEmpty ? host : name }
+    /// How the ids of computers start that Tailscale found and nobody saved.
+    static let found = "tailscale:"
+    var isSaved: Bool { !id.isEmpty && !id.hasPrefix(Self.found) }
 
     var json: String {
         var f: [String: Any] = [
@@ -75,7 +78,7 @@ struct Session: Decodable, Identifiable, Hashable {
                 "allow_old_login": vnc.allowOldLogin, "live": vnc.live, "quality": vnc.quality,
             ] as [String: Any],
         ]
-        if !id.isEmpty { f["id"] = id }
+        if isSaved { f["id"] = id }
         return Core.json(f)
     }
 }
@@ -91,6 +94,24 @@ struct Login: Decodable, Identifiable, Hashable {
         if !id.isEmpty { f["id"] = id }
         return Core.json(f)
     }
+}
+
+/// What Tailscale says is on the user's network.
+struct Tailnet: Decodable {
+    struct Computer: Decodable, Identifiable {
+        var name: String
+        var host: String
+        var knownAs: [String]
+        var `protocol`: Kind
+        var online: Bool
+        var mine: Bool
+        var id: String { Session.found + host }
+        /// As a session that isn't saved, so no saved password is used for it.
+        var session: Session { Session(id: id, name: name, protocol: `protocol`, host: host, port: `protocol`.port) }
+    }
+    var hasKey = false
+    var problem: String?
+    var computers: [Computer] = []
 }
 
 extension String {
@@ -136,6 +157,8 @@ final class Model {
     private(set) var vault: VaultState
     private(set) var sessions: [Session] = []
     private(set) var logins: [Login] = []
+    private(set) var tailnet = Tailnet()
+    private(set) var isAskingTailscale = false
     /// Open connections, by session.
     private(set) var connections: [String: Connection] = [:]
     var selection: String?
@@ -179,9 +202,10 @@ final class Model {
         struct All: Decodable { var sessions: [Session]; var credentials: [Login] }
         vault = Self.readState()
         guard isOpen, let all = try? Core.decode(All.self, Core.take(rr_sessions())) else {
-            (sessions, logins) = ([], [])
+            (sessions, logins, tailnet) = ([], [], Tailnet())
             return
         }
+        readTailnet()
         sessions = all.sessions.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         logins = all.credentials.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -205,6 +229,7 @@ final class Model {
     private func opened() {
         lastTouch = Date()
         refresh()
+        askTailscale()
         for c in connections.values { c.wake() }
     }
 
@@ -281,6 +306,44 @@ final class Model {
     }
 
     func delete(_ l: Login) { attempt { try Core.take(Core.with(l.id) { rr_credential_delete($0) }) } }
+
+    // MARK: Tailscale
+
+    /// Computers there is no session for yet.
+    var found: [Tailnet.Computer] {
+        let hosts = Set(sessions.map { $0.host.lowercased() })
+        return tailnet.computers.filter { hosts.isDisjoint(with: $0.knownAs) && !hosts.contains($0.host) }
+    }
+
+    func session(_ id: String) -> Session? {
+        sessions.first { $0.id == id } ?? tailnet.computers.first { $0.id == id }?.session ?? connections[id]?.session
+    }
+
+    private func readTailnet() {
+        tailnet = (try? Core.decode(Tailnet.self, Core.take(rr_tailnet_state()))) ?? Tailnet()
+    }
+
+    /// False if the key was refused; `message` says why.
+    func setTailscaleKey(_ key: String) -> Bool {
+        do { try Core.take(Core.with(key) { rr_tailnet_set_key($0) }) } catch {
+            message = error.shown
+            return false
+        }
+        readTailnet()
+        askTailscale(byHand: true)
+        return true
+    }
+
+    /// The core decides whether it is time to.
+    func askTailscale(byHand: Bool = false) {
+        guard tailnet.hasKey, !isAskingTailscale else { return }
+        isAskingTailscale = true
+        Task {
+            _ = try? await Core.away { try TailscaleWeb.refresh(byHand: byHand) }
+            isAskingTailscale = false
+            if isOpen { readTailnet() }
+        }
+    }
 
     // MARK: Connections
 

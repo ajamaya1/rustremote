@@ -8,7 +8,7 @@ struct Editor: View {
     @State private var password = ""
     @State private var deleting: Session?
 
-    private var saved: Session? { model.sessions.first { $0.id == session.id } }
+    private var saved: Session? { model.session(session.id) }
     private var isChanged: Bool { !password.isEmpty || saved != session }
 
     var body: some View {
@@ -22,11 +22,14 @@ struct Editor: View {
                 .padding(.top, 2).padding(.bottom, 22)
                 Fields(session: $session, password: $password)
                 HStack(spacing: 18) {
-                    Button("Delete") { deleting = session }.foregroundStyle(Look.red)
-                    Button("Duplicate") { model.duplicate(session) }.foregroundStyle(Look.ink)
+                    if session.isSaved {
+                        Button("Delete") { deleting = session }.foregroundStyle(Look.red)
+                        Button("Duplicate") { model.duplicate(session) }.foregroundStyle(Look.ink)
+                    }
                     Spacer(minLength: 0)
-                    Button("Save") { save() }.foregroundStyle(Look.ink2).disabled(!isChanged).opacity(isChanged ? 1 : 0.45)
-                    Button("Connect") { if let s = save() { model.connect(s) } }.buttonStyle(MainButton())
+                    Button("Save") { if let s = save() { model.selection = s.id } }
+                        .foregroundStyle(Look.ink2).disabled(!canSave).opacity(canSave ? 1 : 0.45)
+                    Button("Connect") { connect() }.buttonStyle(MainButton())
                         .disabled(session.host.trimmed.isEmpty)
                 }
                 .lineLimit(1).frame(minHeight: 44).padding(.top, 28)
@@ -41,10 +44,17 @@ struct Editor: View {
         .deleteQuestion($deleting)
     }
 
+    /// A computer Tailscale found can be saved as it is.
+    private var canSave: Bool { isChanged || !session.isSaved }
+
+    /// Something found but not changed can be tried without saving it.
+    private func connect() {
+        if !isChanged { model.connect(session) } else if let s = save() { model.connect(s) }
+    }
+
     /// What is saved now, or nil if saving failed.
-    @discardableResult
     private func save() -> Session? {
-        guard isChanged else { return session }
+        guard canSave else { return session }
         guard let id = model.save(session, password: password) else { return nil }
         return model.sessions.first { $0.id == id }
     }

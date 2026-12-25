@@ -11,7 +11,7 @@ struct Home: View {
         NavigationSplitView(columnVisibility: $columns) {
             SessionList()
         } detail: {
-            if let id = model.selection, let s = model.sessions.first(where: { $0.id == id }) {
+            if let id = model.selection, let s = model.session(id) {
                 if let c = model.connections[id] {
                     ConnectionView(connection: c, session: s).id(ObjectIdentifier(c))
                 } else {
@@ -57,6 +57,11 @@ struct SessionList: View {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    private var found: [Tailnet.Computer] {
+        let words = search.trimmed
+        return words.isEmpty ? model.found : model.found.filter { $0.name.localizedStandardContains(words) }
+    }
+
     /// Folder names stay on this device only as long as they are closed ones,
     /// and as numbers: the list itself is secret.
     private func key(_ folder: String) -> String {
@@ -88,17 +93,23 @@ struct SessionList: View {
                     }
                 }
             }
+            if !found.isEmpty {
+                Section(isExpanded: isShown(Session.found)) { ForEach(found) { row($0.session, isOnline: $0.online) } } header: {
+                    Text("Tailscale").font(.footnote.weight(.medium)).foregroundStyle(Look.ink3).textCase(nil)
+                }
+            }
         }
+        .refreshable { model.askTailscale(byHand: true) }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .background(Look.side)
         .overlay {
-            if model.sessions.isEmpty {
+            if model.sessions.isEmpty, model.found.isEmpty {
                 VStack(spacing: 14) {
                     Text("No sessions yet").foregroundStyle(Look.ink2)
                     Button("New session") { isAdding = true }.buttonStyle(MainButton())
                 }
-            } else if folders.isEmpty {
+            } else if folders.isEmpty, found.isEmpty {
                 Text("Nothing found").foregroundStyle(Look.ink3)
             }
         }
@@ -123,11 +134,13 @@ struct SessionList: View {
         }
     }
 
-    private func row(_ s: Session) -> some View {
+    private func row(_ s: Session) -> some View { row(s, isOnline: true) }
+
+    private func row(_ s: Session, isOnline: Bool) -> some View {
         let connection = model.connections[s.id]
         let isChosen = model.selection == s.id && width == .regular
         return HStack {
-            Text(s.title).fontWeight(isChosen ? .semibold : .regular).foregroundStyle(s.protocol.works ? Look.ink : Look.ink2).lineLimit(1)
+            Text(s.title).fontWeight(isChosen ? .semibold : .regular).foregroundStyle(s.protocol.works && isOnline ? Look.ink : Look.ink2).lineLimit(1)
             Spacer(minLength: 8)
             Dot(status: connection?.state.status)
         }
@@ -142,11 +155,13 @@ struct SessionList: View {
         .listRowBackground(isChosen ? RoundedRectangle(cornerRadius: 10).fill(Look.selected) : nil)
         .contextMenu {
             Button(connection == nil ? "Connect" : "Disconnect", systemImage: connection == nil ? "play" : "stop") { model.toggle(s) }
-            Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(s) }
-            Button("Delete", systemImage: "trash", role: .destructive) { deleting = s }
+            if s.isSaved {
+                Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(s) }
+                Button("Delete", systemImage: "trash", role: .destructive) { deleting = s }
+            }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button("Delete") { deleting = s }.tint(Look.red)
+            if s.isSaved { Button("Delete") { deleting = s }.tint(Look.red) }
         }
         .swipeActions(edge: .leading) {
             Button(connection == nil ? "Connect" : "Disconnect") { model.toggle(s) }.tint(Look.accent)

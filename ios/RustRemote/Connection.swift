@@ -38,7 +38,7 @@ final class Connection: SessionLink {
         let feed = Feed(picture)
         let context = Unmanaged.passRetained(feed)
         do {
-            let json = Core.json(["id": session.id])
+            let json = session.isSaved ? Core.json(["id": session.id]) : session.json
             let open = { (name: RrStr, pw: RrStr) in
                 Core.with(json) { rr_screen_open($0, name, pw, remember, Feed.wake, context.toOpaque()) }
             }

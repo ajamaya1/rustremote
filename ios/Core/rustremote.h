@@ -59,6 +59,15 @@ RrReply rr_import_open(RrStr file, RrStr password, RrStr code);  // slow
 RrReply rr_import_apply(uint64_t id, bool replace);
 void rr_import_close(uint64_t id);
 
+// Computers on the user's Tailscale network
+// Sends one HTTPS request, waits for it and returns the status (0: no answer).
+// post and bearer may have no data: then it is a GET, or without that header.
+typedef uint16_t (*RrWeb)(void *context, RrStr url, RrStr post, RrStr bearer, uint32_t timeout_seconds, void *answer);
+bool rr_answer_add(void *answer, RrStr part);  // only inside RrWeb
+RrReply rr_tailnet_set_key(RrStr key);
+RrReply rr_tailnet_state(void);
+RrReply rr_tailnet_refresh(RrStr own, bool by_hand, RrWeb web, void *context);  // slow
+
 // Connections that show a screen
 enum { RR_WAKE_STATE = 0, RR_WAKE_PICTURE = 1 };
 // The callbacks must not call back into the core. RrWake comes from any thread.
