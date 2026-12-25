@@ -1,13 +1,18 @@
-# Builds RustRemote-<version>-x64.msi from the two programs, with nothing but
+# Builds LabCommander-<version>-x64.msi from the two programs, with nothing but
 # what Windows has built in (Windows Installer and makecab). release.ps1 runs this.
 #
 # The package installs for all users into Program Files, adds a Start menu
 # shortcut and an Installed apps entry, replaces older versions, and rolls back
 # if something fails. Each user's vault (%APPDATA%\RustRemote) is never touched.
+#
+# The app was called RustRemote up to 0.6.9. The folder in Program Files and
+# rustremote.exe keep that name: those versions start the new one from there
+# after an update, and taskbar pins, firewall and App Control rules point there.
 param([Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version, [string]$OutDir = (Split-Path $PSScriptRoot))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-$msi = Join-Path $OutDir "RustRemote-$Version-x64.msi"
+$name = (Select-String -Path (Join-Path $root 'src\name.rs') -Pattern 'NAME: &str = "(\w+)"').Matches[0].Groups[1].Value
+$msi = Join-Path $OutDir "$name-$Version-x64.msi"
 $work = Join-Path ([IO.Path]::GetTempPath()) "rr-msi-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $work | Out-Null
 Remove-Item $msi -ErrorAction SilentlyContinue
@@ -73,8 +78,8 @@ try {
         )) { Invoke-Sql "CREATE TABLE $t" }
 
     ([ordered]@{
-        ProductCode = "{$([guid]::NewGuid().ToString().ToUpper())}"; ProductName = 'RustRemote'; ProductVersion = $Version; ProductLanguage = '1033'
-        Manufacturer = 'RustRemote'; UpgradeCode = $upgradeCode; ALLUSERS = '1'; ARPPRODUCTICON = 'app.ico'; ARPNOMODIFY = '1'
+        ProductCode = "{$([guid]::NewGuid().ToString().ToUpper())}"; ProductName = $name; ProductVersion = $Version; ProductLanguage = '1033'
+        Manufacturer = $name; UpgradeCode = $upgradeCode; ALLUSERS = '1'; ARPPRODUCTICON = 'app.ico'; ARPNOMODIFY = '1'
         ARPCOMMENTS = 'RDP, VNC, SSH and Windows 365 connections'; SecureCustomProperties = 'NEWERFOUND;OLDERFOUND'
         MSIRESTARTMANAGERCONTROL = 'DisableShutdown' # never closes someone's open sessions
     }).GetEnumerator() | ForEach-Object { Add-Row Property ([ordered]@{ Property = $_.Key; Value = $_.Value }) }
@@ -83,7 +88,7 @@ try {
     Add-Row Directory ([ordered]@{ Directory = 'ProgramFiles64Folder'; Directory_Parent = 'TARGETDIR'; DefaultDir = '.' })
     Add-Row Directory ([ordered]@{ Directory = 'INSTALLFOLDER'; Directory_Parent = 'ProgramFiles64Folder'; DefaultDir = 'RUSTREMO|RustRemote' })
     Add-Row Directory ([ordered]@{ Directory = 'ProgramMenuFolder'; Directory_Parent = 'TARGETDIR'; DefaultDir = '.' })
-    Add-Row Feature ([ordered]@{ Feature = 'Main'; Title = 'RustRemote'; Display = 1; Level = 1; Directory_ = 'INSTALLFOLDER'; Attributes = 8 })
+    Add-Row Feature ([ordered]@{ Feature = 'Main'; Title = $name; Display = 1; Level = 1; Directory_ = 'INSTALLFOLDER'; Attributes = 8 })
     $n = 0
     foreach ($f in $files) {
         $n++
@@ -97,13 +102,13 @@ try {
     Add-Row Media ([ordered]@{ DiskId = 1; LastSequence = $n; Cabinet = '#app.cab' })
     Add-Row _Streams ([ordered]@{ Name = 'app.cab'; Data = (Get-Item "$work\app.cab") })
     Add-Row Icon ([ordered]@{ Name = 'app.ico'; Data = (Get-Item "$root\assets\icon.ico") })
-    Add-Row Shortcut ([ordered]@{ Shortcut = 'StartMenu'; Directory_ = 'ProgramMenuFolder'; Name = 'RUSTREMO|RustRemote'; Component_ = 'App'; Target = '[#rustremote.exe]'
+    Add-Row Shortcut ([ordered]@{ Shortcut = 'StartMenu'; Directory_ = 'ProgramMenuFolder'; Name = "$($name.Substring(0, 8).ToUpper())|$name"; Component_ = 'App'; Target = '[#rustremote.exe]'
             Description = 'RDP, VNC, SSH and Windows 365 connections'; Icon_ = 'app.ico'; IconIndex = 0; ShowCmd = 1; WkDir = 'INSTALLFOLDER' })
     # 256 + 512: the version limits are included, so the same version can be repaired by a rebuilt package.
     Add-Row Upgrade ([ordered]@{ UpgradeCode = $upgradeCode; VersionMin = '0.0.0'; VersionMax = $Version; Language = $null; Attributes = 768; ActionProperty = 'OLDERFOUND' })
     Add-Row Upgrade ([ordered]@{ UpgradeCode = $upgradeCode; VersionMin = $Version; VersionMax = $null; Language = $null; Attributes = 2; ActionProperty = 'NEWERFOUND' })
-    Add-Row LaunchCondition ([ordered]@{ Condition = 'VersionNT64 AND VersionNT >= 603'; Description = 'RustRemote needs 64-bit Windows 10 or later.' })
-    Add-Row CustomAction ([ordered]@{ Action = 'NewerInstalled'; Type = 19; Source = $null; Target = 'A newer version of RustRemote is already installed.' })
+    Add-Row LaunchCondition ([ordered]@{ Condition = 'VersionNT64 AND VersionNT >= 603'; Description = "$name needs 64-bit Windows 10 or later." })
+    Add-Row CustomAction ([ordered]@{ Action = 'NewerInstalled'; Type = 19; Source = $null; Target = "A newer version of $name is already installed." })
 
     $seq = { param($table, $rows) $rows.GetEnumerator() | ForEach-Object { Add-Row $table ([ordered]@{ Action = $_.Key; Condition = $(if ($_.Key -eq 'NewerInstalled') { 'NEWERFOUND AND NOT Installed' }); Sequence = [int]$_.Value }) } }
     & $seq InstallExecuteSequence ([ordered]@{ FindRelatedProducts = 25; NewerInstalled = 26; LaunchConditions = 100; ValidateProductID = 700; CostInitialize = 800; FileCost = 900; CostFinalize = 1000
@@ -117,15 +122,15 @@ try {
     $set = { param($id, $val) [void](Invoke-Com $si 'Property' @($id, $val) 'SetProperty') }
     & $set 1 1252
     & $set 2 'Installation Database'
-    & $set 3 "RustRemote $Version"
-    & $set 4 'RustRemote'
+    & $set 3 "$name $Version"
+    & $set 4 $name
     & $set 5 'Installer'
     & $set 6 'Silent install: msiexec /i <this file> /qn'
     & $set 7 'x64;1033'
     & $set 9 "{$([guid]::NewGuid().ToString().ToUpper())}"
     & $set 14 500 # needs Windows Installer 5
     & $set 15 2   # compressed, long file names, asks for admin rights
-    & $set 18 'RustRemote'
+    & $set 18 $name
     & $set 19 2
     [void](Invoke-Com $si 'Persist')
     [void](Invoke-Com $db 'Commit')

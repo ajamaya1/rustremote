@@ -194,7 +194,7 @@ fn windows_scenario() {
     d.main();
     let id = d.only_window();
     assert_eq!(d.app.active_tab, Some(0));
-    assert_eq!(d.windows[&id].builder.title.as_deref(), Some("mac - RustRemote"));
+    assert_eq!(d.windows[&id].builder.title.as_deref(), Some(format!("mac - {NAME}").as_str()));
     let text = d.window(id, Default::default(), typed("a"));
     assert!(text.contains("Back to a tab") && text.contains("Full screen") && !text.contains("Reconnect"), "{text}");
     assert_eq!(take(&notes), ["drawn in a window", "typed a"]);
@@ -226,11 +226,11 @@ fn windows_scenario() {
     // Locked: no picture, no name, and nothing typed gets through.
     vault::lock().unwrap();
     let text = d.window(id, Default::default(), typed("secret"));
-    assert!(text.contains("RustRemote is locked") && !text.contains("Back to a tab"), "{text}");
+    assert!(text.contains(&format!("{NAME} is locked")) && !text.contains("Back to a tab"), "{text}");
     assert_eq!(take(&notes), ["hidden"]);
     d.main();
     assert!(!d.app.gate.is_unlocked());
-    assert_eq!(d.windows[&id].builder.title.as_deref(), Some("Locked - RustRemote"));
+    assert_eq!(d.windows[&id].builder.title.as_deref(), Some(format!("Locked - {NAME}").as_str()));
     assert!(d.app.store.sessions.is_empty());
     // What was asked just before locking isn't done afterwards.
     find(id).unwrap().borrow_mut().ask = Some(Ask::BackToTab);

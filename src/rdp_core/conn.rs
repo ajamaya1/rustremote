@@ -134,7 +134,7 @@ fn build_config(o: &Options, sh: &Arc<Shared>, door: Option<u16>) -> Result<Conf
         .with_password(o.password.as_str())
         .with_client_build(0)
         .with_client_dir("C:\\Windows\\System32\\mstscax.dll")
-        .with_client_name("RustRemote")
+        .with_client_name(crate::NAME)
         .with_platform(MajorPlatformType::MACINTOSH)
         .with_keyboard_layout(0x409) // see input.rs: characters a US keyboard lacks are sent as text
         .with_desktop_width(size.width())

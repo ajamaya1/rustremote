@@ -11,7 +11,7 @@ Get the new version from inside the app.
 Open sessions are closed by the restart. An edit you haven't saved is saved first.
 
 - **Windows:** Windows asks for permission, installs it, and starts the new version.
-- **Mac:** LabCommander replaces the app and starts the new one. It must be inside RustRemote.app (keep it in Applications).
+- **Mac:** LabCommander replaces the app and starts the new one. Keep it in Applications.
 
 Your vault and settings are **not touched**.
 
