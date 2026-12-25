@@ -33,16 +33,17 @@ public func rrEnclaveCreate(_ ask: Int32, _ out: UnsafeMutablePointer<UInt8>, _ 
     return id.count
 }
 
+/// `reason`: what the Touch ID question says it is for.
 /// 0: done, 1: cancelled, 2: not a key of this Mac, 3: other failure.
 @_cdecl("rr_enclave_open")
-public func rrEnclaveOpen(_ idPtr: UnsafePointer<UInt8>, _ len: Int, _ salt: UnsafePointer<UInt8>, _ secret: UnsafeMutablePointer<UInt8>) -> Int32 {
+public func rrEnclaveOpen(_ idPtr: UnsafePointer<UInt8>, _ len: Int, _ salt: UnsafePointer<UInt8>, _ secret: UnsafeMutablePointer<UInt8>, _ reason: UnsafePointer<CChar>) -> Int32 {
     let all = [UInt8](UnsafeBufferPointer(start: idPtr, count: len))
     guard all.count > 34, checksum(Data(all.dropLast(32))) == Data(all.suffix(32)) else { return 2 }
     let id = Array(all.dropLast(32))
     let n = Int(id[0]) << 8 | Int(id[1])
     guard id.count == 2 + n + 64 else { return 2 }
     let context = LAContext()
-    context.localizedReason = "unlock your RustRemote vault"
+    context.localizedReason = String(cString: reason)
     guard let key = try? SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: Data(id[2..<2 + n]), authenticationContext: context),
           let other = try? P256.KeyAgreement.PublicKey(rawRepresentation: Data(id[(2 + n)...]))
     else { return 2 }

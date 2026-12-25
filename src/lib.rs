@@ -1,8 +1,6 @@
 //! Shared VNC client code used by both the `rustvnc` CLI and the `rustremote` GUI.
 
-/// The app's name wherever people see it. Folders, the keychain, the registry
-/// and file formats keep the name they were made with.
-pub const NAME: &str = "RustRemote";
+include!("name.rs");
 
 pub mod decode;
 pub mod harden;

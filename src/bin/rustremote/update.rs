@@ -16,6 +16,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use eframe::egui;
+use rustremote::NAME;
 use std::sync::{Arc, Mutex};
 
 pub const REPO: &str = "ajamaya1/rustremote";
@@ -245,7 +246,7 @@ pub fn release_from_json(body: &[u8], suffix: &str, current: &str) -> Result<Opt
     };
     // The exact name, because the signed hash list names files: an old signed
     // installer can't be passed off as a newer version.
-    let asset = format!("RustRemote-{version}{suffix}");
+    let asset = format!("{NAME}-{version}{suffix}");
     let Some(asset_url) = find(&asset) else {
         bail!("version {version} has no download for this computer yet");
     };
@@ -280,7 +281,7 @@ pub fn signed_hash(sums: &[u8], sig: &[u8], key: &[u8; 32], name: &str) -> Resul
     let key = VerifyingKey::from_bytes(key).context("bad release key")?;
     key.verify_strict(sums, &Signature::from_bytes(&sig))
         .ok()
-        .with_context(|| format!("the release signature is not valid: this download didn't come from {}'s release key, so it was not installed", rustremote::NAME))?;
+        .with_context(|| format!("the release signature is not valid: this download didn't come from {NAME}'s release key, so it was not installed"))?;
     let text = std::str::from_utf8(sums).context("SHA256SUMS.txt is damaged")?;
     for line in text.lines() {
         let Some((hex, file)) = line.trim().split_once(char::is_whitespace) else { continue };
@@ -514,7 +515,8 @@ fn no_window(_c: &mut Command) {
 
 // ---------------------------------------------------------------- installing
 
-/// Where the MSI puts the program.
+/// Where the MSI puts the program. This never changes: older versions start it
+/// from here after an update, and so do pins on the taskbar.
 #[cfg(windows)]
 fn installed_exe() -> PathBuf {
     let files = std::env::var_os("ProgramW6432").unwrap_or_else(|| "C:\\Program Files".into());
@@ -619,20 +621,23 @@ fn swap_bundle(new: &Path, bundle: &Path, swap: impl Fn(&Path, &Path) -> bool) -
     Ok(old)
 }
 
+/// The app keeps the folder it is in, whatever that is called: the Dock and
+/// login items point to it. Copies from before the new name are still in
+/// "RustRemote.app", which the Mac shows under the new name (release-mac.sh).
 #[cfg(not(windows))]
 fn install(zip: &Path, _held: File) -> Result<()> {
     let exe = std::env::current_exe()?;
     let bundle = exe
         .ancestors()
         .find(|p| p.extension().is_some_and(|e| e == "app"))
-        .context("this copy isn't inside RustRemote.app, so it can't replace itself")?
+        .context("this copy isn't inside an app folder, so it can't replace itself")?
         .to_path_buf();
     // Unpacked and checked next to the app: on the same disk, ready to swap.
     let stage = bundle.with_file_name(format!(".RustRemote-new-{}", random_hex()));
     private_dir(&stage).context("can't write next to the app, so it can't replace itself")?;
-    let new_app = stage.join("RustRemote.app");
+    let new_app = stage.join(format!("{NAME}.app"));
     let swapped = run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(zip).arg(&stage), "unpacking")
-        .and_then(|()| if new_app.join("Contents/MacOS").is_dir() { Ok(()) } else { Err(anyhow::anyhow!("the download has no RustRemote.app")) })
+        .and_then(|()| if new_app.join("Contents/MacOS").is_dir() { Ok(()) } else { Err(anyhow::anyhow!("the download has no {NAME}.app")) })
         .and_then(|()| run(Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(&new_app), "checking the new app"))
         .and_then(|()| swap_bundle(&new_app, &bundle, atomic_swap));
     // The old app: in the stage folder after a swap, beside it after renames.
@@ -691,24 +696,26 @@ mod tests {
 
     #[test]
     fn finds_the_right_files_in_a_release() {
-        let all = ["RustRemote-0.7.0-x64.msi", "RustRemote-0.7.0-mac-arm64.zip", SUMS, SIG];
+        let (msi, zip) = (format!("{NAME}-0.7.0-x64.msi"), format!("{NAME}-0.7.0-mac-arm64.zip"));
+        // The second pair is for versions up to 0.6.9, which know no other name.
+        let all = [&msi, &zip, SUMS, SIG, "RustRemote-0.7.0-x64.msi", "RustRemote-0.7.0-mac-arm64.zip"];
         let get = |tag: &str, names: &[&str], suffix| release_from_json(&release_json(tag, names), suffix, "0.6.8");
         let r = get("v0.7.0", &all, "-x64.msi").unwrap().unwrap();
         assert_eq!(r.version, "0.7.0");
-        assert_eq!(r.asset, "RustRemote-0.7.0-x64.msi");
+        assert_eq!(r.asset, msi);
         assert!(r.sig_url.ends_with(SIG));
         let r = get("v0.7.0", &all, "-mac-arm64.zip").unwrap().unwrap();
-        assert_eq!(r.asset, "RustRemote-0.7.0-mac-arm64.zip");
+        assert_eq!(r.asset, zip);
         // Unsigned or missing files: refused.
         assert!(get("v0.7.0", &all[..3], "-x64.msi").is_err());
         assert!(get("v0.7.0", &[SUMS, SIG], "-x64.msi").is_err());
         // A path in a file name: refused.
-        assert!(get("v0.7.0", &["RustRemote-../../x-x64.msi", SUMS, SIG], "-x64.msi").is_err());
+        assert!(get("v0.7.0", &[&format!("{NAME}-../../x-x64.msi"), SUMS, SIG], "-x64.msi").is_err());
     }
 
     #[test]
     fn only_newer_versions_are_offered() {
-        let all = ["RustRemote-0.6.8-x64.msi", SUMS, SIG];
+        let all = [&format!("{NAME}-0.6.8-x64.msi"), SUMS, SIG];
         for tag in ["v0.6.8", "v0.6.7", "v0.1.0"] {
             assert_eq!(release_from_json(&release_json(tag, &all), "-x64.msi", "0.6.8").unwrap(), None, "{tag}");
         }
@@ -723,7 +730,7 @@ mod tests {
         let k = SigningKey::from_bytes(&[7u8; 32]);
         let key = k.verifying_key().to_bytes();
         for suffix in ["-x64.msi", "-mac-arm64.zip"] {
-            let old = format!("RustRemote-0.6.7{suffix}");
+            let old = format!("{NAME}-0.6.7{suffix}");
             let sums = format!("{}  {old}\n", "ab".repeat(32));
             let sig = k.sign(sums.as_bytes()).to_bytes();
             let names = [old.as_str(), SUMS, SIG];
@@ -732,7 +739,7 @@ mod tests {
             assert_eq!((r.version.as_str(), r.asset.as_str()), ("0.6.7", old.as_str()));
             assert!(signed_hash(sums.as_bytes(), &sig, &key, &r.asset).is_ok());
             // Under a newer tag it isn't offered at all, listed first or second.
-            let renamed = format!("RustRemote-0.7.0{suffix}");
+            let renamed = format!("{NAME}-0.7.0{suffix}");
             assert!(release_from_json(&release_json("v0.7.0", &names), suffix, "0.6.8").is_err(), "{suffix}");
             let both = [old.as_str(), renamed.as_str(), SUMS, SIG];
             let r = release_from_json(&release_json("v0.7.0", &both), suffix, "0.6.8").unwrap().unwrap();
@@ -770,7 +777,7 @@ mod tests {
         }
         assert!(!release_url("https://github.com/someone/else/releases/download/v9/x"));
         for base in ["https://evil.example/", "https://github.com/someone/else/releases/download/v9.0.0/"] {
-            let names = ["RustRemote-9.0.0-x64.msi", SUMS, SIG];
+            let names = [&format!("{NAME}-9.0.0-x64.msi"), SUMS, SIG];
             assert!(release_from_json(&release_json_at(base, "v9.0.0", &names), "-x64.msi", "0.6.8").is_err(), "{base}");
         }
         assert!(release_from_json(&vec![b' '; MAX_JSON as usize + 1], "-x64.msi", "0.6.8").is_err());

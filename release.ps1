@@ -13,7 +13,7 @@ if ($SkipHardwareTests) { $env:SKIP_HARDWARE_TESTS = "1" }
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue)?.Source ?? "$env:USERPROFILE\.cargo\bin\cargo.exe"
 
 # An installer left from an earlier run must not pass for this one if it fails.
-Remove-Item RustRemote-*-x64.msi -ErrorAction SilentlyContinue
+Remove-Item LabCommander-*-x64.msi, RustRemote-*-x64.msi -ErrorAction SilentlyContinue
 
 function Invoke-Cargo { & $cargo @args; if ($LASTEXITCODE) { throw "cargo $args failed" } }
 Invoke-Cargo test --release --locked
@@ -64,8 +64,11 @@ function Add-Signature([string[]]$files) {
 }
 Add-Signature rustremote.exe, rustvnc.exe
 & "$PSScriptRoot\deploy\build-msi.ps1" -Version $version
-$msi = "RustRemote-$version-x64.msi"
+$msi = "LabCommander-$version-x64.msi"
 Add-Signature $msi
-Get-FileHash $msi, rustremote.exe, rustvnc.exe, sbom.cdx.json -Algorithm SHA256 |
+# Versions up to 0.6.9 only find an update under the app's old name.
+$old = "RustRemote-$version-x64.msi"
+Copy-Item $msi $old
+Get-FileHash $msi, $old, rustremote.exe, rustvnc.exe, sbom.cdx.json -Algorithm SHA256 |
     ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256SUMS.txt
-"Release ready: $msi, rustremote.exe, rustvnc.exe, sbom.cdx.json, SHA256SUMS.txt"
+"Release ready: $msi, $old, rustremote.exe, rustvnc.exe, sbom.cdx.json, SHA256SUMS.txt"

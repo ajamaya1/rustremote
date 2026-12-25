@@ -1,7 +1,7 @@
 #!/bin/sh
 # Signs SHA256SUMS.txt in the given folder with the release key (Ed25519).
 # A key that isn't the one built into the app is refused, so a wrong key can't
-# post an update that every RustRemote would then reject.
+# post an update that every copy of the app would then reject.
 # With a second folder, the SHA256SUMS.txt already posted there must carry a
 # good signature first, so an altered list is never built on and signed again.
 # Usage: KEY_FILE=<release key, PEM> sh deploy/sign-sums.sh <folder> [<folder with the old list>]

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- RustRemote policies. Copy this file and the en-US folder to C:\Windows\PolicyDefinitions
+<!-- LabCommander policies (their files and registry key keep the old name). Copy this file and the en-US folder to C:\Windows\PolicyDefinitions
      (or the central store), or import both files in Intune. -->
 <policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
   <policyNamespaces>

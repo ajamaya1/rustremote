@@ -19,6 +19,10 @@ post=0
 case "${1:-}" in --post) post=1 ;; '') ;; *) echo "unknown option $1" >&2; exit 1 ;; esac
 : "${MAC:?set MAC=user@host}"
 REPO=ajamaya1/rustremote
+# Every download is posted under both names: people and new versions use the
+# first; versions up to 0.6.9 only find an update under the app's old name.
+# Leaving out the second cuts those off from updates.
+names="LabCommander RustRemote"
 GH=${GH:-gh}
 CARGO=$(command -v cargo || echo "$(cygpath "$USERPROFILE")/.cargo/bin/cargo.exe")
 stop() { echo "STOPPED, nothing was posted: $1" >&2; exit 1; }
@@ -48,15 +52,17 @@ mac 'rm -rf rustremote-release/src && mkdir -p rustremote-release/src' || stop "
 git -c core.autocrlf=false archive "$commit" | mac 'tar -xmf - -C rustremote-release/src' || stop "can't copy the code to the Mac"
 mac 'cd rustremote-release/src && export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/rustremote-release/target" &&
     cargo clippy --locked --all-targets --color never -- -D warnings && sh release-mac.sh' || stop "the Mac version failed"
-mac "cat rustremote-release/src/dist/RustRemote-$V-mac-arm64.zip" > "$out/RustRemote-$V-mac-arm64.zip"
-want=$(mac "shasum -a 256 rustremote-release/src/dist/RustRemote-$V-mac-arm64.zip" | cut -c1-64)
-[ "$want" = "$(sha256sum "$out/RustRemote-$V-mac-arm64.zip" | cut -c1-64)" ] || stop "the Mac file didn't arrive whole"
+for f in $names; do
+    mac "cat rustremote-release/src/dist/$f-$V-mac-arm64.zip" > "$out/$f-$V-mac-arm64.zip"
+    want=$(mac "shasum -a 256 rustremote-release/src/dist/$f-$V-mac-arm64.zip" | cut -c1-64)
+    [ "$want" = "$(sha256sum "$out/$f-$V-mac-arm64.zip" | cut -c1-64)" ] || stop "the Mac file didn't arrive whole"
+done
 
 echo "== Windows: checks, tests and build of $V"
 export CARGO_TARGET_DIR="${TARGET_DIR:-C:/build/rustremote}"
 "$CARGO" clippy --locked --all-targets --color never -- -D warnings || stop "the Windows version failed"
 pwsh -NoProfile -File release.ps1 -TargetDir "$CARGO_TARGET_DIR" || stop "the Windows version failed"
-cp "RustRemote-$V-x64.msi" "$out/"
+for f in $names; do cp "$f-$V-x64.msi" "$out/"; done
 # The lists of packages inside each version, with their licences.
 cp sbom.cdx.json "$out/sbom-windows.cdx.json"
 mac 'cat rustremote-release/src/dist/sbom-mac.cdx.json' > "$out/sbom-mac.cdx.json" || stop "the Mac's package list didn't arrive"
@@ -70,7 +76,7 @@ else
 fi
 [ "$(git rev-parse HEAD)" = "$commit" ] && [ -z "$(git status --porcelain)" ] || stop "the code changed during the build"
 
-(cd "$out" && sha256sum RustRemote-* sbom-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+(cd "$out" && sha256sum LabCommander-* RustRemote-* sbom-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
 if [ $post = 0 ]; then
     mkdir -p dist && cp "$out"/* dist/
     echo "Both versions of $V are built and tested, in dist/. Nothing was posted."
@@ -79,7 +85,7 @@ fi
 sh deploy/sign-sums.sh "$out" || stop "signing failed"
 git push origin "$commit:refs/heads/main"
 # A draft until every file is up, so nobody is offered half a release.
-"$GH" release create "v$V" -R "$REPO" --draft --target "$commit" --title "RustRemote $V" \
-    --notes "Windows and Mac. In RustRemote, click Check for updates." "$out"/*
+"$GH" release create "v$V" -R "$REPO" --draft --target "$commit" --title "LabCommander $V" \
+    --notes "Windows and Mac. In the app, click Check for updates. New here? Take the file that starts with LabCommander. The ones that start with RustRemote are the same app, for updating from 0.6.9 and older." "$out"/*
 "$GH" release edit "v$V" -R "$REPO" --draft=false --latest
-echo "RustRemote $V is posted for Windows and Mac."
+echo "LabCommander $V is posted for Windows and Mac."

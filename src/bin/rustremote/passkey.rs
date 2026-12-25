@@ -334,7 +334,7 @@ mod sys {
     extern "C" {
         fn rr_enclave_available() -> i32;
         fn rr_enclave_create(ask: i32, out: *mut u8, cap: usize) -> isize;
-        fn rr_enclave_open(id: *const u8, len: usize, salt: *const u8, secret: *mut u8) -> i32;
+        fn rr_enclave_open(id: *const u8, len: usize, salt: *const u8, secret: *mut u8, reason: *const std::ffi::c_char) -> i32;
     }
 
     pub fn unavailable() -> Option<&'static str> {
@@ -361,8 +361,9 @@ mod sys {
     pub fn forget(_id: &[u8]) {}
 
     pub fn open(salt: &[u8; 32], ids: &[&[u8]]) -> Result<(usize, Secret)> {
-        // SAFETY: lengths match; the callee writes 32 bytes.
-        super::first_usable(ids, |id, secret| unsafe { rr_enclave_open(id.as_ptr(), id.len(), salt.as_ptr(), secret.as_mut_ptr()) })
+        let reason = std::ffi::CString::new(format!("unlock your {} vault", rustremote::NAME))?;
+        // SAFETY: lengths match; the callee writes 32 bytes; `reason` ends in 0 and outlives the call.
+        super::first_usable(ids, |id, secret| unsafe { rr_enclave_open(id.as_ptr(), id.len(), salt.as_ptr(), secret.as_mut_ptr(), reason.as_ptr()) })
     }
 
     /// Without the Touch ID / password question, so it runs unattended.

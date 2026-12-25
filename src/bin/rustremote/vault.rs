@@ -153,7 +153,7 @@ pub fn check_new_password(pw: &str) -> Result<()> {
     const COMMON: &[&str] = &[
         "password", "passwort", "passw", "letmein", "welcome", "qwerty", "qwertz", "azerty", "asdf", "zxcv", "admin",
         "administrator", "iloveyou", "monkey", "dragon", "football", "baseball", "sunshine", "princess", "superman", "batman",
-        "master", "shadow", "trustno", "changeme", "secret", "login", "abc", "rustremote", "vault", "remote", "desktop",
+        "master", "shadow", "trustno", "changeme", "secret", "login", "abc", "rustremote", "labcommander", "vault", "remote", "desktop",
         "windows", "microsoft", "apple", "spring", "summer", "autumn", "winter", "my", "the", "is", "this",
     ];
     // What is left after removing common words, the Windows account name and runs like "1234".

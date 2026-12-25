@@ -1,11 +1,14 @@
 //! Gives the Windows programs their icon and version details.
 
+include!("src/name.rs");
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/name.rs");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         let mut r = winresource::WindowsResource::new();
-        r.set_icon("assets/icon.ico").set("ProductName", "RustRemote").set("FileDescription", "RustRemote");
+        r.set_icon("assets/icon.ico").set("ProductName", NAME).set("FileDescription", NAME);
         r.compile().expect("adding the icon (needs the Windows SDK)");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
