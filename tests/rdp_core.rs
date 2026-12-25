@@ -324,21 +324,21 @@ impl Test {
         let near = |p: u32| p >> 24 == 255 && p.to_be_bytes()[1..].iter().zip(&COLOR.to_be_bytes()[1..]).all(|(a, b)| a.abs_diff(*b) < 10);
         let mut seen = String::new();
         let began = Instant::now();
-        self.until(&format!("the picture in {w}x{h}"), |t| {
-            t.s.redraw();
-            let mut good = |f: Frame<'_>| {
-                let bad = f.pixels.iter().position(|p| !near(*p)).map(|i| (i % f.width, i / f.width, f.pixels[i]));
-                let now = format!("{}x{} {bad:x?}", f.width, f.height);
-                if now != seen {
-                    eprintln!("{:?}: {now}", began.elapsed());
-                    seen = now;
-                }
+        while began.elapsed() < Duration::from_secs(20) {
+            self.s.redraw();
+            let good = self.s.take_frame(|f| {
                 assert_eq!(f.pixels.len(), f.width * f.height);
                 assert!(f.dirty.iter().all(|r| r.x + r.width <= f.width && r.y + r.height <= f.height));
-                (f.width, f.height) == (w, h) && f.pixels.iter().all(|p| near(*p))
-            };
-            t.s.take_frame(&mut good).unwrap_or(false)
-        });
+                let wrong = f.pixels.iter().filter(|p| !near(**p)).count();
+                seen = format!("{} x {}, {wrong} wrong pixels", f.width, f.height);
+                (f.width, f.height, wrong) == (w, h, 0)
+            });
+            if good == Some(true) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("waiting for the picture in {w} x {h}: saw {seen}, {:#?}", self.s.log());
     }
 }
 
@@ -436,13 +436,14 @@ fn the_size_follows_and_text_is_shared() {
     t.until("the newer text on the PC", |_| pasted("newer"));
     assert_eq!(offers(), before + 1);
 
-    // Only the last of several sizes is asked for.
-    for w in [500, 510, 600] {
-        t.s.resize(Size::new(w, 402, 200));
+    // Only the last of several sizes is asked for. (Multiples of 64: RemoteFX
+    // blurs the corner of anything else.)
+    for w in [500, 510, 576] {
+        t.s.resize(Size::new(w, 384, 200));
         std::thread::sleep(Duration::from_millis(50));
     }
-    t.until("the new size at the PC", |_| pc.saw("layout 600x402 Some(200)"));
-    t.picture(600, 402);
+    t.until("the new size at the PC", |_| pc.saw("layout 576x384 Some(200)"));
+    t.picture(576, 384);
     assert!(!pc.saw("layout 500") && !pc.saw("layout 510"), "{:?}", lock(&pc.input));
     assert_eq!(t.s.status(), Status::Connected);
 }

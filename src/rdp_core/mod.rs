@@ -424,13 +424,13 @@ impl Session {
         self.input(|i| i.button(button, down));
     }
 
-    /// Turns the wheel: 120 is one notch. Positive `y` scrolls up, positive
-    /// `x` to the right.
-    pub fn wheel(&self, x: i32, y: i32) {
-        self.input(|i| i.wheel(x, y));
+    /// Scrolls at the pointer, in points. Positive moves the content right and
+    /// down, which is towards the start of a page.
+    pub fn scroll(&self, x: f32, y: f32) {
+        self.input(|i| i.scroll(x, y));
     }
 
-    /// A key of a real keyboard.
+    /// A key, pressed (again, if it repeats) or released.
     pub fn key(&self, event: &KeyEvent<'_>) {
         self.input(|i| i.key(event));
     }

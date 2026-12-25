@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 const MAX_WAITING: usize = 4000;
 /// Longest text typed at once, in characters (up to four events each).
 const MAX_TEXT: usize = 900;
-/// Most notches of one wheel movement.
+/// Units of the mouse wheel per point: 50 points are one notch of 120.
+const PER_POINT: f32 = 120.0 / 50.0;
+/// Most notches of one movement.
 const MAX_NOTCHES: i32 = 20;
 
 /// A PC scan code, and whether it has the E0 prefix.
@@ -71,7 +73,7 @@ pub struct Mods {
     pub win: bool,
 }
 
-/// A key of a real keyboard, as UIKit reports it (UIKey).
+/// A key, as UIKit reports it (UIKey).
 #[derive(Clone, Copy, Debug)]
 pub struct KeyEvent<'a> {
     /// Which key: its USB HID usage (UIKey.keyCode).
@@ -165,6 +167,8 @@ pub struct Input {
     move_to: Option<MousePosition>,
     last_move: Option<Instant>,
     move_every: Duration,
+    /// Scrolled less than one unit so far.
+    scrolled: (f32, f32),
 }
 
 impl Input {
@@ -179,6 +183,7 @@ impl Input {
             move_to: None,
             last_move: None,
             move_every: Duration::from_millis(if slow { 50 } else { 12 }),
+            scrolled: (0.0, 0.0),
         }
     }
 
@@ -198,6 +203,7 @@ impl Input {
         self.mods.clear();
         self.out.clear();
         self.move_to = None;
+        self.scrolled = (0.0, 0.0);
         self.up = up;
     }
 
@@ -276,9 +282,16 @@ impl Input {
         self.op(if down { Operation::MouseButtonPressed(b) } else { Operation::MouseButtonReleased(b) });
     }
 
-    pub fn wheel(&mut self, x: i32, y: i32) {
+    pub fn scroll(&mut self, x: f32, y: f32) {
+        if !self.up || !x.is_finite() || !y.is_finite() {
+            return;
+        }
         self.settle();
-        for (is_vertical, units) in [(true, y), (false, x)] {
+        let units = |points: f32| points.clamp(-9999.0, 9999.0) * PER_POINT;
+        let (x, y) = (self.scrolled.0 + units(x), self.scrolled.1 + units(y));
+        self.scrolled = (x.fract(), y.fract());
+        // The other way round sideways: a positive wheel turn goes to the right.
+        for (is_vertical, units) in [(true, y as i32), (false, (x as i32).saturating_neg())] {
             let mut left = units.clamp(-120 * MAX_NOTCHES, 120 * MAX_NOTCHES);
             while left != 0 {
                 let step = left.clamp(-120, 120);
@@ -395,6 +408,11 @@ impl Input {
                 }
             }
             (_, Some(t)) => self.typed(t),
+            // From a key bar, which only says which key.
+            (Some((s, ..)), None) if e.base.is_none() => {
+                self.set(s, true);
+                self.held.insert(e.usage, s);
+            }
             _ => {}
         }
     }
@@ -519,6 +537,16 @@ mod tests {
         assert_eq!(take(&mut i), [K::Down(0x1d), K::Down(0x2e), K::Up(0x2e)]);
         release(&mut i, 0x06, NONE);
         assert_eq!(take(&mut i), [K::Up(0x1d)]);
+        // Ctrl+Alt+Del from the key bar: keys without text
+        let (ctrl, both) = (Mods { ctrl: true, ..NONE }, Mods { ctrl: true, alt: true, ..NONE });
+        for (usage, down, mods) in [(0xe0, true, ctrl), (0xe2, true, both), (0x4c, true, both), (0x4c, false, both), (0xe2, false, ctrl), (0xe0, false, NONE)] {
+            i.key(&KeyEvent { usage, down, base: None, text: None, mods });
+        }
+        let del = take(&mut i);
+        assert_eq!(del, [K::Down(0x1d), K::Down(0x38), K::Down(0x53), K::Up(0x53), K::Up(0x38), K::Up(0x1d)]);
+        i.key(&KeyEvent { usage: 0x04, down: true, base: None, text: None, mods: NONE });
+        i.key(&KeyEvent { usage: 0x04, down: false, base: None, text: None, mods: NONE });
+        assert_eq!(take(&mut i), [K::Down(0x1e), K::Up(0x1e)]);
         // Option+F opens a menu although the iPad would type "ƒ"
         press(&mut i, 0x09, 'f', "ƒ", OPT);
         assert_eq!(take(&mut i), [K::Down(0x38), K::Down(0x21)]);
@@ -573,8 +601,18 @@ mod tests {
         i.button(Button::Left, false);
         assert_eq!(take(&mut i), [K::Mouse(0, 7, 8), K::Mouse(0, 7, 8), K::Mouse(0, 7, 8)]);
         assert!(i.next_flush().is_none());
-        i.wheel(0, -300);
+        i.scroll(0.0, -125.0);
         assert_eq!(take(&mut i), [K::Mouse(-120, 7, 8), K::Mouse(-120, 7, 8), K::Mouse(-60, 7, 8)]);
+        for _ in 0..10 {
+            i.scroll(0.25, 0.0); // slowly: adds up to 6 units to the left
+        }
+        let left: i16 = take(&mut i).iter().map(|k| if let K::Mouse(n, ..) = k { *n } else { 0 }).sum();
+        assert!((-6..=-5).contains(&left), "{left}");
+        i.scroll(f32::NAN, 1.0);
+        i.scroll(0.0, f32::MAX);
+        assert_eq!(take(&mut i).len(), MAX_NOTCHES as usize);
+        i.scroll(0.0, 50.0);
+        assert_eq!(take(&mut i).len(), 1);
     }
 
     #[test]
@@ -582,7 +620,7 @@ mod tests {
         let mut i = up();
         press(&mut i, 0x04, 'a', "a", NONE);
         for _ in 0..MAX_WAITING {
-            i.wheel(0, 120);
+            i.scroll(0.0, 50.0);
         }
         let full = i.out.len();
         assert!(full <= MAX_WAITING + 1);
