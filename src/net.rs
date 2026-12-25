@@ -86,6 +86,8 @@ pub struct Shared {
     /// Connected in live video mode (see `hp`).
     pub live: AtomicBool,
     hidden: AtomicBool,
+    /// For live video on an iPad.
+    pub stage: crate::hp::Stage,
     /// A handle on the current socket, so `close` can unblock the reader.
     sock: Mutex<Option<TcpStream>>,
     pacer: Mutex<Option<Arc<Pacer>>>,
@@ -136,6 +138,7 @@ impl Shared {
             closed: AtomicBool::new(false),
             live: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
+            stage: Default::default(),
             sock: Mutex::new(None),
             pacer: Mutex::new(None),
             pictures: AtomicU64::new(0),
@@ -295,6 +298,22 @@ impl Shared {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
         *self.writer.lock().unwrap() = None;
+    }
+
+    /// The device's network changed. If its own address of this connection is
+    /// gone, a new connection starts at once, not when the old one times out.
+    pub fn network_changed(&self) {
+        let sock = self.sock.lock().unwrap();
+        if let Some((s, at)) = sock.as_ref().and_then(|s| Some((s, s.local_addr().ok()?))) {
+            let mut at = at;
+            at.set_port(0);
+            if std::net::UdpSocket::bind(at).is_err() {
+                self.stage.set_restart("the network changed");
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        drop(sock);
+        self.stage.probe();
     }
 
     pub fn is_closed(&self) -> bool {

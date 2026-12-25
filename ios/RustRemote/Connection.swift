@@ -16,7 +16,6 @@ final class Connection: SessionLink {
         var detail = ""
         var viewOnly = false
         var live = false
-        var liveMissing: String?
         var hasClipboard = false
         var question: Question?
         /// The name or password was wrong: ask before trying again.
@@ -50,6 +49,7 @@ final class Connection: SessionLink {
 
     @ObservationIgnored private let feed: Feed
     @ObservationIgnored private let screen: UInt64
+    @ObservationIgnored private let live: LiveVideo
     @ObservationIgnored private var isClosed = false
     /// What was sent for each held key, so that letting go matches.
     @ObservationIgnored private var held: [HIDKey: UInt32] = [:]
@@ -71,6 +71,7 @@ final class Connection: SessionLink {
         do {
             var fields: [String: Any] = session.isSaved ? ["id": session.id] : session.fields
             fields["view"] = Self.room
+            fields["video"] = true // LivePictures fetches it
             let json = Core.json(fields)
             let open = { (name: RrStr, pw: RrStr) in
                 Core.with(json) { rr_screen_open($0, name, pw, remember, Feed.wake, context.toOpaque()) }
@@ -86,6 +87,10 @@ final class Connection: SessionLink {
             throw error
         }
         self.feed = feed
+        live = LiveVideo(screen, picture, isVnc: session.protocol == .vnc)
+        #if targetEnvironment(simulator)
+        LiveMeasure.start(picture)
+        #endif
         feed.start(screen) { [weak self] in
             Task { @MainActor in self?.refresh() }
         }
@@ -112,6 +117,7 @@ final class Connection: SessionLink {
         guard !isClosed else { return }
         isClosed = true
         controller.suspend()
+        live.stop()
         rr_screen_close(screen)
         // The core never calls back after this, so its reference can go.
         Unmanaged.passUnretained(feed).release()
@@ -122,12 +128,12 @@ final class Connection: SessionLink {
     /// While the vault is locked: no input, no picture.
     func sleep() {
         controller.suspend()
-        rr_screen_set_visible(screen, false)
+        live.isAwake = false
     }
 
     func wake() {
         controller.resume()
-        rr_screen_set_visible(screen, true)
+        live.isAwake = true
         refresh()
     }
 
@@ -268,7 +274,7 @@ final class Feed: Sendable {
                 Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue()
                     .update(.init(x: x, y: y, width: width, height: height), bytes: bytes, bytesPerRow: stride * 4)
             })
-            if isNew { sayFirst() }
+            if LivePictures.fetch(screen, into: picture) || isNew { sayFirst() }
             _ = rr_screen_cursor(screen, context) { context, width, height, hotX, hotY, pixels in
                 let picture = Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue()
                 if width == 0 { return picture.setCursor(.hidden) }

@@ -80,6 +80,7 @@ public final class SessionPicture: @unchecked Sendable {
         var memory: Memory?
         var dirty: [Area]
         var video: CVPixelBuffer?
+        var live: LiveFrame?
         var cursor: Cursor
         var width: Int
         var height: Int
@@ -88,6 +89,7 @@ public final class SessionPicture: @unchecked Sendable {
     private struct State: @unchecked Sendable {
         var memory: Memory?
         var video: CVPixelBuffer?
+        var live: LiveFrame?
         var cursor = Cursor.arrow
         var readers: [Weak] = []
     }
@@ -101,6 +103,14 @@ public final class SessionPicture: @unchecked Sendable {
     private let writing = NSLock()
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
+    /// Live video's pictures shown, for measuring.
+    public let figures = LiveFigures()
+    /// A view shows this picture, or no longer does. Called on the main thread.
+    @MainActor public var onShown: ((Bool) -> Void)?
+    /// Pictures a second at most, to save power; nil: as many as the display can show.
+    @MainActor public var maximumRate: Float? { didSet { if maximumRate != oldValue { onRate?() } } }
+    @MainActor var onRate: (() -> Void)?
+
     public init() {}
 
     // MARK: From the connection
@@ -113,7 +123,7 @@ public final class SessionPicture: @unchecked Sendable {
         writing.withLock {
             change(Area(x: 0, y: 0, width: width, height: height), startOver: true) {
                 $0.memory = memory
-                $0.video = nil
+                ($0.video, $0.live) = (nil, nil)
             }
         }
         return true
@@ -140,7 +150,7 @@ public final class SessionPicture: @unchecked Sendable {
                     memcpy(to + row * memory.bytesPerRow, from + row * bytesPerRow, part.width * 4)
                 }
             }
-            change(part) { $0.video = nil }
+            change(part) { ($0.video, $0.live) = (nil, nil) }
             return true
         }
     }
@@ -153,7 +163,20 @@ public final class SessionPicture: @unchecked Sendable {
     /// Shows a whole video frame. It isn't copied, so don't change it afterwards.
     /// BGRA and the usual 8-bit and 10-bit video formats work, if backed by an IOSurface.
     public func show(_ frame: CVPixelBuffer) {
-        writing.withLock { change(nil) { $0.video = frame } }
+        writing.withLock { change(nil) { ($0.video, $0.live) = (frame, nil) } }
+    }
+
+    /// Shows a picture of live video, which isn't copied either. False if it isn't whole.
+    @discardableResult
+    public func show(_ frame: LiveFrame) -> Bool {
+        guard frame.isWhole else { return false }
+        writing.withLock { change(nil) { ($0.video, $0.live, $0.memory) = (nil, frame, nil) } }
+        return true
+    }
+
+    /// Lets go of live video's last picture, when nobody sees it and memory is short.
+    public func dropLive() {
+        writing.withLock { change(nil) { $0.live = nil } }
     }
 
     public func setCursor(_ cursor: Cursor) { change(nil) { $0.cursor = cursor } }
@@ -184,9 +207,10 @@ public final class SessionPicture: @unchecked Sendable {
                 // While video plays, the pixels underneath wait for their turn.
                 if s.video == nil { reader.dirty = [] }
             }
+            // `live` has nothing underneath.
             let (w, h) = Self.size(s)
             return Frame(memory: s.memory, dirty: s.video == nil ? reader.dirty : [], video: s.video,
-                         cursor: s.cursor, width: w, height: h)
+                         live: s.live, cursor: s.cursor, width: w, height: h)
         }
     }
 
@@ -198,6 +222,7 @@ public final class SessionPicture: @unchecked Sendable {
     }
 
     private static func size(_ s: State) -> (Int, Int) {
+        if let l = s.live { return (l.width, l.height) }
         if let v = s.video { return (CVPixelBufferGetWidth(v), CVPixelBufferGetHeight(v)) }
         return (s.memory?.width ?? 0, s.memory?.height ?? 0)
     }

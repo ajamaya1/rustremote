@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -813,8 +813,9 @@ struct Screen {
     session: String,
     view_only: bool,
     clipboard: bool,
-    /// Why there is no live video although the session asks for it.
-    live_missing: Option<String>,
+    /// The app draws live video itself, see `rr_screen_video`.
+    direct: bool,
+    hidden: AtomicBool,
     state: Mutex<State>,
     /// The connection, unless it is VNC: that uses the next two.
     remote: OnceLock<Box<dyn Remote>>,
@@ -1039,6 +1040,8 @@ impl Input {
 
 /// Finds the login of a session, or says that it has to be asked for.
 fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> Result<Login, Fail> {
+    // Live video logs in with a Mac account: ask for its name.
+    let needs_user = |name: &str| s.protocol == Protocol::Vnc && s.vnc.live && name.is_empty();
     let shared = match s.credential_id.as_deref() {
         Some(id) => vault::with(|v| v.store().credential(id).cloned()).flatten(),
         None => None,
@@ -1061,10 +1064,10 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
         return Ok(l);
     }
     match key.as_deref().and_then(secrets::get) {
-        Some(p) => Ok(Login { username, password: Zeroizing::new(p) }),
+        Some(p) if !needs_user(&username) => Ok(Login { username, password: Zeroizing::new(p) }),
         // SSH asks later, for what the server wants. That may be a key only.
         None if s.protocol == Protocol::Ssh => Ok(Login { username, password: Zeroizing::default() }),
-        None => {
+        _ => {
             let ask = json!({ "username": username, "can_remember": key.is_some() && !policy::get().no_saved_passwords });
             Err(Fail(RR_NEEDS_LOGIN, ask.to_string()))
         }
@@ -1083,7 +1086,8 @@ fn number(v: &Value, name: &str) -> u32 {
 
 /// Connects to a session, given as JSON: `{"id": ...}` for a saved one, or its
 /// fields for one that isn't saved. `view` in it is the room there is: `width`
-/// and `height` in pixels, `scale` in percent, `cols` and `rows`. Without a typed login (`username` and
+/// and `height` in pixels, `scale` in percent, `cols` and `rows`. With `video`
+/// true the app draws live video itself (`rr_screen_video`). Without a typed login (`username` and
 /// `password` null) the saved one is used, or `RR_NEEDS_LOGIN` comes back.
 /// Gives back `{"screen": number}`; the rest follows through `wake`.
 ///
@@ -1094,7 +1098,7 @@ fn number(v: &Value, name: &str) -> u32 {
 pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: RrStr, remember: bool, wake: RrWake, context: *mut c_void) -> RrReply {
     reply(|| {
         let (fields, id) = parse(&text(json)?)?;
-        let v = &fields["view"];
+        let (v, direct) = (&fields["view"], fields["video"] == true);
         let view = View { width: number(v, "width"), height: number(v, "height"), scale: number(v, "scale"), cols: number(v, "cols") as u16, rows: number(v, "rows") as u16 };
         let typed = if username.data.is_null() && password.data.is_null() { None } else { Some(Login { username: text(username)?.to_string(), password: text(password)? }) };
         let saved = vault::with(|v| v.store().sessions.iter().find(|s| s.id == id).cloned()).ok_or_else(locked)?;
@@ -1126,7 +1130,7 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
         let what = format!("session={} protocol={}", if good_id(&s.id) { &s.id } else { "other" }, s.protocol.label());
         if s.protocol == Protocol::Vnc {
             audit::log("session.opened", &what);
-            start(n, s, login, Wake(wake, context));
+            start(n, s, login, direct, Wake(wake, context));
         } else {
             let sc = Arc::new(new_screen(&s, Wake(wake, context)));
             let remote = start_remote(&s, &domain, login, view, Arc::new(News(Arc::downgrade(&sc))))?;
@@ -1158,15 +1162,6 @@ fn start_remote(s: &Session, domain: &str, login: Login, view: View, news: Arc<d
     }
 }
 
-/// Live video needs an iPad whose chip can decode it. Without one the session
-/// uses the standard mode, and says so.
-fn live_video(s: &Session) -> Result<bool, String> {
-    if !s.vnc.live {
-        return Ok(false);
-    }
-    hp::usable().map(|_| true)
-}
-
 fn new_screen(s: &Session, wake: Wake) -> Screen {
     let is_vnc = s.protocol == Protocol::Vnc;
     let clipboard = match s.protocol {
@@ -1178,7 +1173,8 @@ fn new_screen(s: &Session, wake: Wake) -> Screen {
         session: s.id.clone(),
         view_only: is_vnc && s.vnc.view_only,
         clipboard: clipboard && !policy::get().no_clipboard,
-        live_missing: None,
+        direct: false,
+        hidden: AtomicBool::new(false),
         state: Mutex::new(State { status: "connecting", log: vec![format!("Connecting to {}:{} ...", s.host, s.port)], ..State::default() }),
         remote: OnceLock::new(),
         shared: Mutex::new(None),
@@ -1190,13 +1186,14 @@ fn new_screen(s: &Session, wake: Wake) -> Screen {
     }
 }
 
-fn start(n: u64, s: Session, login: Login, wake: Wake) {
+/// Live video or the standard mode, as the session says. As on the desktop,
+/// one never replaces the other: the standard mode isn't encrypted.
+fn start(n: u64, s: Session, login: Login, direct: bool, wake: Wake) {
     let p = policy::get();
-    let live = live_video(&s);
-    let sc = Arc::new(Screen { live_missing: live.as_ref().err().cloned(), ..new_screen(&s, wake) });
+    let sc = Arc::new(Screen { direct, ..new_screen(&s, wake) });
     lock(&SCREENS).get_or_insert_with(HashMap::new).insert(n, sc.clone());
     let allow_public = s.vnc.allow_public && !p.no_public_vnc;
-    let conn = session::connector_with(s.host.clone(), s.port, login.username.clone(), login.password.to_string(), s.vnc.quality, allow_public, live.unwrap_or(false), s.vnc.allow_old_login, sc.cancelled.clone());
+    let conn = session::connector_with(s.host.clone(), s.port, login.username.clone(), login.password.to_string(), s.vnc.quality, allow_public, s.vnc.live, s.vnc.allow_old_login, sc.cancelled.clone());
     std::thread::spawn(move || {
         if catch_unwind(AssertUnwindSafe(|| run(&sc, conn))).is_err() {
             if let Some(sh) = sc.shared() {
@@ -1226,12 +1223,16 @@ fn run(sc: &Arc<Screen>, conn: session::Connector) {
         return; // dropping the link ends it
     }
     let (detail, name, interval) = (session::describe(&info), one_line(&info.name), info.tuning.pointer_interval);
-    let session::Session { shared, events } = match session::start(link, info, Some(conn)) {
+    let session::Session { shared, events } = match session::start_with(link, info, Some(conn), sc.direct) {
         Ok(s) => s,
         Err(e) => return failed(e),
     };
     lock(&sc.input).interval = interval;
     *lock(&sc.shared) = Some(shared.clone());
+    if sc.hidden.load(Ordering::Acquire) {
+        shared.set_hidden(true);
+        shared.stage.pause(true);
+    }
     // Not an Arc: the connection must not keep the screen alive.
     let me = Arc::downgrade(sc);
     shared.set_wake(Arc::new(move || {
@@ -1288,7 +1289,6 @@ pub extern "C" fn rr_screen_state(screen_id: u64) -> RrReply {
             "log": st.log,
             "view_only": sc.view_only,
             "live": sh.as_ref().is_some_and(|s| s.is_live()),
-            "live_missing": sc.live_missing,
             "pictures": sh.as_ref().map_or(0, |s| s.pictures.load(Ordering::Relaxed)),
             "rtt_ms": sh.as_ref().map_or(0, |s| s.rtt_us.load(Ordering::Relaxed).div_ceil(1000)),
             "has_clipboard": st.clipboard.is_some(),
@@ -1317,6 +1317,9 @@ pub extern "C" fn rr_screen_frame(screen_id: u64, context: *mut c_void, size: Rr
         }
         sc.send(|i, _| i.overdue());
         let Some(sh) = sc.shared() else { return false };
+        if sh.stage.is_direct() {
+            return false; // the pictures aren't here
+        }
         let mut areas = sh.take_damage();
         let fb = lock(&sh.fb);
         let (w, h) = (fb.width, fb.height);
@@ -1339,7 +1342,28 @@ pub extern "C" fn rr_screen_frame(screen_id: u64, context: *mut c_void, size: Rr
     })
 }
 
-/// The next `rr_screen_frame` gives size and picture in full, for a new view.
+/// A part of the screen, as wide as the screen: `rows` rows from `y` down.
+/// `buffer` is a CVPixelBuffer that can have more rows. Retain it to keep it
+/// longer than this call; don't change it.
+pub type RrStrip = extern "C" fn(context: *mut c_void, y: usize, rows: usize, buffer: *const c_void);
+
+/// Live video, for a screen opened with `video`: hands over the newest picture
+/// without copying it, if there is a new one. `size` first, then `strip` for
+/// each part from top to bottom. Gives back how long ago its last piece came
+/// in from the network, in microseconds (at least 1), or 0: nothing new.
+#[no_mangle]
+pub extern "C" fn rr_screen_video(screen_id: u64, context: *mut c_void, size: RrSize, strip: RrStrip) -> u64 {
+    quiet(|| {
+        let Some(f) = screen(screen_id).and_then(|sc| sc.shared()).and_then(|sh| sh.stage.take()) else { return 0 };
+        size(context, f.w, f.h);
+        for s in &f.strips {
+            strip(context, s.y, s.h, s.surface.as_ptr());
+        }
+        (f.arrived.elapsed().as_micros() as u64).max(1)
+    })
+}
+
+/// The next `rr_screen_frame` or `rr_screen_video` gives size and picture in full, for a new view.
 #[no_mangle]
 pub extern "C" fn rr_screen_redraw(screen_id: u64) {
     quiet(|| {
@@ -1347,6 +1371,7 @@ pub extern "C" fn rr_screen_redraw(screen_id: u64) {
             *lock(&sc.size) = (0, 0);
             if let Some(sh) = sc.shared() {
                 sh.cursor_changed.store(true, Ordering::Release);
+                sh.stage.again();
             }
             if let Some(r) = sc.remote() {
                 r.redraw();
@@ -1543,7 +1568,20 @@ pub extern "C" fn rr_screen_take_clipboard(screen_id: u64) -> RrBytes {
     quiet(|| screen(screen_id).and_then(|sc| lock(&sc.state).clipboard.take()).unwrap_or_default().into_bytes()).into()
 }
 
-/// Nobody is looking: saves bandwidth, and lets go of held keys.
+/// The device's network changed (Wi-Fi to cellular, another Wi-Fi): finds out
+/// at once which connections that ended, and starts them again.
+#[no_mangle]
+pub extern "C" fn rr_screen_network_changed(screen_id: u64) {
+    quiet(|| {
+        if let Some(sh) = screen(screen_id).and_then(|sc| sc.shared()) {
+            sh.network_changed();
+        }
+    });
+}
+
+/// Nobody is looking: saves bandwidth, and lets go of held keys. With VNC the
+/// video stops, and a connection that ends is only started again once someone
+/// looks.
 #[no_mangle]
 pub extern "C" fn rr_screen_set_visible(screen_id: u64, visible: bool) {
     quiet(|| {
@@ -1554,8 +1592,13 @@ pub extern "C" fn rr_screen_set_visible(screen_id: u64, visible: bool) {
         if !visible {
             sc.send(|i, _| i.release_all());
         }
+        sc.hidden.store(!visible, Ordering::Release);
         if let Some(sh) = sc.shared() {
             sh.set_hidden(!visible);
+            sh.stage.pause(!visible);
+            if visible {
+                sh.wake(); // for what came in the meantime
+            }
         }
     });
 }

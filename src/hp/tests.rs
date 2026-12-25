@@ -13,9 +13,9 @@ use super::record::{RecordReader, Records};
 use super::srtp::{self, u16_at, u32_at, TestSender};
 use super::*;
 use crate::session::{self, Event, Link};
-use crate::{rfb, viewer};
+use crate::{connect as net_connect, rfb};
 
-const PASSWORD: &str = "test-only";
+pub(crate) const PASSWORD: &str = "test-only";
 
 /// The stand-in's screen. To measure other sizes: RR_STRIPS=file (as for
 /// `measure_decoder`) and RR_SCREEN=3840x2160.
@@ -27,40 +27,42 @@ fn screen() -> (u16, u16) {
 
 /// What the stand-in noticed.
 #[derive(Debug, PartialEq)]
-enum Seen {
+pub(crate) enum Seen {
     Message(Vec<u8>),
     Refresh,
     Decoded(u32),
     Classic,
 }
 
-struct Mac {
-    host: &'static str,
-    port: u16,
-    seen: Rx<Seen>,
+pub(crate) struct Mac {
+    pub host: &'static str,
+    pub port: u16,
+    pub seen: Rx<Seen>,
     /// Lose the next video packet.
     lose: Arc<AtomicBool>,
+    /// Lose all of them.
+    pub mute: Arc<AtomicBool>,
     say: Tx<Vec<u8>>,
 }
 
 /// On an address of its own, where there is one: both sides use the same UDP
 /// ports. A Mac has only 127.0.0.1; see `serve` for what happens then.
-fn mac(video: bool) -> Mac {
+pub(crate) fn mac(video: bool) -> Mac {
     let own = TcpListener::bind("127.0.0.2:0").map(|l| ("127.0.0.2", l));
     let (host, l) = own.unwrap_or_else(|_| ("127.0.0.1", TcpListener::bind(std::env::var("RR_STAND_IN").unwrap_or("127.0.0.1:0".into())).unwrap()));
     let port = l.local_addr().unwrap().port();
     let (tx, seen) = channel();
-    let lose = Arc::new(AtomicBool::new(false));
+    let (lose, mute) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (say, what) = channel::<Vec<u8>>();
-    let l2 = lose.clone();
+    let (l2, m2) = (lose.clone(), mute.clone());
     std::thread::spawn(move || {
         let what = Arc::new(Mutex::new(what));
         for s in l.incoming() {
-            let (tx, lose, what) = (tx.clone(), l2.clone(), what.clone());
-            std::thread::spawn(move || serve(s.unwrap(), host, video, tx, lose, what));
+            let (tx, lose, mute, what) = (tx.clone(), l2.clone(), m2.clone(), what.clone());
+            std::thread::spawn(move || serve(s.unwrap(), host, video, tx, [lose, mute], what));
         }
     });
-    Mac { host, port, seen, lose, say }
+    Mac { host, port, seen, lose, mute, say }
 }
 
 fn init(s: &mut TcpStream) {
@@ -72,7 +74,7 @@ fn init(s: &mut TcpStream) {
     s.write_all(&m).unwrap();
 }
 
-fn serve(mut s: TcpStream, host: &str, video: bool, tx: Tx<Seen>, lose: Arc<AtomicBool>, what: Arc<Mutex<Rx<Vec<u8>>>>) {
+fn serve(mut s: TcpStream, host: &str, video: bool, tx: Tx<Seen>, losses: [Arc<AtomicBool>; 2], what: Arc<Mutex<Rx<Vec<u8>>>>) {
     s.write_all(b"RFB 003.889\n").unwrap();
     let mut version = [0; 12];
     s.read_exact(&mut version).unwrap();
@@ -175,8 +177,8 @@ fn serve(mut s: TcpStream, host: &str, video: bool, tx: Tx<Seen>, lose: Arc<Atom
                 send(&update(&[rect(0, 0, 0, 0, 0x3f2, &blob(&media::server::answer_message(5000, screen().0 as u64, screen().1 as u64)))]));
                 let [_sound, socket] = socket.take().expect("one offer");
                 if video {
-                    let (tx, lose) = (tx.clone(), lose.clone());
-                    std::thread::spawn(move || stream(socket, picture, theirs, ours, tx, lose));
+                    let (tx, losses) = (tx.clone(), losses.clone());
+                    std::thread::spawn(move || stream(socket, picture, theirs, ours, tx, losses));
                 }
             }
             _ => {
@@ -187,7 +189,7 @@ fn serve(mut s: TcpStream, host: &str, video: bool, tx: Tx<Seen>, lose: Arc<Atom
 }
 
 /// The video thread of the stand-in: 60 pictures a second of four strips.
-fn stream(socket: UdpSocket, port: u16, theirs: [u8; srtp::KEY], ours: [u8; srtp::KEY], tx: Tx<Seen>, lose: Arc<AtomicBool>) {
+fn stream(socket: UdpSocket, port: u16, theirs: [u8; srtp::KEY], ours: [u8; srtp::KEY], tx: Tx<Seen>, [lose, mute]: [Arc<AtomicBool>; 2]) {
     let (seal, mut open) = (TestSender::new(&ours), srtp::Receiver::new(&theirs));
     let strips = match std::env::var_os("RR_STRIPS") {
         Some(f) => decoder_tests::split(std::fs::read(f).unwrap().leak()),
@@ -219,7 +221,7 @@ fn stream(socket: UdpSocket, port: u16, theirs: [u8; srtp::KEY], ours: [u8; srtp
                 if seq == 0 {
                     rolled[strip] += 1;
                 }
-                if lose.swap(false, Ordering::AcqRel) {
+                if lose.swap(false, Ordering::AcqRel) || mute.load(Ordering::Acquire) {
                     continue;
                 }
                 let _ = socket.send_to(&seal.protect(&packet, rolled[strip]), ("127.0.0.1", port));
@@ -270,7 +272,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 fn measure_live() {
     let mac = mac(true);
     let (w, h) = screen();
-    let s = viewer::connect(mac.host, mac.port).unwrap();
+    let s = net_connect::connect(mac.host, mac.port).unwrap();
     let c = connect(s, "someone", PASSWORD, "speed".into(), decoder).unwrap();
     let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
     let info = rfb::ServerInfo { width: w, height: h, name: c.name.clone(), rtt: c.rtt, quality: crate::tuning::Quality::Lan, tuning, live: true, note: None };
@@ -292,7 +294,7 @@ fn a_live_session_works_and_survives_a_loss() {
     let mac = mac(true);
     let real = decoder().is_ok();
     let make: MakeDecoder = if real { decoder } else { || Ok(Box::new(Grey)) };
-    let s = viewer::connect(mac.host, mac.port).unwrap();
+    let s = net_connect::connect(mac.host, mac.port).unwrap();
     let c = connect(s, "someone", PASSWORD, "works".into(), make).unwrap();
     assert_eq!((c.size, c.name.as_str()), (screen(), "mini!"));
     let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
@@ -394,6 +396,69 @@ fn live_needs_the_right_login() {
     assert!(mac.seen.try_iter().all(|s| s != Seen::Classic));
 }
 
+/// A session as the iPad has it, and its pictures counted.
+#[test]
+fn the_video_stops_while_nobody_looks() {
+    let mac = mac(true);
+    let connector: session::Connector = {
+        let (host, port) = (mac.host, mac.port);
+        Arc::new(move || {
+            let c = connect(net_connect::connect(host, port)?, "someone", PASSWORD, "pauses".into(), || Ok(Box::new(Grey)))?;
+            let (quality, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
+            let info = rfb::ServerInfo { width: c.size.0, height: c.size.1, name: c.name.clone(), rtt: c.rtt, quality, tuning, live: true, note: None };
+            Ok((Link::Live(Box::new(c)), info))
+        })
+    };
+    let (link, info) = connector().unwrap();
+    let sess = session::start_with(link, info, Some(connector), true).unwrap();
+    let sh = sess.shared.clone();
+    let pictures = || sh.pictures.load(Ordering::Relaxed);
+    let refreshed = || mac.seen.try_iter().any(|s| s == Seen::Refresh);
+    until("the first picture", || pictures() > 0);
+
+    // A short pause: the same connection goes on, from a fresh start.
+    sh.stage.pause(true);
+    std::thread::sleep(Duration::from_millis(500));
+    let n = pictures();
+    mac.seen.try_iter().for_each(drop);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(pictures(), n);
+    assert!(!refreshed(), "asked for pictures that nobody sees");
+    sh.stage.pause(false);
+    until("a fresh start", refreshed);
+    until("pictures after the pause", || pictures() > n + 5);
+    assert!(sess.events.try_recv().is_err(), "the connection was lost");
+
+    // Another network, same address: a sign of life is asked for.
+    sh.network_changed();
+    until("a sign of life", refreshed);
+    let n = pictures();
+    until("pictures after that", || pictures() > n + 5);
+    assert!(sess.events.try_recv().is_err(), "the connection was lost");
+
+    // The Mac is out of reach now: noticed soon, not after minutes.
+    mac.mute.store(true, Ordering::Release);
+    sh.network_changed();
+    let Ok(Event::Reconnecting(why)) = sess.events.recv_timeout(Duration::from_secs(10)) else { panic!() };
+    assert!(why.contains("didn't answer"), "{why}");
+    mac.mute.store(false, Ordering::Release);
+    assert!(matches!(sess.events.recv_timeout(Duration::from_secs(20)), Ok(Event::Reconnected(_))));
+    let n = pictures();
+    until("pictures after the new start", || pictures() > n + 5);
+
+    // A long pause ends the connection. It isn't started again until someone looks.
+    sh.stage.pause(true);
+    std::thread::sleep(super::stage::REST_AFTER + Duration::from_secs(2));
+    assert!(sess.events.try_recv().is_err());
+    sh.stage.pause(false);
+    let Ok(Event::Reconnecting(why)) = sess.events.recv_timeout(Duration::from_secs(5)) else { panic!() };
+    assert!(why.contains("nobody looked"), "{why}");
+    assert!(matches!(sess.events.recv_timeout(Duration::from_secs(20)), Ok(Event::Reconnected(_))));
+    let n = pictures();
+    until("pictures after the long pause", || pictures() > n + 5);
+    sh.close();
+}
+
 /// Grey pictures, then a decoder that never returns.
 struct Hangs(u32);
 impl Decoder for Hangs {
@@ -415,7 +480,7 @@ impl Decoder for Hangs {
 #[test]
 fn a_hanging_decoder_ends_the_session_quickly() {
     let mac = mac(true);
-    let s = viewer::connect(mac.host, mac.port).unwrap();
+    let s = net_connect::connect(mac.host, mac.port).unwrap();
     let c = connect(s, "someone", PASSWORD, "hangs".into(), || Ok(Box::new(Hangs(0)))).unwrap();
     let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
     let info = rfb::ServerInfo { width: 1920, height: 1080, name: c.name.clone(), rtt: c.rtt, quality: crate::tuning::Quality::Lan, tuning, live: true, note: None };

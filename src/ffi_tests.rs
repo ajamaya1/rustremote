@@ -572,3 +572,92 @@ fn the_header_matches() {
         assert!(header.contains(&format!("RR_{name} = {value}")), "{name}");
     }
 }
+
+#[derive(Default)]
+struct Video {
+    size: (usize, usize),
+    /// Where each strip begins, its rows, and its CVPixelBuffer.
+    strips: Vec<(usize, usize, usize)>,
+}
+extern "C" fn on_video(v: *mut c_void, w: usize, h: usize) {
+    unsafe { *v.cast::<Video>() = Video { size: (w, h), strips: Vec::new() } };
+}
+extern "C" fn on_strip(v: *mut c_void, y: usize, rows: usize, buffer: *const c_void) {
+    assert!(!buffer.is_null());
+    unsafe { &mut *v.cast::<Video>() }.strips.push((y, rows, buffer as usize));
+}
+
+/// The iPad's way: the decoder's own pictures, from the recorded video.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs --release")]
+fn live_video_is_handed_over_uncopied() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let mac = hp::tests::mac(true);
+    let fields = json!({ "protocol": "Vnc", "host": mac.host, "port": mac.port, "video": true }).to_string();
+    // It is on by itself, and needs a name.
+    assert!(ok(unsafe { rr_screen_open(s(&fields), s(""), s("x"), false, no_wake, std::ptr::null_mut()) })["screen"].is_u64());
+    let n = ok(unsafe { rr_screen_open(s(&fields), s("someone"), s(hp::tests::PASSWORD), false, count, std::ptr::null_mut()) })["screen"].as_u64().unwrap();
+    if let Err(why) = hp::usable() {
+        // As on the desktop: never the unencrypted mode instead.
+        until("the reason", || ok(rr_screen_state(n))["status"] == "closed");
+        assert!(ok(rr_screen_state(n))["reason"].as_str().unwrap().contains(&why));
+        return rr_screen_close(n);
+    }
+    let mut v = Video::default();
+    let next = |v: &mut Video| rr_screen_video(n, (v as *mut Video).cast(), on_video, on_strip);
+    if !cfg!(target_vendor = "apple") {
+        until("the connection", || ok(rr_screen_state(n))["status"] == "connected");
+        assert_eq!(next(&mut v), 0);
+        return rr_screen_close(n);
+    }
+    let mut late = 0;
+    until("a picture", || {
+        late = next(&mut v);
+        late > 0
+    });
+    assert!(late < 5_000_000, "{late} us old");
+    assert_eq!(v.size, (1920, 1080));
+    assert_eq!(v.strips.iter().map(|(y, rows, _)| (*y, *rows)).collect::<Vec<_>>(), [(0, 272), (272, 272), (544, 272), (816, 264)]);
+    let mut all: Vec<usize> = v.strips.iter().map(|s| s.2).collect();
+    all.dedup();
+    assert_eq!(all.len(), 4, "each strip is a picture of its own");
+    // Nothing is copied for the other way of drawing.
+    let mut old = View::default();
+    assert!(!rr_screen_frame(n, (&raw mut old).cast(), on_size, on_rect));
+
+    // They keep coming; paused, they don't, and the last one is let go.
+    let mut frames = |time: u64| {
+        let t = Instant::now();
+        let mut n = 0;
+        while t.elapsed() < Duration::from_millis(time) {
+            n += (next(&mut v) > 0) as u32;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        n
+    };
+    assert!(frames(1000) > 10);
+    rr_screen_set_visible(n, false);
+    frames(300);
+    rr_screen_redraw(n);
+    assert_eq!(frames(300), 0);
+    rr_screen_set_visible(n, true);
+    until("pictures again", || frames(200) > 2);
+    rr_screen_network_changed(n);
+    until("pictures after a change of network", || frames(200) > 2);
+    assert_eq!(ok(rr_screen_state(n))["status"], "connected");
+    rr_screen_close(n);
+    assert_eq!(frames(50), 0);
+}
+
+#[test]
+fn live_video_asks_for_the_macs_user_name() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let save = |live: bool| {
+        let j = json!({ "protocol": "Vnc", "host": "127.0.0.1", "port": 1, "vnc": { "live": live } }).to_string();
+        let id = ok(unsafe { rr_session_save(s(&j), s("saved")) })["id"].clone();
+        take(unsafe { rr_screen_open(s(&json!({ "id": id }).to_string()), NONE, NONE, false, no_wake, std::ptr::null_mut()) }).0
+    };
+    assert_eq!((save(true), save(false)), (RR_NEEDS_LOGIN, RR_OK));
+}

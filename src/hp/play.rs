@@ -17,6 +17,7 @@ use super::link::Watch;
 use super::media::{Answer, Offer};
 use super::order::{Need, Receiver, Unit};
 use super::srtp::{self, header_len, Opened};
+use super::stage::{Frame, Strip, Surface, ALIVE_WITHIN, REST_AFTER};
 use super::{MakeDecoder, Picture};
 use crate::decode::check_size;
 use crate::net::{Rect, Shared};
@@ -31,6 +32,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 const PIECE_WAIT: Duration = Duration::from_millis(17);
 /// A picture that takes longer than this to decode means the decoder hangs.
 const DECODE_HANG: Duration = Duration::from_secs(3);
+const RESTED: &str = "the video was paused while nobody looked at it";
+const NO_ANSWER: &str = "the Mac didn't answer any more";
 const DECODER_STOPPED: &str = "the video decoder stopped responding";
 
 /// What the threads share.
@@ -189,6 +192,10 @@ fn receive(c: &Control, mut srtp: srtp::Receiver, out: std::sync::mpsc::SyncSend
     let mut rx = Receiver::new(answer.ssrc, Instant::now(), out);
     let (mut reported, mut rated, mut measured) = (Instant::now(), Instant::now(), start);
     let mut seen = false;
+    let stage = &c.shared.stage;
+    let mut paused: Option<Instant> = None;
+    // Asked for a sign of life, which has to come soon.
+    let (mut probes, mut probing) = (stage.probes(), None);
     let mut buf = vec![0u8; 65536];
     while !c.stop.load(Ordering::Acquire) {
         let got = match c.socket.recv_from(&mut buf) {
@@ -224,7 +231,7 @@ fn receive(c: &Control, mut srtp: srtp::Receiver, out: std::sync::mpsc::SyncSend
                 }
             };
             if valid {
-                seen = true;
+                (seen, probing) = (true, None);
                 c.back.lock().unwrap().to = from;
             }
         }
@@ -241,7 +248,24 @@ fn receive(c: &Control, mut srtp: srtp::Receiver, out: std::sync::mpsc::SyncSend
             let busy = c.decoding.load(Ordering::Acquire);
             busy != 0 && (now - c.epoch).as_millis() as u64 > busy + limit.as_millis() as u64
         };
-        let need = rx.step(packet.map(|(index, len)| (index, &buf[..len])), now);
+        let probed = std::mem::replace(&mut probes, stage.probes()) != probes;
+        let need = if stage.is_paused() {
+            if now - *paused.get_or_insert(now) > REST_AFTER {
+                return c.fail(RESTED);
+            }
+            probing = None;
+            Need::Nothing
+        } else {
+            if paused.take().is_some() || (probed && seen) {
+                rx.again(now);
+                probing = Some(now);
+                packet = None;
+            }
+            if probing.is_some_and(|t| now - t > ALIVE_WITHIN) {
+                return c.fail(NO_ANSWER);
+            }
+            rx.step(packet.map(|(index, len)| (index, &buf[..len])), now)
+        };
         c.current.store(rx.generation, Ordering::Release);
         match need {
             Need::Nothing => {}
@@ -278,7 +302,14 @@ fn receive(c: &Control, mut srtp: srtp::Receiver, out: std::sync::mpsc::SyncSend
 /// A decoded strip, waiting for the rest of its picture.
 struct Piece {
     strip: usize,
-    pixels: Vec<u32>,
+    image: Image,
+}
+
+enum Image {
+    /// Copied and turned into colours, for the framebuffer.
+    Colours(Vec<u32>),
+    /// As the decoder made it.
+    Surface(Surface),
 }
 
 /// The screen as it is being put together.
@@ -291,6 +322,10 @@ struct Canvas {
     count: usize,
     pieces: Vec<Piece>,
     spare: Vec<Vec<u32>>,
+    /// What each strip shows, when the app draws them itself.
+    surfaces: Vec<Option<Surface>>,
+    /// When the newest piece came in.
+    arrived: Option<Instant>,
     timestamp: Option<u32>,
     /// Strips of the current picture, as bits.
     seen: u32,
@@ -314,18 +349,29 @@ impl Canvas {
             return;
         }
         let mut areas = Vec::new();
-        let mut fb = shared.fb.lock().unwrap();
-        if (fb.width, fb.height) != (self.w, self.h) {
-            fb.resize(self.w, self.h);
-        }
+        self.surfaces.resize(self.count, None);
         for p in self.pieces.drain(..) {
             let y = p.strip * self.strip;
             let h = self.strip.min(self.h - y);
-            fb.blit(0, y, self.w, h, &p.pixels);
             areas.push(Rect { x: 0, y, w: self.w, h });
-            self.spare.push(p.pixels);
+            match p.image {
+                Image::Surface(s) => self.surfaces[p.strip] = Some(s),
+                Image::Colours(pixels) => {
+                    let mut fb = shared.fb.lock().unwrap();
+                    if (fb.width, fb.height) != (self.w, self.h) {
+                        fb.resize(self.w, self.h);
+                    }
+                    fb.blit(0, y, self.w, h, &pixels);
+                    drop(fb);
+                    self.spare.push(pixels);
+                }
+            }
         }
-        drop(fb);
+        // Complete from the first time on, see `ready`.
+        let strips: Vec<Strip> = self.surfaces.iter().enumerate().filter_map(|(i, s)| Some(Strip { y: i * self.strip, h: self.strip.min(self.h - i * self.strip), surface: s.clone()? })).collect();
+        if let Some(arrived) = self.arrived.filter(|_| strips.len() == self.count) {
+            shared.stage.show(Frame { w: self.w, h: self.h, strips, arrived });
+        }
         if self.counted != self.timestamp {
             self.counted = self.timestamp;
             shared.pictures.fetch_add(1, Ordering::Relaxed);
@@ -346,14 +392,21 @@ impl Canvas {
             return false; // below the screen's edge
         }
         self.seen |= 1 << unit.strip;
-        let mut pixels = self.spare.pop().unwrap_or_default();
-        pixels.resize(self.w * self.strip, 0);
-        let rows = self.strip.min(self.h - unit.strip * self.strip);
-        for (y, row) in pixels.chunks_exact_mut(self.w).take(rows).enumerate() {
-            picture.row(y, row);
-        }
+        self.arrived = self.arrived.max(Some(unit.arrived));
+        let image = match picture.surface().filter(|_| shared.stage.is_direct()) {
+            Some(s) => Image::Surface(s),
+            None => {
+                let mut pixels = self.spare.pop().unwrap_or_default();
+                pixels.resize(self.w * self.strip, 0);
+                let rows = self.strip.min(self.h - unit.strip * self.strip);
+                for (y, row) in pixels.chunks_exact_mut(self.w).take(rows).enumerate() {
+                    picture.row(y, row);
+                }
+                Image::Colours(pixels)
+            }
+        };
         self.pieces.retain(|p| p.strip != unit.strip);
-        self.pieces.push(Piece { strip: unit.strip, pixels });
+        self.pieces.push(Piece { strip: unit.strip, image });
         if !self.ready {
             self.ready = self.pieces.len() == self.count;
             if self.ready {
@@ -374,7 +427,17 @@ fn play(c: &Control, units: Rx<Unit>, make: MakeDecoder) -> Result<()> {
     let mut decoder = make()?;
     let (mut picture, mut canvas) = (Picture::default(), Canvas::default());
     let mut generation = 0;
+    let mut resting = false;
     loop {
+        let rest = c.shared.stage.is_paused();
+        if rest && !resting {
+            // Gives the memory back, and an iPad in the background may not
+            // use its decoder anyway.
+            decoder.reset()?;
+            (picture, canvas) = (Picture::default(), Canvas { counted: canvas.counted, ..Canvas::default() });
+            c.shared.stage.clear();
+        }
+        resting = rest;
         let wait = canvas.due.map_or(Duration::from_millis(100), |t| t.saturating_duration_since(Instant::now()));
         let unit = match units.recv_timeout(wait) {
             Ok(u) => u,
@@ -390,7 +453,7 @@ fn play(c: &Control, units: Rx<Unit>, make: MakeDecoder) -> Result<()> {
         if c.stop.load(Ordering::Acquire) {
             return Ok(());
         }
-        if unit.generation != c.current.load(Ordering::Acquire) {
+        if resting || unit.generation != c.current.load(Ordering::Acquire) {
             continue;
         }
         if unit.generation != generation {
@@ -451,7 +514,7 @@ mod tests {
         p.set(4, 16, 4, 16, &[128; 192]);
         let mut c = Canvas { w: 4, h: 60, strip: 16, count: 4, ..Canvas::default() };
         let mut add = |strip, timestamp| {
-            let done = c.add(&Unit { strip, timestamp, don: 0, key: false, generation: 1, data: vec![], _held: Default::default() }, &p, &shared);
+            let done = c.add(&Unit { strip, timestamp, don: 0, key: false, generation: 1, arrived: Instant::now(), data: vec![], _held: Default::default() }, &p, &shared);
             (done, shared.take_damage().iter().map(|r| r.h).sum::<usize>())
         };
         // Nothing until the screen is complete, and the last strip is cut.

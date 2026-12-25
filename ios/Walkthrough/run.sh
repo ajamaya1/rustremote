@@ -19,7 +19,7 @@ sim terminate "$device" $id >/dev/null
 sim install "$device" "$app"
 # In brackets, so that no other app gets the helper too.
 (
-    export SIMCTL_CHILD_WALK_DIR="$WALK_DIR" SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$WALK_DIR/walk.dylib"
+    export SIMCTL_CHILD_RR_FIGURES="$pictures/figures.txt" SIMCTL_CHILD_WALK_DIR="$WALK_DIR" SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$WALK_DIR/walk.dylib"
     sim launch "$device" $id
 )
 n=0
