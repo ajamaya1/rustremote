@@ -331,14 +331,14 @@ fn connects_draws_sends_input_and_reconnects() {
     // Moved to its own window with a key held down: the key is let go, the
     // connection stays, and typing goes on there.
     lock(&pc.keys).clear();
-    frame(&ctx, &mut t, vec![key(Key::B, Key::B, true, Modifiers::NONE)]);
+    frame(&ctx, &mut t, vec![key(Key::B, Key::B, true, Modifiers::NONE), text("b")]);
     let own = egui::ViewportId::from_hash_of("own");
     t.hidden();
     t.moved(own);
     for _ in 0..3 {
         frame_in(&ctx, own, &mut t, vec![]);
     }
-    frame_in(&ctx, own, &mut t, vec![key(Key::C, Key::C, true, Modifiers::NONE), key(Key::C, Key::C, false, Modifiers::NONE)]);
+    frame_in(&ctx, own, &mut t, vec![key(Key::C, Key::C, true, Modifiers::NONE), text("c"), key(Key::C, Key::C, false, Modifiers::NONE)]);
     let began = Instant::now();
     loop {
         frame_in(&ctx, own, &mut t, vec![]);
