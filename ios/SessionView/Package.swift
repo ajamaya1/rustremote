@@ -6,7 +6,7 @@ import PackageDescription
 // the views themselves are iPad only.
 let package = Package(
     name: "SessionView",
-    platforms: [.iOS(.v17), .macOS(.v14)],
+    platforms: [.iOS("17.5"), .macOS(.v14)],
     products: [.library(name: "SessionView", targets: ["SessionView"])],
     targets: [
         .target(name: "SessionView"),

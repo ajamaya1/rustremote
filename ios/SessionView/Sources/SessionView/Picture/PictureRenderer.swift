@@ -208,9 +208,9 @@ struct VideoColor: Equatable {
     init(matrix: String?, height: Int, deep: Bool, full: Bool) {
         let kr: Float, kb: Float
         switch matrix {
-        case .some(kCVImageBufferYCbCrMatrix_ITU_R_601_4 as String): (kr, kb) = (0.299, 0.114)
-        case .some(kCVImageBufferYCbCrMatrix_ITU_R_2020 as String): (kr, kb) = (0.2627, 0.0593)
-        case .some(kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String): (kr, kb) = (0.2126, 0.0722)
+        case (kCVImageBufferYCbCrMatrix_ITU_R_601_4 as String)?: (kr, kb) = (0.299, 0.114)
+        case (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String)?: (kr, kb) = (0.2627, 0.0593)
+        case (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)?: (kr, kb) = (0.2126, 0.0722)
         // Not marked: small pictures are usually the older standard.
         default: (kr, kb) = height < 720 ? (0.299, 0.114) : (0.2126, 0.0722)
         }
