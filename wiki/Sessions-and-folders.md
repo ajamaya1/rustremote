@@ -51,6 +51,12 @@ The mark beside it: a full dot is connected, a half dot is connecting, a red cro
 
 Inside a session your keys go to the other computer, so these shortcuts don't work there.
 
+## Closing the app
+
+- Ending the app ends open sessions, also those in their own windows, so it asks first. It doesn't ask during an update you started, or when Windows shuts down or signs out.
+- **Windows:** closing the main window ends the app. **Mac:** the app and its sessions keep running, see [Mac menus, closing and quitting](Mac-menus-and-quitting).
+- The main window comes back where you left it. If that screen is gone, it opens on one you can see.
+
 ## If it doesn't work
 
 See [Troubleshooting](Troubleshooting).

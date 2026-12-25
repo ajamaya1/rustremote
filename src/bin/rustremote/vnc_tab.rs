@@ -811,7 +811,7 @@ impl VncTab {
                 if ui
                     .add_enabled(!rustremote::policy::get().no_clipboard, egui::Button::new("Type clipboard text"))
                     .on_hover_text("Types this computer's clipboard as keystrokes, for places where paste doesn't work (login window, password prompts, recovery). Works even if \"Share clipboard\" is off.")
-                    .on_disabled_hover_text("Your organization's policy doesn't allow this.")
+                    .on_disabled_hover_text(rustremote::policy::MANAGED)
                     .clicked()
                 {
                     let text = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).unwrap_or_default();

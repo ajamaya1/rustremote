@@ -36,10 +36,10 @@
 			<!-- Longest time before the vault locks, in minutes (1 to 1440; 0 = no limit). -->
 			<key>MaxAutoLockMinutes</key>
 			<integer>0</integer>
-			<!-- Turn off "Unlock with this Mac's keychain". -->
+			<!-- Turn off "Unlock with this Mac". -->
 			<key>DisableWindowsUnlock</key>
 			<false/>
-			<!-- Always lock the vault when the screen is locked. -->
+			<!-- Lock the vault when the screen is locked. -->
 			<key>RequireLockWithWindows</key>
 			<false/>
 			<!-- Do not save passwords. -->
@@ -51,7 +51,7 @@
 			<!-- Require a valid certificate for RDP. -->
 			<key>RequireValidRdpCertificate</key>
 			<false/>
-			<!-- Turn off clipboard sharing for RDP and VNC. -->
+			<!-- Turn off clipboard sharing (RDP and VNC). -->
 			<key>DisableClipboard</key>
 			<false/>
 			<!-- Block VNC to public internet addresses. -->

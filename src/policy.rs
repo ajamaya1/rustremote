@@ -28,6 +28,9 @@ pub struct Policies {
     pub no_update_check: bool,
 }
 
+/// What the app says about a setting that a rule fixes.
+pub const MANAGED: &str = "Your organization's policy doesn't allow this.";
+
 impl Policies {
     pub fn from(get: impl Fn(&str) -> Option<u32>) -> Self {
         let on = |name| get(name).is_some_and(|v| v != 0);

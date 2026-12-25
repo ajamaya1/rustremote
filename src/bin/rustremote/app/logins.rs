@@ -387,7 +387,7 @@ impl App {
     /// it must not reach the other computer.
     fn fill_type(&mut self, ctx: &egui::Context, here: bool) {
         let held = ctx.input(|i| !i.keys_down.is_empty() || i.modifiers.any() || i.pointer.any_down());
-        let ready = here && !held && crate::vault::is_unlocked();
+        let ready = here && !held && !self.asks_to_quit && crate::vault::is_unlocked();
         let Some(b) = self.logins.fill.as_mut().filter(|b| ready && matches!(b.stage, Stage::Ready { .. })) else { return };
         let Ok(Target { link, .. }) = b.target else { return };
         let Stage::Ready { fill, from } = std::mem::replace(&mut b.stage, Stage::Choosing) else { return };
