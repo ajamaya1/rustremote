@@ -142,6 +142,22 @@ mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetIconInfo;
 
     #[test]
+    fn each_window_has_its_own() {
+        let c = Cursor { w: 1, h: 1, hot_x: 0, hot_y: 0, pixels: vec![0], mask: vec![true] };
+        let shown = |w: HWND| active().iter().find(|(x, _)| *x == w).map(|(_, c)| *c);
+        let (a, b) = (NativeCursor::new(&c, 1.0).unwrap(), NativeCursor::new(&c, 1.0).unwrap());
+        // No windows have these handles, so nothing on screen changes.
+        a.show(-11);
+        b.show(-12);
+        assert_eq!((shown(-11), shown(-12)), (Some(a.handle), Some(b.handle)));
+        // One session drawing again leaves the pointer over the other alone.
+        release(-11);
+        assert_eq!((shown(-11), shown(-12)), (None, Some(b.handle)));
+        drop(b);
+        assert_eq!(shown(-12), None);
+    }
+
+    #[test]
     fn keeps_shape_and_hotspot() {
         let c = Cursor { w: 4, h: 2, hot_x: 3, hot_y: 1, pixels: vec![0x112233; 8], mask: vec![true, false, true, true, true, true, true, true] };
         let (px, w, h) = pixels(&c, 1.0);
