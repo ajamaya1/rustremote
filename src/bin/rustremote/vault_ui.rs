@@ -33,6 +33,14 @@ pub fn take_notice() -> Option<String> {
     NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
+/// Locks the vault. If an edit couldn't be saved, that is told after the next
+/// unlock.
+fn save_and_lock(g: &mut Option<Vault>) {
+    if let Err(e) = vault::lock_in(g) {
+        *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Your last edit was lost: it couldn't be saved when the vault locked ({e:#})."));
+    }
+}
+
 /// How long nobody used the app: the longer of the two clocks. A calendar clock
 /// that was set back says nothing.
 fn idle_time(running: Duration, last_seen: SystemTime, now: SystemTime) -> Duration {
@@ -108,7 +116,7 @@ pub fn watch_windows_lock(ctx: egui::Context) {
         if winsec::workstation_locked() {
             let mut g = vault::guard();
             if g.as_ref().is_some_and(|v| v.lock_with_windows()) {
-                *g = None;
+                save_and_lock(&mut g);
                 drop(g);
                 audit::log("vault.locked", if cfg!(windows) { "reason=windows-locked" } else { "reason=screen-locked" });
                 ctx.request_repaint();
@@ -579,7 +587,7 @@ impl VaultGate {
         let minutes = vault::with(|v| v.auto_lock_minutes()).unwrap_or(0);
         if minutes > 0 {
             if idle_time(self.last_activity.elapsed(), self.last_seen, SystemTime::now()) >= Duration::from_secs(minutes as u64 * 60) {
-                vault::lock();
+                save_and_lock(&mut vault::guard());
                 audit::log("vault.locked", "reason=idle");
                 self.go_locked();
                 return true;
@@ -600,7 +608,7 @@ impl VaultGate {
     /// Lock immediately (e.g. from a menu).
     #[allow(dead_code)]
     pub fn lock_now(&mut self) {
-        vault::lock();
+        save_and_lock(&mut vault::guard());
         self.go_locked();
     }
 
@@ -743,7 +751,7 @@ pub fn settings_section(ui: &mut egui::Ui) {
         None => false,
     };
     if lock {
-        *guard = None;
+        save_and_lock(&mut guard);
         audit::log("vault.locked", "reason=manual");
     }
 }
@@ -836,7 +844,6 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
     let name = if cfg!(windows) { "Lock the vault when Windows is locked" } else { "Lock the vault when the screen is locked" };
     let r = ui.add_enabled_ui(!policy.lock_with_windows, |ui| theme::switch_row(ui, name, "Open sessions keep running.", &mut lw)).inner;
     if r.on_disabled_hover_text(MANAGED).changed() {
-        audit::log("vault.lock_with_windows", if lw { "enabled=yes" } else { "enabled=no" });
         if let Err(e) = v.set_lock_with_windows(lw) {
             st.msg = Some((format!("{e:#}"), true));
         }
@@ -853,11 +860,11 @@ fn auto_lock(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, max: Option<u3
         1 => "1 minute".to_string(),
         m => format!("{m} minutes"),
     };
-    let mut about = max.map_or("When nobody uses RustRemote.".to_string(), |m| format!("Your organization allows up to {m} minutes."));
+    let mut about = max.map_or("When nobody uses the app.".to_string(), |m| format!("Your organization allows up to {m} minutes."));
     if now == 0 || now > 15 {
         about.push_str(" Security guidelines recommend 15 minutes or less.");
     }
-    let mut picked = false;
+    let (mut picked, mut logged) = (false, false);
     let wide = if st.other_minutes { 210.0 } else { 150.0 };
     theme::row(ui, "Auto-lock after", &about, 300.0, |ui| {
         theme::pick_box(ui, "Auto-lock after", &if st.other_minutes { "Other".into() } else { words(now) }, wide, |ui| {
@@ -878,7 +885,7 @@ fn auto_lock(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, max: Option<u3
             let r = theme::number(ui, &mut m, 1..=max.unwrap_or(1440), "Minutes", "", 80.0);
             // Written to the log once, not with every digit.
             if r.lost_focus() {
-                audit::log("vault.auto_lock", &format!("minutes={m}"));
+                logged = true;
             }
             r.on_hover_text("Minutes");
         }
@@ -886,9 +893,10 @@ fn auto_lock(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, max: Option<u3
     if m != now {
         if let Err(e) = v.set_auto_lock_minutes(m) {
             st.msg = Some((format!("{e:#}"), true));
-        } else if picked {
-            audit::log("vault.auto_lock", &format!("minutes={m}"));
         }
+    }
+    if logged || picked {
+        v.log_auto_lock();
     }
 }
 
@@ -1079,9 +1087,9 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
     ui.add_space(4.0);
     theme::wrap(ui);
     theme::small(ui, if none {
-        "Add one to unlock with your face, fingerprint or PIN instead of typing. It comes up by itself when RustRemote starts and when you come back after a lock."
+        "Add one to unlock with your face, fingerprint or PIN instead of typing. It comes up by itself when the app starts and when you come back after a lock."
     } else {
-        "It comes up by itself when RustRemote starts and when you come back after a lock."
+        "It comes up by itself when the app starts and when you come back after a lock."
     });
     ui.add_space(4.0);
     if let (Some(why), true) = (passkey::unavailable(), none) {
@@ -1575,7 +1583,7 @@ mod tests {
             let bytes = std::fs::read(f.path()).unwrap();
             assert!(!bytes.windows(pw.len()).any(|w| w == pw.as_bytes()), "password found in {:?}", f.path());
         }
-        vault::lock();
+        vault::lock().unwrap();
 
         // A vault without a lock: made with a click, then open at the next start.
         // (On a Mac this would write to the real keychain.)
@@ -1602,10 +1610,10 @@ mod tests {
         let code = gate.code.clone().unwrap();
         assert!(submit(&ctx, &mut gate).is_some(), "no lock: {:?}", gate.error);
         assert_eq!(vault::with(|v| v.lock_off()), Some(true));
-        vault::lock();
+        vault::lock().unwrap();
         let mut gate = VaultGate::new();
         assert!(submit(&ctx, &mut gate).is_some(), "opens by itself: {:?}", gate.error);
-        vault::lock();
+        vault::lock().unwrap();
         assert!(Vault::open(&dir2, &code).is_ok(), "the recovery code opens it too");
         }
 

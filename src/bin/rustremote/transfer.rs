@@ -96,7 +96,7 @@ fn read_export(path: &Path, pw: &str, code: Option<&str>) -> Result<Import> {
     let mut bytes = Vec::new();
     std::fs::File::open(path).and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut bytes)).with_context(ctx)?;
     if bytes.len() as u64 > MAX_FILE {
-        bail!("That file is too large to be a RustRemote export.");
+        bail!("That file is too large to be an export of this app.");
     }
     // The master password of a copied vault may be a recovery code typed loosely.
     vault::open_export(&bytes, pw, code).or_else(|e| match as_code(pw).filter(|c| **c != pw) {
@@ -204,7 +204,7 @@ impl Transfer {
                 Step::Exported(path, passwords) => {
                     theme::announce(&ui.label("Export saved."));
                     theme::quiet(ui, path.display().to_string());
-                    ui.label("On the other computer: install RustRemote, create a vault, then choose Settings, Import.");
+                    ui.label("On the other computer: install this app, create a vault, then choose Settings, Import.");
                     if *passwords {
                         theme::small(ui, "The file contains your passwords, encrypted. Delete it once you no longer need it.");
                     }
@@ -310,13 +310,13 @@ impl Transfer {
         let d = if let Some(f) = frame { d.set_parent(f) } else { d };
         match what {
             Pick::Open => {
-                let picked = d.set_title("Import from").add_filter("RustRemote export or vault", &[EXT, "rrv", "bak"]).add_filter("All files", &["*"]).pick_file();
+                let picked = d.set_title("Import from").add_filter("Export or vault", &[EXT, "rrv", "bak"]).add_filter("All files", &["*"]).pick_file();
                 if let Some(p) = picked {
                     self.step = Some(Step::ImportPassword(p, Secret::default(), None));
                 }
             }
             Pick::Save => {
-                let picked = d.set_title("Export to").add_filter("RustRemote export", &[EXT]).set_file_name(format!("RustRemote.{EXT}")).save_file();
+                let picked = d.set_title("Export to").add_filter("Export", &[EXT]).set_file_name(format!("RustRemote.{EXT}")).save_file();
                 if let Some(p) = picked {
                     self.start_export(p, ctx);
                 }

@@ -13,6 +13,9 @@ use crate::{fonts, store};
 
 // ---------------------------------------------------------------- colours
 
+/// The app's name wherever a screen says it.
+pub const NAME: &str = "RustRemote";
+
 const fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
@@ -439,15 +442,11 @@ pub enum Icon {
     Home,
     Power,
     Sync,
-    /// For Windows 365, on Windows only so far.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Lock,
     Full,
     Window,
     Bolt,
     Eye,
-    /// For Windows 365, on Windows only so far.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Back,
     Finger,
     Check,
@@ -1732,7 +1731,6 @@ pub fn tool_gap(ui: &mut Ui) {
     ui.add_space(12.0);
 }
 /// An icon beside text, only to look at.
-#[cfg(windows)]
 pub fn icon(ui: &mut Ui, icon: Icon) {
     let (rect, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
     icon.paint(ui.painter(), rect.center(), 14.0, of(ui.ctx()).text2);
@@ -1783,7 +1781,7 @@ pub fn small_title(ui: &mut Ui, text: &str) {
 
 /// The app's name in the title bar.
 pub fn title_text(ui: &Ui, x: f32, y: f32) {
-    line_at(ui, x, y, "RustRemote", FontId::proportional(12.0), of(ui.ctx()).text2, 200.0);
+    line_at(ui, x, y, NAME, FontId::proportional(12.0), of(ui.ctx()).text2, 200.0);
 }
 
 pub fn version(ui: &mut Ui) {
@@ -1890,6 +1888,9 @@ mod tests {
             ("vault_ui.rs", include_str!("vault_ui.rs")),
             ("transfer.rs", include_str!("transfer.rs")),
             ("cloudpc.rs", include_str!("cloudpc.rs")),
+            ("cloudpc_mac.rs", include_str!("cloudpc_mac.rs")),
+            ("cloud_rules.rs", include_str!("cloud_rules.rs")),
+            ("nearby.rs", include_str!("nearby.rs")),
             ("rdp_embed.rs", include_str!("rdp_embed.rs")),
             ("rdp_iron.rs", include_str!("rdp_iron.rs")),
             ("vnc_tab.rs", include_str!("vnc_tab.rs")),

@@ -26,7 +26,7 @@ Scroll back with the mouse wheel, or Shift+Page Up / Page Down.
 ## Options
 
 - **Key file**
-- **Jump host**: go through another server first. Your saved password isn't used then: you type each password in the terminal yourself
+- **Jump host**: go through another server first. Your saved password isn't used then: you type each password in the terminal yourself. The jump host has to meet the same safety settings as the server: no old, weak algorithms unless you tick the box for them
 - **Port forwards**: one per line, such as `L 8080:localhost:80`, `R 9000:localhost:9000` or `D 1080`
 - **tmux session**: your shell and programs survive a dropped connection (tmux must be on the server)
 - **Remote command**: run this instead of a normal shell (not with tmux)

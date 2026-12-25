@@ -186,6 +186,28 @@ fn devices() -> Net {
     Net::On(vec![d("laptop", "100.64.0.12", Protocol::Rdp, true), d("nas", "100.64.0.20", Protocol::Ssh, false)])
 }
 
+fn found() -> crate::nearby::Nearby {
+    let f = |name: &str, last, kind, port| rustremote::nearby::Found { name: name.into(), ip: std::net::Ipv4Addr::new(192, 0, 2, last), port, kind };
+    use rustremote::tailnet::Kind;
+    crate::nearby::Nearby::pretend(vec![f("Studio Mac", 21, Kind::Vnc, 5900), f("Studio Mac", 21, Kind::Ssh, 22), f("raspberry", 34, Kind::Ssh, 22)])
+}
+
+/// A Windows 365 tab as far as it can be drawn without a web page.
+#[cfg(any(windows, target_os = "macos"))]
+struct Web(crate::cloud_rules::Page);
+
+#[cfg(any(windows, target_os = "macos"))]
+impl TabSession for Web {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &TabHost) {
+        self.0.toolbar(ui, true, true);
+        crate::cloud_rules::waiting(ui, ui.available_rect_before_wrap(), "Opening Windows 365…");
+    }
+    fn status(&self) -> TabStatus {
+        self.0.status.borrow().clone()
+    }
+    fn disconnect(&mut self) {}
+}
+
 /// One picture: the scene is set, then the app is drawn until it stands still.
 struct Studio {
     app: App,
@@ -295,6 +317,18 @@ const SCENES: &[Scene] = &[
         s.open("Mac mini", TabStatus::Connected, Some("Live video"));
         s.open("Build box", TabStatus::Reconnecting("attempt 2".into()), None);
         s.app.active_tab = Some(1);
+    }),
+    ("on-this-network", 760.0, |s| {
+        s.pick("Office PC");
+        s.app.nearby = found();
+        let at = s.find("On this network");
+        s.click(at, egui::PointerButton::Primary);
+    }),
+    #[cfg(any(windows, target_os = "macos"))]
+    ("windows-365", 760.0, |s| {
+        s.open("Cloud desktop", TabStatus::Connecting, None);
+        s.app.tabs[0].inner = Box::new(Web(crate::cloud_rules::Page::new(&s.ctx)));
+        s.app.active_tab = Some(0);
     }),
     ("connection-ended", 760.0, |s| {
         s.open("Office PC", TabStatus::Closed(Some("The computer didn't answer. Is it on, and on this network?".into())), None);
@@ -415,7 +449,7 @@ fn pictures() {
                         Some(out) => s.save(&out.join(file)),
                         None => (0..3).for_each(|_| drop(s.frame(vec![]))),
                     }
-                    vault::lock();
+                    vault::lock().unwrap();
                 }
             }
         }
@@ -424,8 +458,9 @@ fn pictures() {
 
 /// The app in a real window, which takes its own picture: normal, maximized
 /// and full screen. `RUSTREMOTE_DATA_DIR=<empty folder> RR_SHOTS=<folder>
-/// cargo test --release real_window -- --ignored --test-threads=1`
-/// (one thread: a Mac wants its windows on the first one).
+/// cargo test --release real_window -- --ignored`. Not on a Mac: it wants its
+/// windows on the first thread, and tests never run there.
+#[cfg(windows)]
 #[test]
 #[ignore]
 fn real_window() {

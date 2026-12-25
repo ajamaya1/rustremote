@@ -4,7 +4,10 @@
 
 mod app;
 mod audit;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+mod cloud_rules;
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", path = "cloudpc_mac.rs")]
 mod cloudpc;
 #[cfg_attr(not(windows), path = "pty_unix.rs")]
 mod conpty;
@@ -13,6 +16,7 @@ mod fonts;
 mod launch;
 #[cfg(target_os = "macos")]
 mod macwindow;
+mod nearby;
 mod passkey;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
@@ -79,7 +83,7 @@ fn main() {
 }
 
 fn window_options() -> eframe::NativeOptions {
-    let viewport = egui::ViewportBuilder::default().with_title(concat!("RustRemote ", env!("CARGO_PKG_VERSION"))).with_inner_size([1150.0, 720.0]).with_min_inner_size([760.0, 480.0]);
+    let viewport = egui::ViewportBuilder::default().with_title(format!("{} {}", theme::NAME, env!("CARGO_PKG_VERSION"))).with_inner_size([1150.0, 720.0]).with_min_inner_size([760.0, 480.0]);
     // Title bar and taskbar (Explorer and the Start menu use the one in the exe).
     #[cfg(windows)]
     let viewport = match eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")) {
@@ -213,7 +217,7 @@ fn run_vnc_viewer(args: &[String]) -> Result<()> {
     eprintln!("Connected to \"{}\" ({}x{}): {}", info.name, info.width, info.height, session::describe(&info));
     let title = title.unwrap_or_else(|| info.name.clone());
     let pointer = info.tuning.pointer_interval;
-    let reconnect = session::connector_with(host, port, creds.username.clone(), creds.password.clone(), quality, allow_public, false, allow_old_login);
+    let reconnect = session::connector_with(host, port, creds.username.clone(), creds.password.clone(), quality, allow_public, false, allow_old_login, Default::default());
     let sess = session::start(stream, info, Some(reconnect))?;
     viewer::run(sess, &viewer::ViewerOptions { swap, clipboard, view_only, title }, pointer)
 }

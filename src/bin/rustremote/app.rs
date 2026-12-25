@@ -151,6 +151,7 @@ pub struct App {
     shown_tailscale: Option<crate::tailscale::State>,
     transfer: Transfer,
     tailscale: crate::tailscale::Tailscale,
+    nearby: crate::nearby::Nearby,
     #[cfg(windows)]
     last_frame: std::time::Instant,
     ctx: egui::Context,
@@ -268,6 +269,11 @@ fn found_by(s: &Session, lower: &str) -> bool {
     format!("{} {} {}", s.name, s.host, s.group).to_lowercase().contains(lower)
 }
 
+/// What people call this computer.
+fn pc() -> &'static str {
+    if on_windows() { "PC" } else { "Mac" }
+}
+
 /// Offer what only the Windows version has? (Tests draw the Mac's look on
 /// Windows too.)
 fn on_windows() -> bool {
@@ -287,7 +293,7 @@ const SHORT: usize = 24;
 const NEWS: Duration = Duration::from_secs(5);
 
 /// A session as text, to tell whether it was changed.
-fn json(s: &Session) -> String {
+fn json(s: &impl serde::Serialize) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
@@ -312,11 +318,13 @@ fn is_tailscale(host: &str) -> bool {
     host.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64)
 }
 
-/// Win32 handle of the main window, for hosting native controls (RDP).
+/// The main window (Windows) or its view (Mac), for hosting native controls
+/// (RDP, Windows 365).
 fn main_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match cc.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        Ok(RawWindowHandle::AppKit(h)) => h.ns_view.as_ptr() as isize,
         _ => 0,
     }
 }
@@ -330,6 +338,8 @@ impl App {
         vault_ui::watch_windows_lock(cc.egui_ctx.clone());
         // Real data arrives when the vault is unlocked (see VaultGate).
         crate::passkey::WINDOW.store(main_hwnd(cc), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(any(windows, target_os = "macos"))]
+        crate::cloudpc::finish_forgetting();
         let mut app = Self::with_window(cc.egui_ctx.clone(), main_hwnd(cc));
         app.look = look;
         #[cfg(windows)]
@@ -385,6 +395,7 @@ impl App {
             shown_tailscale: None,
             transfer: Transfer::default(),
             tailscale: Default::default(),
+            nearby: Default::default(),
             #[cfg(windows)]
             last_frame: std::time::Instant::now(),
             ctx,
@@ -454,27 +465,56 @@ impl App {
     }
 
     fn autosave_session(&mut self) {
-        let Some(s) = self.edit_session.clone() else { return };
-        let saved = self.store.sessions.iter().find(|x| x.id == s.id).map(json);
-        let worth = match &saved {
-            Some(old) => *old != json(&s) || !self.pw_buffer.is_empty(),
-            None => !s.host.trim().is_empty() && s.protocol != Protocol::CloudPc,
-        };
-        if worth {
+        if let Some(s) = self.unsaved_session() {
             self.save_session(&s);
         }
     }
 
     fn autosave_credential(&mut self) {
-        let Some(c) = self.edit_cred.clone() else { return };
+        if let Some(c) = self.unsaved_credential() {
+            self.save_credential(&c);
+        }
+    }
+
+    fn unsaved_session(&self) -> Option<Session> {
+        let s = self.edit_session.as_ref()?;
+        let worth = match self.store.sessions.iter().find(|x| x.id == s.id).map(json) {
+            Some(old) => old != json(s) || !self.pw_buffer.is_empty(),
+            None => !s.host.trim().is_empty() && s.protocol != Protocol::CloudPc,
+        };
+        worth.then(|| s.clone())
+    }
+
+    fn unsaved_credential(&self) -> Option<Credential> {
+        let c = self.edit_cred.as_ref()?;
         let typed = !self.pw_buffer.is_empty();
         let worth = match self.store.credential(&c.id) {
             Some(old) => typed || (&old.name, &old.username, &old.domain) != (&c.name, &c.username, &c.domain),
             None => typed || !c.username.trim().is_empty() || !c.domain.trim().is_empty() || c.name != Credential::default().name,
         };
-        if worth {
-            self.save_credential(&c);
-        }
+        worth.then(|| c.clone())
+    }
+
+    /// What `autosave` would save now, for a vault that locks by itself.
+    fn draft(&self) -> Option<crate::vault::Draft> {
+        let mut d = crate::vault::Draft::default();
+        let key = match self.selection {
+            Selection::Session(_) => {
+                d.session = Some(self.unsaved_session()?);
+                d.session.as_ref().filter(|s| s.credential_id.is_none()).map(|s| secrets::session_key(&s.id))
+            }
+            Selection::Credential(_) => {
+                d.credential = Some(self.unsaved_credential()?);
+                d.credential.as_ref().map(|c| secrets::credential_key(&c.id))
+            }
+            Selection::Settings if json(&self.edit_settings) != json(&self.store.settings) => {
+                d.settings = Some(self.edit_settings.clone());
+                None
+            }
+            _ => return None,
+        };
+        d.password = key.filter(|_| !self.pw_buffer.is_empty()).map(|k| (k, self.pw_buffer.clone().into()));
+        Some(d)
     }
 
     /// The session as it is now: unsaved edits of it are saved first. A host
@@ -510,7 +550,7 @@ impl App {
                 }
             }
         }
-        if self.selection == Selection::Settings {
+        if json(&self.edit_settings) == json(&self.store.settings) {
             self.edit_settings = store.settings.clone();
         }
         self.store = store;
@@ -635,6 +675,10 @@ impl App {
                             i
                         }
                         None => {
+                            // On Windows the option is for sessions in a window of their own.
+                            if cfg!(not(windows)) && s.protocol == Protocol::Rdp && s.rdp.fullscreen {
+                                self.set_focus_mode(true);
+                            }
                             self.tabs.push(tab);
                             self.tabs.len() - 1
                         }
@@ -666,10 +710,10 @@ impl App {
             Protocol::Rdp => Box::new(crate::rdp_embed::RdpTab::new(s, c)?),
             Protocol::Vnc => Box::new(crate::vnc_tab::VncTab::start(s, c, &self.ctx)),
             Protocol::Ssh => Box::new(crate::term_tab::SshTab::start(s, c, &self.ctx)?),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Protocol::CloudPc => Box::new(crate::cloudpc::CloudTab::new(s, &self.ctx)),
-            #[cfg(not(windows))]
-            Protocol::CloudPc => anyhow::bail!("Windows 365 tabs are only in the Windows version so far. On this computer, use Windows App or open https://windows.cloud.microsoft in a browser."),
+            #[cfg(not(any(windows, target_os = "macos")))]
+            Protocol::CloudPc => anyhow::bail!("Windows 365 tabs are only in the Windows and Mac versions. On this computer, use Windows App or open https://windows.cloud.microsoft in a browser."),
         })
     }
 
@@ -950,6 +994,10 @@ impl App {
     /// Check for updates, download, then restart into the new version.
     fn update_button(&mut self, ui: &mut egui::Ui) {
         use crate::update::State;
+        if rustremote::policy::get().no_update_check {
+            theme::small(ui, "Updates come from your organization");
+            return;
+        }
         let ctx = ui.ctx().clone();
         let tool = |icon, text: &'static str| Button::new(Kind::Quiet, text).icon(icon).lesser();
         match self.updater.state() {
@@ -1149,6 +1197,9 @@ impl App {
             State::NeedsLogin => theme::note(ui, |ui| {
                 theme::small(ui, "Open the Tailscale app and sign in to see your computers here.");
             }),
+            State::Stuck => theme::note(ui, |ui| {
+                theme::small(ui, "Tailscale isn't answering. Restart the Tailscale app. This list keeps trying.");
+            }),
             State::On(devices) if devices.is_empty() => theme::note(ui, |ui| {
                 theme::small(ui, "No other computers yet.");
             }),
@@ -1274,6 +1325,12 @@ impl App {
         }
 
         menus |= self.tailscale_list(ui, actions);
+        let (chosen, menu) = self.nearby.list(ui, q);
+        menus |= menu;
+        actions.extend(chosen.map(|c| match c {
+            crate::nearby::Chosen::Connect(s) => Action::Connect(s),
+            crate::nearby::Chosen::Save(s) => Action::EditNew(s),
+        }));
 
         let on = |c: &Credential| self.active_tab.is_none() && self.selection == Selection::Credential(c.id.clone());
         let any = self.store.credentials.iter().any(on);
@@ -1530,11 +1587,11 @@ impl App {
             if self.status.1 && !self.status.0.is_empty() {
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 4)).show(ui, |ui| self.message(ui));
             }
-            // Native session windows (RDP) would cover egui dialogs; step
+            // Native session windows (RDP, Windows 365) would cover egui dialogs; step
             // aside while one is open.
             let overlay = self.covered(ctx);
             let tab = &mut self.tabs[i];
-            if overlay && cfg!(windows) && matches!(tab.session.protocol, Protocol::Rdp | Protocol::CloudPc) {
+            if overlay && ((cfg!(windows) && tab.session.protocol == Protocol::Rdp) || tab.session.protocol == Protocol::CloudPc) {
                 tab.inner.hidden();
                 // Keep the area reserved so the layout doesn't jump.
                 let rect = ui.available_rect_before_wrap();
@@ -1574,7 +1631,7 @@ impl App {
                         ui.add_space((ui.available_height() * 0.26).max(24.0));
                         ui.vertical_centered(|ui| {
                             ui.spacing_mut().item_spacing.y = 8.0;
-                            theme::title(ui, "Welcome to RustRemote");
+                            theme::title(ui, &format!("Welcome to {}", theme::NAME));
                             ui.label("Pick a session on the left, or create a new one.");
                             ui.label("Double-click a session to connect.");
                             ui.add_space(8.0);
@@ -1751,17 +1808,14 @@ impl App {
         }
         let before = s.protocol;
         f.field(ui, "Protocol", true, |ui, w| {
-            let can = on_windows() || cloud;
+            let can = cfg!(any(windows, target_os = "macos")) || cloud;
             let options = [
                 (Protocol::Rdp, "RDP", "Windows PCs", true),
                 (Protocol::Vnc, "VNC", "Mac and Linux screens", true),
                 (Protocol::Ssh, "SSH", "A terminal", true),
-                (Protocol::CloudPc, "Windows 365", if can { "A Cloud PC from your work or school" } else { "Windows only for now" }, can),
+                (Protocol::CloudPc, "Windows 365", if can { "A Cloud PC from your work or school" } else { "Windows and Mac only for now" }, can),
             ];
             theme::choice(ui, "Protocol", &mut s.protocol, &options, w);
-            if mac && !can {
-                theme::small(ui, "Windows 365: Windows only for now");
-            }
         });
         if before != s.protocol && s.port == before.default_port() {
             s.port = s.protocol.default_port();
@@ -1841,9 +1895,7 @@ impl App {
                 let room = if has_pw { forget.wide(ui) + 8.0 } else { 0.0 };
                 let hint = if has_pw { "Saved, type to replace" } else { "Not saved: you'll be asked" };
                 theme::password(ui, &mut self.pw_buffer, "Password", hint, w - room, &mut self.show_pw);
-                if has_pw && ui.add(forget).on_hover_text("Remove the saved password").clicked() {
-                    secrets::delete(key);
-                    self.pw_cache.remove(key);
+                if has_pw && ui.add(forget).on_hover_text("Remove the saved password").clicked() && self.forget_password(key) {
                     self.info("Saved password removed.");
                 }
             });
@@ -1852,22 +1904,38 @@ impl App {
 
     fn cloud_options(&mut self, ui: &mut egui::Ui, s: &mut Session, is_saved: bool) {
         let o = &mut s.cloud;
-        let kept = !rustremote::policy::get().no_saved_passwords;
-        ui.add_enabled_ui(kept, |ui| {
-            theme::switch_row(ui, "Stay signed in on this PC", if o.stay_signed_in { "Kept by Microsoft Edge for your Windows account, outside the encrypted vault." } else { "Off: you sign in each time, and nothing is kept on this PC." }, &mut o.stay_signed_in)
-        })
-        .inner
-        .on_disabled_hover_text(MANAGED);
-        ui.add_enabled_ui(kept && o.stay_signed_in, |ui| theme::switch_row(ui, "Use my Windows account", "The work account you're signed in to Windows with.", &mut o.windows_account));
-        #[cfg(windows)]
-        if is_saved && crate::cloudpc::has_profile(&s.id) && theme::button(ui, Kind::Normal, "Forget the sign-in").clicked() {
-            if crate::cloudpc::forget(&s.id) {
-                self.info("The saved sign-in was removed.");
-            } else {
-                self.error("Close the Windows 365 tab first, wait a few seconds, then try again.");
+        let allowed = !rustremote::policy::get().no_saved_passwords;
+        #[cfg(any(windows, target_os = "macos"))]
+        let able = crate::cloudpc::can_keep();
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let able = false;
+        let about = match (able, o.stay_signed_in) {
+            (false, _) => "Needs macOS 14 or newer.".to_string(),
+            (_, false) => format!("Off: you sign in each time, and nothing is kept on this {}.", pc()),
+            (_, true) if on_windows() => "Kept by Microsoft Edge for your Windows account, outside the encrypted vault.".into(),
+            (_, true) => "Kept by macOS for your Mac account, outside the encrypted vault.".into(),
+        };
+        let r = ui.add_enabled_ui(allowed && able, |ui| theme::switch_row(ui, &format!("Stay signed in on this {}", pc()), &about, &mut o.stay_signed_in)).inner;
+        if !allowed {
+            r.on_disabled_hover_text(MANAGED);
+        }
+        if on_windows() {
+            ui.add_enabled_ui(allowed && o.stay_signed_in, |ui| theme::switch_row(ui, "Use my Windows account", "The work account you're signed in to Windows with.", &mut o.windows_account));
+        } else {
+            ui.add_space(8.0);
+            theme::small(ui, "Passkeys, security keys, microphone, camera and file transfer don't work in this tab. Use Microsoft's Windows App for those.");
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if is_saved && crate::cloud_rules::has_profile(&s.id) {
+            ui.add_space(8.0);
+            if theme::button(ui, Kind::Normal, "Forget the sign-in").clicked() {
+                match crate::cloudpc::forget(&s.id) {
+                    Ok(done) => self.info(done),
+                    Err(why) => self.error(why),
+                }
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = is_saved;
     }
 
@@ -1889,7 +1957,7 @@ impl App {
         if win && self.store.settings.rdp_engine == RdpEngine::FreeRdp {
             theme::switch_row(ui, "H.264 graphics", "Far less data. Needs FreeRDP built with H.264.", &mut r.h264);
         }
-        ui.add_enabled_ui(win, |ui| theme::switch_row(ui, "Full screen", if win { "" } else { ONLY_WINDOWS }, &mut r.fullscreen));
+        theme::switch_row(ui, "Full screen", "", &mut r.fullscreen);
         ui.add_enabled_ui(!win || !r.fullscreen, |ui| {
             theme::row(ui, if win { "Window size" } else { "Fixed size" }, "Width and height in pixels. Empty = automatic.", 190.0, |ui| {
                 theme::number(ui, &mut r.height, 0..=8192, "Height", "auto", 82.0);
@@ -1958,6 +2026,16 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Removes a saved password. If that fails, says so: it is still there.
+    fn forget_password(&mut self, key: &str) -> bool {
+        self.pw_cache.remove(key);
+        let r = secrets::delete(key);
+        if let Err(e) = &r {
+            self.error(format!("The saved password couldn't be removed, so it is still there: {e:#}"));
+        }
+        r.is_ok()
     }
 
     /// Saves the typed password, if any. On failure says why, so that the
@@ -2096,21 +2174,23 @@ impl App {
             return (false, false);
         }
         let key = secrets::credential_key(&c.id);
-        secrets::delete(&key);
+        if !self.forget_password(&key) {
+            return (false, false);
+        }
         // Or "Remember password" would save it for a credential that is gone.
         if self.prompt.as_ref().is_some_and(|p| p.remember_key.as_deref() == Some(&key)) {
             self.prompt = None;
         }
         audit::log("credential.deleted", &format!("credential={}", c.id));
-        self.pw_cache.remove(&key);
         self.store.credentials.retain(|x| x.id != c.id);
         for s in &mut self.store.sessions {
             if s.credential_id.as_deref() == Some(&c.id) {
                 s.credential_id = None;
             }
         }
-        self.save_store();
-        self.info(format!("Deleted credential \"{}\"", c.name));
+        if self.save_store() {
+            self.info(format!("Deleted credential \"{}\"", c.name));
+        }
         actions.push(Action::Select(Selection::None));
         (true, false)
     }
@@ -2168,11 +2248,11 @@ impl App {
     fn engine_settings(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Where sessions open");
         if !on_windows() {
-            ui.add_enabled_ui(false, |ui| theme::switch_row(ui, "Tabs inside RustRemote", "Separate windows are Windows only for now.", &mut true));
+            ui.add_enabled_ui(false, |ui| theme::switch_row(ui, "Tabs in this window", "Separate windows are Windows only for now.", &mut true));
             theme::line(ui);
             return;
         }
-        theme::switch_row(ui, "Tabs inside RustRemote", "Off: in separate windows. Live video and Windows 365 always open in a tab.", &mut self.edit_settings.open_in_tabs);
+        theme::switch_row(ui, "Tabs in this window", "Off: in separate windows. Live video and Windows 365 always open in a tab.", &mut self.edit_settings.open_in_tabs);
         theme::line(ui);
         let windows = self.edit_settings.rdp_engine == RdpEngine::Windows;
         let mstsc = crate::winrdp::mstsc_path();
@@ -2254,13 +2334,14 @@ impl App {
             self.prompt = None;
         } else if go {
             let mut p = self.prompt.take().unwrap();
+            let mut failed = None;
             if p.remember {
                 if let Some(key) = &p.remember_key {
                     match secrets::set(key, &p.password) {
                         Ok(()) => {
                             self.pw_cache.insert(key.clone(), true);
                         }
-                        Err(e) => self.error(format!("{e:#}")),
+                        Err(e) => failed = Some(format!("The password wasn't saved: {e:#}")),
                     }
                 }
             }
@@ -2273,6 +2354,9 @@ impl App {
                 password: std::mem::take(&mut p.password),
             };
             self.launch(&p.session, creds);
+            if let Some(e) = failed.filter(|_| !self.status.1) {
+                self.error(e); // not hidden by "Opened ..."
+            }
         }
     }
 
@@ -2395,19 +2479,21 @@ impl App {
                 if let Some(i) = self.tab_of(&id) {
                     self.close_tab(i);
                 }
-                let key = secrets::session_key(&id);
-                secrets::delete(&key);
-                #[cfg(windows)]
-                crate::cloudpc::forget(&id);
-                audit::log("session.deleted", &format!("session={id}"));
-                self.pw_cache.remove(&key);
                 if self.prompt.as_ref().is_some_and(|p| p.session.id == id) {
                     self.prompt = None; // or it would still connect
                 }
+                // Without the session there would be no way left to remove it.
+                if !self.forget_password(&secrets::session_key(&id)) {
+                    return;
+                }
+                #[cfg(any(windows, target_os = "macos"))]
+                crate::cloudpc::forget_deleted(&id);
+                audit::log("session.deleted", &format!("session={id}"));
                 self.store.sessions.retain(|s| s.id != id);
                 self.edit_session = None; // nothing left to save
-                self.save_store();
-                self.info("Session deleted.");
+                if self.save_store() {
+                    self.info("Session deleted.");
+                }
                 self.select(Selection::None);
             }
         }
@@ -2574,6 +2660,8 @@ impl App {
             ctx.request_repaint();
         }
         self.folder_window(ctx);
+        // The vault can lock while the window isn't being drawn.
+        crate::vault::with(|v| v.set_draft(self.draft()));
 
         // Keep connection status/timers fresh.
         if !self.connections.is_empty() || !self.tabs.is_empty() {
@@ -2654,7 +2742,8 @@ mod tests {
         }
         let dir = store::data_dir();
         std::fs::create_dir_all(&dir).unwrap();
-        vault::install(Vault::create(&dir, &store::new_id().repeat(2), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap());
+        let password = store::new_id().repeat(2);
+        vault::install(Vault::create(&dir, &password, KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap());
         let mut app = App::with_window(egui::Context::default(), 0);
         let s = Session { name: "a".into(), host: "old-host".into(), ..Session::default() };
         let id = s.id.clone();
@@ -2754,6 +2843,15 @@ mod tests {
         app.select(Selection::Settings);
         assert_eq!(app.edit_settings.freerdp_path, "p");
 
+        // So does a vault that locks by itself.
+        vault::with(|v| v.set_draft(app.draft()));
+        vault::lock().unwrap();
+        app.wipe();
+        vault::install(Vault::open(&dir, &password).ok().unwrap());
+        app.reload(Store::load().unwrap());
+        assert_eq!((app.edit_settings.freerdp_path.as_str(), app.store.settings.freerdp_path.as_str()), ("p", "p"));
+        assert!(app.draft().is_none(), "nothing is left to save");
+
         // An import replaces what an untouched editor shows.
         app.select(Selection::Session(id.clone()));
         let mut imported = app.store.clone();
@@ -2768,6 +2866,23 @@ mod tests {
         assert_eq!(saved(&app, &id).notes, "before update");
         assert!(app.status.1 && app.status.0.contains("nothing downloaded"), "{}", app.status.0);
 
+        // What a vault that locks by itself has to save.
+        app.select(Selection::None);
+        assert!(app.draft().is_none());
+        edit(&mut app, &|_| {});
+        assert!(app.draft().is_none(), "nothing was changed");
+        edit(&mut app, &|e| e.notes = "unsaved".into());
+        app.pw_buffer = "typed".into();
+        vault::with(|v| v.set_draft(app.draft()));
+        vault::lock().unwrap();
+        app.wipe();
+        assert!(app.pw_buffer.is_empty() && app.edit_session.is_none());
+        vault::install(Vault::open(&dir, &password).ok().unwrap());
+        app.store = Store::load().unwrap();
+        assert_eq!(saved(&app, &id).notes, "unsaved");
+        assert_eq!(secrets::get(&secrets::session_key(&id)).as_deref(), Some("typed"));
+        secrets::delete(&secrets::session_key(&id)).unwrap();
+
         // Locking forgets the queue.
         app.queue.push_back(stale);
         let store = app.store.clone();
@@ -2781,10 +2896,41 @@ mod tests {
         let now = saved(&app, &id).clone();
         open_fake_tab(&mut app, &now, "h");
 
+        // What can't be removed is said, and the session stays.
+        secrets::set(&secrets::session_key(&id), "secret").unwrap();
+        let block = dir.join(format!("{}.tmp", vault::VAULT_FILE));
+        std::fs::create_dir(&block).unwrap();
+        app.apply(Action::DeleteSession(id.clone()));
+        assert!(app.status.1 && app.status.0.contains("still there"), "{}", app.status.0);
+        assert!(app.store.sessions.iter().any(|s| s.id == id) && secrets::has(&secrets::session_key(&id)));
+        std::fs::remove_dir(&block).unwrap();
+        // A web sign-in that is still in use is removed once it's let go.
+        #[cfg(windows)]
+        let (web, held) = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let web = crate::cloud_rules::profile_dir(&id);
+            std::fs::create_dir_all(&web).unwrap();
+            let held = std::fs::OpenOptions::new().create(true).truncate(true).write(true).share_mode(0).open(web.join("cookies")).unwrap();
+            (web, held)
+        };
+        app.connect_with(saved(&app, &id).clone(), true);
+        open_fake_tab(&mut app, &now, "h");
+
         // Deleting a session closes its tab.
         app.apply(Action::DeleteSession(id.clone()));
         assert!(app.tabs.is_empty() && app.store.sessions.is_empty() && app.prompt.is_none());
-        vault::lock();
+        assert!(!app.status.1 && !secrets::has(&secrets::session_key(&id)), "{}", app.status.0);
+        #[cfg(windows)]
+        {
+            assert!(web.exists() && crate::cloud_rules::is_wiping(&id));
+            drop(held);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while (web.exists() || crate::cloud_rules::is_wiping(&id)) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            assert!(!web.exists() && !crate::cloud_rules::is_wiping(&id));
+        }
+        vault::lock().unwrap();
     }
 }
 

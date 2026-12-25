@@ -1,12 +1,14 @@
-//! Windows 365 Cloud PCs in a tab. Microsoft supports only Windows App and its
-//! web client for them, so this shows that web client in an embedded Microsoft
+//! Windows 365 Cloud PCs in a tab, on Windows (the Mac's is cloudpc_mac.rs,
+//! and cloud_rules.rs has what they share). Microsoft supports only Windows App
+//! and its web client for them, so this shows that web client in an embedded Microsoft
 //! Edge (WebView2). Sign-in, MFA and company rules are Microsoft's own pages;
 //! RustRemote never sees the password.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{anyhow, Result};
 use eframe::egui;
@@ -22,38 +24,51 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN};
 
-use crate::theme;
-use crate::store::{self, Session};
+use crate::cloud_rules::{self as rules, allowed, host_of, new_window, profile_dir, Click, NewWindow, Page, HOME};
+use crate::store::Session;
 use crate::tabs::{TabHost, TabSession, TabStatus};
 
-/// Microsoft's page with your Cloud PCs.
-pub const HOME: &str = "https://windows.cloud.microsoft/";
-
-/// Edge's files for one session: cookies (your sign-in) and cache.
-pub fn profile_dir(id: &str) -> PathBuf {
-    let base = match (std::env::var_os("RUSTREMOTE_DATA_DIR"), std::env::var_os("LOCALAPPDATA")) {
-        (None, Some(d)) => PathBuf::from(d).join("RustRemote"),
-        _ => store::data_dir(),
-    };
-    base.join("web").join(crate::winrdp::file_id(id))
+/// Edge can always keep a sign-in.
+pub fn can_keep() -> bool {
+    true
 }
 
-/// Forgets a saved sign-in. False if Edge still has the files open.
-pub fn forget(id: &str) -> bool {
+/// Forgets a saved sign-in, and says how that went. Edge holds on to the files
+/// while the tab is open and for a few seconds after.
+pub fn forget(id: &str) -> Result<&'static str, &'static str> {
     let d = profile_dir(id);
-    !d.exists() || std::fs::remove_dir_all(&d).is_ok()
+    if d.exists() && std::fs::remove_dir_all(&d).is_err() {
+        return Err("Close the Windows 365 tab first, wait a few seconds, then try again.");
+    }
+    rules::wiped(id);
+    Ok("The saved sign-in was removed.")
 }
 
-/// Only encrypted pages may open in the tab.
-fn allowed(url: &str) -> bool {
-    url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) || url == "about:blank"
+/// The session was deleted: its sign-in goes as soon as Edge lets go of it.
+pub fn forget_deleted(id: &str) {
+    if forget(id).is_err() {
+        rules::wipe_later(id);
+        finish_forgetting();
+    }
 }
 
-/// "https://login.microsoftonline.com/x?y" -> "login.microsoftonline.com".
-fn host_of(url: &str) -> &str {
-    let rest = url.split_once("://").map_or("", |(_, r)| r);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    host.rsplit('@').next().unwrap_or("")
+/// Removes, in the background, what `forget_deleted` couldn't yet. What is
+/// left after two minutes is tried again at the next start.
+pub fn finish_forgetting() {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if rules::to_wipe().is_empty() || RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        for _ in 0..240 {
+            let left = rules::to_wipe().iter().filter(|id| forget(id).is_err()).count();
+            if left == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        RUNNING.store(false, Ordering::Release);
+    });
 }
 
 /// Reads a string that WebView2 allocated, and frees it.
@@ -73,30 +88,18 @@ fn take(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
 /// Lives on the window's thread only; WebView2 calls back there too. Nothing
 /// is borrowed while WebView2 is being called, as it may call straight back.
 struct Shared {
-    ctx: egui::Context,
-    status: RefCell<TabStatus>,
-    log: RefCell<Vec<String>>,
+    page: Page,
     controller: RefCell<Option<ICoreWebView2Controller>>,
-    url: RefCell<String>,
-    closed: Cell<bool>,
-    /// Whether the tab is on screen, for a view that is still being made.
-    visible: Cell<bool>,
+}
+
+impl std::ops::Deref for Shared {
+    type Target = Page;
+    fn deref(&self) -> &Page {
+        &self.page
+    }
 }
 
 impl Shared {
-    fn log(&self, line: impl Into<String>) {
-        let mut l = self.log.borrow_mut();
-        l.push(line.into());
-        let excess = l.len().saturating_sub(200);
-        l.drain(..excess);
-        self.ctx.request_repaint();
-    }
-    fn fail(&self, why: String) {
-        self.log(why.clone());
-        if !matches!(*self.status.borrow(), TabStatus::Closed(_)) {
-            *self.status.borrow_mut() = TabStatus::Closed(Some(why));
-        }
-    }
     fn view(&self) -> Option<ICoreWebView2> {
         let c = self.controller.borrow().clone()?;
         // SAFETY: plain call on a live object.
@@ -106,6 +109,7 @@ impl Shared {
 
 pub struct CloudTab {
     sh: Rc<Shared>,
+    id: String,
     profile: PathBuf,
     /// Nothing stays on this PC: a private window, as in Edge.
     private: bool,
@@ -119,21 +123,14 @@ pub struct CloudTab {
 
 impl CloudTab {
     pub fn new(s: &Session, ctx: &egui::Context) -> Self {
-        let keep = s.cloud.stay_signed_in && !rustremote::policy::get().no_saved_passwords;
-        let sh = Shared {
-            ctx: ctx.clone(),
-            status: RefCell::new(TabStatus::Connecting),
-            log: RefCell::new(Vec::new()),
-            controller: RefCell::new(None),
-            url: RefCell::new(HOME.into()),
-            closed: Cell::new(false),
-            visible: Cell::new(true),
-        };
+        let private = rules::private(s, rustremote::policy::get());
+        let sh = Shared { page: Page::new(ctx), controller: RefCell::new(None) };
         Self {
             sh: Rc::new(sh),
+            id: s.id.clone(),
             profile: profile_dir(&s.id),
-            private: !keep,
-            windows_account: keep && s.cloud.windows_account,
+            private,
+            windows_account: !private && s.cloud.windows_account,
             started: false,
             shown: true,
             last: RECT::default(),
@@ -172,30 +169,16 @@ impl CloudTab {
     }
 
     fn toolbar(&self, ui: &mut egui::Ui) {
-        theme::tool_row(ui, |ui| {
-            let view = self.sh.view();
-            ui.add_enabled_ui(view.is_some(), |ui| {
-                // SAFETY: plain calls on a live object, on its own thread.
-                unsafe {
-                    if theme::icon_button(ui, theme::Icon::Back, "Back", false).clicked() {
-                        let _ = view.as_ref().map(|v| v.GoBack());
-                    }
-                    if theme::icon_button(ui, theme::Icon::Sync, "Load the page again", false).clicked() {
-                        let _ = view.as_ref().map(|v| v.Reload());
-                    }
-                    if theme::tool(ui, false, "My Cloud PCs").clicked() {
-                        let _ = view.as_ref().map(|v| v.Navigate(&HSTRING::from(HOME)));
-                    }
-                }
-            });
-            theme::tool_gap(ui);
-            // Shown so that nobody types a password into the wrong site.
-            theme::icon(ui, theme::Icon::Lock);
-            ui.label(host_of(&self.sh.url.borrow())).on_hover_text("The site you are on");
-            if self.private {
-                theme::small(ui, "Private: you sign in each time");
+        let view = self.sh.view();
+        let (Some(click), Some(v)) = (self.sh.toolbar(ui, view.is_some(), self.private), &view) else { return };
+        // SAFETY: plain calls on a live object, on its own thread.
+        let _ = unsafe {
+            match click {
+                Click::Back => v.GoBack(),
+                Click::Reload => v.Reload(),
+                Click::Home => v.Navigate(&HSTRING::from(HOME)),
             }
-        });
+        };
     }
 
     fn set_visible(&mut self, on: bool) {
@@ -273,12 +256,7 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
             &SourceChangedEventHandler::create(Box::new(move |view, _| {
                 if let (Some(sh), Some(v)) = (w.upgrade(), view) {
                     let url = take(|p| v.Source(p));
-                    let changed = host_of(&url) != host_of(&sh.url.borrow());
-                    *sh.url.borrow_mut() = url.clone();
-                    if changed {
-                        sh.log(format!("now at {}", host_of(&url)));
-                    }
-                    sh.ctx.request_repaint();
+                    sh.moved_to(url);
                 }
                 Ok(())
             })),
@@ -291,15 +269,12 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
                     let mut ok = BOOL::default();
                     a.IsSuccess(&mut ok)?;
                     if ok.as_bool() {
-                        if *sh.status.borrow() == TabStatus::Connecting {
-                            *sh.status.borrow_mut() = TabStatus::Connected;
-                        }
+                        sh.loaded();
                     } else {
                         let mut why = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                         a.WebErrorStatus(&mut why)?;
                         sh.log(format!("the page did not load (error {})", why.0));
                     }
-                    sh.ctx.request_repaint();
                 }
                 Ok(())
             })),
@@ -314,14 +289,15 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
                 if let Ok(f) = a.WindowFeatures() {
                     f.HasSize(&mut popup)?;
                 }
-                if !allowed(&url) {
-                    a.SetHandled(BOOL::from(true))?;
-                } else if !popup.as_bool() {
-                    // A Cloud PC wants its own browser tab: use this one.
-                    a.SetHandled(BOOL::from(true))?;
-                    sh.log(format!("opening {} in this tab", host_of(&url)));
-                    v.Navigate(&HSTRING::from(url))?;
-                } // Small sign-in windows open as such: they talk to the page that opened them.
+                match new_window(&url, popup.as_bool()) {
+                    NewWindow::Block => a.SetHandled(BOOL::from(true))?,
+                    NewWindow::ThisTab => {
+                        a.SetHandled(BOOL::from(true))?;
+                        sh.log(format!("opening {} in this tab", host_of(&url)));
+                        v.Navigate(&HSTRING::from(url))?;
+                    }
+                    NewWindow::Popup => {}
+                }
                 Ok(())
             })),
             &mut token,
@@ -386,6 +362,11 @@ impl TabSession for CloudTab {
         ui.allocate_rect(rect, egui::Sense::hover());
         let px = |v: f32| (v * host.pixels_per_point).round() as i32;
         let bounds = RECT { left: px(rect.min.x), top: px(rect.min.y), right: px(rect.max.x), bottom: px(rect.max.y) };
+        if !self.started && rules::is_wiping(&self.id) {
+            finish_forgetting();
+            rules::waiting(ui, rect, "Removing the earlier sign-in…");
+            return;
+        }
         if !self.started {
             self.started = true;
             self.last = bounds;
@@ -407,10 +388,7 @@ impl TabSession for CloudTab {
                 }
                 self.set_visible(true);
             }
-            None => {
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Opening Windows 365…", egui::FontId::proportional(16.0), ui.visuals().text_color());
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-            }
+            None => rules::waiting(ui, rect, "Opening Windows 365…"),
         }
     }
 
@@ -450,40 +428,15 @@ impl Drop for CloudTab {
     }
 }
 
-/// Is there a kept sign-in for this session?
-pub fn has_profile(id: &str) -> bool {
-    Path::is_dir(&profile_dir(id))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store;
     use std::time::{Duration, Instant};
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, PeekMessageW, MSG, PM_REMOVE, WINDOW_EX_STYLE, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
-
-    #[test]
-    fn only_https_and_the_real_host_is_shown() {
-        assert!(allowed(HOME) && allowed("HTTPS://x/") && allowed("about:blank"));
-        for bad in ["http://windows.cloud.microsoft/", "file:///C:/x", "javascript:1", "ms-settings:", "", "https:/"] {
-            assert!(!allowed(bad), "{bad}");
-        }
-        assert_eq!(host_of("https://login.microsoftonline.com/a?b=https://x.y/"), "login.microsoftonline.com");
-        assert_eq!(host_of("https://login.microsoftonline.com@evil.example/a"), "evil.example");
-        assert_eq!(host_of("https://h.example?x=/y"), "h.example");
-    }
-
-    #[test]
-    fn an_imported_id_cannot_point_elsewhere() {
-        let web = profile_dir("abc").parent().unwrap().to_path_buf();
-        for bad in ["", "..", "..\\..", "C:\\Users", "\\\\host\\share", "a/../../b"] {
-            let d = profile_dir(bad);
-            assert_eq!(d.parent(), Some(web.as_path()), "{bad}");
-            assert!(d.file_name().is_some(), "{bad}");
-        }
-    }
 
     #[test]
     fn hiding_or_closing_the_tab_takes_the_keyboard_back() {
@@ -518,6 +471,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_sign_in_still_in_use_is_removed_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let id = store::new_id();
+        let d = profile_dir(&id);
+        std::fs::create_dir_all(&d).unwrap();
+        // Open for this process only, as Edge has its files.
+        let f = std::fs::OpenOptions::new().create(true).truncate(true).write(true).share_mode(0).open(d.join("Cookies")).unwrap();
+        assert!(forget(&id).is_err() && d.exists());
+        forget_deleted(&id);
+        assert!(rules::is_wiping(&id));
+        drop(f);
+        let t = Instant::now();
+        while d.exists() || rules::is_wiping(&id) {
+            assert!(t.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Real WebView2 under the hardened DLL rules, up to Microsoft's sign-in
     /// page. Needs internet; nothing is shown or typed.
     #[test]
@@ -548,7 +520,8 @@ mod tests {
                 let _ = DestroyWindow(parent);
             }
             let t = Instant::now();
-            while !forget(&s.id) {
+            forget_deleted(&s.id); // removed by itself once Edge lets go
+            while profile_dir(&s.id).exists() || rules::is_wiping(&s.id) {
                 assert!(t.elapsed() < Duration::from_secs(30), "Edge lets go of its files");
                 std::thread::sleep(Duration::from_millis(300));
             }

@@ -20,7 +20,8 @@ Login tips:
 - **Network**: **Auto**, **LAN (best quality)**, **Broadband / VPN**, **Cellular / high latency** or **Very slow (16-bit colour)**. The last two turn off wallpaper and animations.
 - **Reconnect automatically if the connection drops**
 - **Window size** (Mac: **Fixed size**). 0 × 0 means the default.
-- **Resize remote desktop with the window**
+- **Full screen**
+- **Resize with the window**
 - **Share clipboard**
 - **Play remote sound here**
 - **Admin / console session**
@@ -28,7 +29,7 @@ Login tips:
 - **Ignore certificate errors (not recommended)**
 - **RD Gateway** (for company gateways)
 - **Mac only:** **Allow PCs without Network Level Authentication (not recommended)**. Without it, a PC that doesn't offer this check never gets your password.
-- **Windows only:** **Full screen**, **Use all monitors**, **Extra FreeRDP args**, and H.264 graphics with FreeRDP.
+- **Windows only:** **Use all monitors**, **Extra FreeRDP args**, and H.264 graphics with FreeRDP.
 
 ## "Do you trust this PC?" (Mac)
 
