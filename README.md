@@ -1,6 +1,6 @@
 # LabCommander
 
-A remote-connection manager for Windows and macOS, written in Rust, with an iPad app on the same code. It is built to hold up on slow and high-latency links. The code, folders and packages use its first name, **RustRemote**, and so do the desktop builds until the rename is finished.
+A remote-connection manager for Windows and macOS, written in Rust, with an iPad app on the same code. It is built to hold up on slow and high-latency links. The code, folders and packages use its first name, **RustRemote**.
 
 | | Windows | Mac | iPad (branch `ipad`, being tested) |
 |---|---|---|---|

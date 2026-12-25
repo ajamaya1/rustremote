@@ -1,4 +1,3 @@
-<!-- pending: branch labcommander-name -->
 # LabCommander
 
 LabCommander keeps all your remote computers in one place, on **Windows** and **Mac**. An [iPad app](iPad) is in testing. Pick a computer, connect, and it opens in a tab.
@@ -12,7 +11,7 @@ It connects to:
 
 Your list and passwords are kept in one encrypted file, called [the vault](The-vault).
 
-LabCommander was called RustRemote. Some file and folder names still say RustRemote.
+LabCommander was called RustRemote. [What changed, and what still says RustRemote](New-name)
 
 ## Start here
 

@@ -393,7 +393,7 @@ fn build_config(p: &Params, sh: &Arc<Shared>, clipboard: bool, pictures: Picture
         .with_password(p.password.as_str())
         .with_client_build(0)
         .with_client_dir("C:\\Windows\\System32\\mstscax.dll")
-        .with_client_name("RustRemote")
+        .with_client_name(rustremote::NAME)
         .with_platform(MajorPlatformType::MACINTOSH)
         .with_keyboard_layout(0x409) // see Keys: characters a US keyboard lacks are sent as text
         .with_desktop_width(w)

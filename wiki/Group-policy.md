@@ -41,8 +41,8 @@ The "No lock" option isn't available when the auto-lock cap, the lock-with-Windo
 ## Silent install and removal (Windows)
 
 ```powershell
-msiexec /i RustRemote-<version>-x64.msi /qn /norestart
-msiexec /x RustRemote-<version>-x64.msi /qn /norestart
+msiexec /i LabCommander-<version>-x64.msi /qn /norestart
+msiexec /x LabCommander-<version>-x64.msi /qn /norestart
 ```
 
 ## If it doesn't work

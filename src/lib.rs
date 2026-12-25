@@ -4,9 +4,7 @@
 // So that code reads the same here as in the programs.
 extern crate self as rustremote;
 
-/// The app's name wherever people see it. Folders, the keychain, the registry
-/// and file formats keep the name they were made with.
-pub const NAME: &str = "RustRemote";
+include!("name.rs");
 
 /// A connection that was stopped for safety, with the reason. Trying again
 /// won't change it, so a session doesn't.

@@ -42,14 +42,14 @@ The release notes are a fixed line in the script. To list open hand tests, edit 
 |---|---|
 | `SHA256SUMS.txt` | Ed25519, with the release key (`SHA256SUMS.txt.sig`) |
 | Windows programs and MSI | None from this script (`release.ps1 -SignThumbprint` can add one) |
-| `RustRemote.app` | Ad hoc only |
+| `LabCommander.app` | Ad hoc only |
 
 `sign-sums.sh` refuses a key that doesn't match the public key in `src/bin/rustremote/update.rs`.
 
 The app's "Check for updates":
 
 1. reads the latest GitHub release and offers it only if it is newer, not a draft or prerelease;
-2. needs the exact file name for this computer (`RustRemote-<version>-x64.msi` or `-mac-arm64.zip`), so an old signed file can't pose as new;
+2. needs the exact file name for this computer (`LabCommander-<version>-x64.msi` or `-mac-arm64.zip`; up to 0.6.9 `RustRemote-…`, so every download is posted under both names, and the old Mac zip holds a `RustRemote.app`), so an old signed file can't pose as new;
 3. downloads with the system's `curl`, over HTTPS, only from GitHub's hosts, checking every redirect, with size limits;
 4. checks the signature on the hash list, then the file's hash;
 5. checks the hash again just before installing (Windows holds the file open; the Mac also runs `codesign --verify` and then swaps the app).

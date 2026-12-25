@@ -30,6 +30,7 @@
 **Looking after it**
 - [Mac menus and quitting](Mac-menus-and-quitting)
 - [Updates](Updates)
+- [New name](New-name)
 - [Import and export](Import-and-export)
 - [Group policy](Group-policy)
 - [Security](Security)
