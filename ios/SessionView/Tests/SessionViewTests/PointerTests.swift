@@ -242,7 +242,8 @@ private func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
         v.zoom(by: 0.01, around: .zero)
         #expect(v.frame.height <= 350.001)
         v.setView(CGSize(width: 1000, height: 750), fitArea: CGSize(width: 1000, height: 750), displayScale: 2)
-        #expect(v.frame.midX == 500)
+        // And it's back to normal once the keyboard closes.
+        #expect(v.isFitted && v.scale == 0.5)
     }
 
     @Test func turningTheIPadKeepsTheSpot() {

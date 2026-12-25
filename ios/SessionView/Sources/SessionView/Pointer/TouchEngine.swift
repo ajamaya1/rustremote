@@ -276,7 +276,8 @@ public struct TouchEngine: Sendable {
     }
 
     private mutating func track(_ p: CGPoint, _ time: TimeInterval) {
-        trail.append((p, time))
+        // Lifting a finger reports its last place again; that isn't slowing down.
+        if trail.last?.at != p { trail.append((p, time)) }
         trail.removeAll { time - $0.time > 0.1 }
     }
 

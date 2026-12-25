@@ -71,6 +71,8 @@ public struct Viewport: Equatable, Sendable {
         view = size
         fitArea = area
         displayScale = newScale
+        // Zoomed out to see everything above the keyboard, which has now gone.
+        if scale < minScale { isFitted = true }
         if isFitted {
             scale = fitScale
         } else if hadView {
