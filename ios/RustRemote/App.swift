@@ -29,7 +29,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
 
     /// A window of its own, so that it also covers sheets.
     func sceneWillResignActive(_ scene: UIScene) {
-        guard model.isOpen, cover == nil, let scene = scene as? UIWindowScene else { return }
+        guard model.isOpen || model.showsCode, cover == nil, let scene = scene as? UIWindowScene else { return }
         let w = UIWindow(windowScene: scene)
         w.windowLevel = .alert + 1
         w.rootViewController = UIHostingController(rootView: Cover())

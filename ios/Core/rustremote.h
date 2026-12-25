@@ -47,6 +47,18 @@ RrReply rr_vault_remove_passkey(size_t index);
 RrReply rr_vault_set_auto_lock(uint32_t minutes);
 void rr_vault_lock(void);
 
+// Looking after the vault (src/ffi_vault.rs)
+RrReply rr_vault_password_problem(RrStr password, bool for_file);
+RrReply rr_vault_check(RrStr password);                       // slow
+RrReply rr_vault_change_password(RrStr old, RrStr password);  // slow
+RrReply rr_vault_new_code(void);
+RrReply rr_vault_use_code(RrStr code);                        // slow
+RrReply rr_vault_require_passkey(RrStr password, RrStr code);  // slow
+RrReply rr_vault_stop_requiring_passkey(RrStr password);      // slow
+RrReply rr_security_log(void);
+void rr_vault_note_backups(bool on);
+RrReply rr_export(bool with_passwords, RrStr master, RrStr password);  // slow; the body is the file
+
 // Sessions and shared logins
 RrReply rr_sessions(void);
 RrReply rr_session_save(RrStr json, RrStr password);

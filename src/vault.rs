@@ -730,7 +730,7 @@ impl Vault {
 #[derive(Serialize)]
 struct PayloadRef<'a> {
     store: &'a Store,
-    secrets: &'a BTreeMap<String, String>,
+    secrets: BTreeMap<&'a str, &'a str>,
     auto_lock_minutes: u32,
     lock_with_windows: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -779,10 +779,37 @@ pub struct Contents {
     pub sessions: usize,
     pub credentials: usize,
     pub passwords: usize,
+    /// Private SSH keys, from an iPad.
+    pub keys: usize,
     /// Sessions and credentials that this vault has too.
     pub existing: usize,
     /// Sessions with extra command-line arguments.
     pub extra_args: usize,
+}
+
+/// What an import would do with one session or credential.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fate {
+    /// It isn't here yet.
+    New,
+    /// It is here, and exactly like this.
+    Same,
+    /// It is here, but not like this. It stays unless the user says "replace".
+    Changed,
+}
+
+/// A session or credential in a file to import.
+#[derive(Clone, PartialEq, Debug, Serialize)]
+pub struct Item {
+    pub name: String,
+    pub session: bool,
+    pub fate: Fate,
+}
+
+/// What may be saved for a session: its password, and its private key.
+fn session_secrets(id: &str) -> [String; 2] {
+    [crate::secrets::session_key(id), crate::secrets::private_key(id)]
 }
 
 pub fn seal_export(plain: &[u8], password: &str, kdf: KdfParams) -> Result<Vec<u8>> {
@@ -830,7 +857,7 @@ impl Import {
     /// Ids become folder names and log entries. RustRemote's own are 16 hex
     /// digits and unique; anything else in a file gets a new one.
     fn clean(&mut self) {
-        use crate::secrets::{credential_key, session_key};
+        use crate::secrets::{credential_key, private_key, session_key};
         let mut seen = std::collections::BTreeSet::new();
         let mut old = std::mem::take(&mut self.secrets);
         let mut check = |id: &mut String, key: fn(&str) -> String, secrets: &mut BTreeMap<String, String>| {
@@ -851,7 +878,11 @@ impl Import {
             moved.entry(was).or_insert_with(|| c.id.clone());
         }
         for s in &mut self.store.sessions {
+            let was = private_key(&s.id);
             check(&mut s.id, session_key, &mut self.secrets);
+            if let Some(k) = old.get(&was) {
+                self.secrets.insert(private_key(&s.id), k.clone());
+            }
             s.credential_id = s.credential_id.take().and_then(|c| moved.get(&c).cloned());
         }
         old.values_mut().for_each(Zeroize::zeroize);
@@ -866,9 +897,11 @@ impl Vault {
     }
 
     fn export_under(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
-        let none = BTreeMap::new();
+        // Some secrets are for this device alone.
+        let travels = |k: &str| (k.starts_with("session:") || k.starts_with("credential:")) && k != rustremote::tailnet::VAULT_KEY;
+        let secrets = self.secrets.iter().filter(|(k, _)| with_passwords && travels(k)).map(|(k, p)| (k.as_str(), p.as_str())).collect();
         let store = Store { settings: Default::default(), ..self.store.clone() };
-        let p = PayloadRef { store: &store, secrets: if with_passwords { &self.secrets } else { &none }, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
+        let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
         secret_json(&p)
     }
 
@@ -877,17 +910,39 @@ impl Vault {
         Contents {
             sessions: s.len(),
             credentials: c.len(),
-            passwords: i.secrets.len(),
+            passwords: i.secrets.keys().filter(|k| !k.ends_with(":key")).count(),
+            keys: i.secrets.keys().filter(|k| k.ends_with(":key")).count(),
             existing: s.iter().filter(|s| self.store.sessions.iter().any(|x| x.id == s.id)).count()
                 + c.iter().filter(|c| self.store.credential(&c.id).is_some()).count(),
             extra_args: s.iter().filter(|s| !s.ssh.extra_args.trim().is_empty() || !s.rdp.extra_args.trim().is_empty()).count(),
         }
     }
 
+    /// Every item in a file, and what importing it would do.
+    pub fn preview(&self, i: &Import) -> Vec<Item> {
+        // Saved passwords are left out where a policy forbids them.
+        let secrets = !rustremote::policy::get().no_saved_passwords;
+        let fate = |mine: Option<serde_json::Value>, theirs: serde_json::Result<serde_json::Value>, keys: &[String]| match (mine, theirs) {
+            (None, _) => Fate::New,
+            // A file without a password leaves the one here alone.
+            (Some(m), Ok(t)) if m == t && keys.iter().all(|k| !secrets || i.secrets.get(k).is_none_or(|p| self.secrets.get(k) == Some(p))) => Fate::Same,
+            _ => Fate::Changed,
+        };
+        let sessions = i.store.sessions.iter().map(|s| {
+            let mine = self.store.sessions.iter().find(|x| x.id == s.id).and_then(|x| serde_json::to_value(x).ok());
+            Item { name: s.name.clone(), session: true, fate: fate(mine, serde_json::to_value(s), &session_secrets(&s.id)) }
+        });
+        let credentials = i.store.credentials.iter().map(|c| {
+            let mine = self.store.credential(&c.id).and_then(|x| serde_json::to_value(x).ok());
+            Item { name: c.name.clone(), session: false, fate: fate(mine, serde_json::to_value(c), &[crate::secrets::credential_key(&c.id)]) }
+        });
+        sessions.chain(credentials).collect()
+    }
+
     /// Adds what's in the file and saves. Items that exist already are only
     /// changed with `replace`. If saving fails, nothing changes.
     pub fn merge(&mut self, i: &Import, replace: bool) -> Result<Contents> {
-        use crate::secrets::{credential_key, session_key};
+        use crate::secrets::credential_key;
         let before = (self.store.clone(), secret_json(&self.secrets)?);
         let mut done = Contents::default();
         let mut keys = Vec::new();
@@ -907,13 +962,13 @@ impl Vault {
                 None => self.store.sessions.push(s.clone()),
             }
             done.sessions += 1;
-            keys.push(session_key(&s.id));
+            keys.extend(session_secrets(&s.id));
         }
         if !rustremote::policy::get().no_saved_passwords {
             for k in keys {
                 if let Some(p) = i.secrets.get(&k) {
                     self.set_secret(&k, p);
-                    done.passwords += 1;
+                    *if k.ends_with(":key") { &mut done.keys } else { &mut done.passwords } += 1;
                 }
             }
         }
@@ -1445,7 +1500,7 @@ impl Vault {
 
     /// The whole vault, encrypted.
     fn seal(&self) -> Result<Vec<u8>> {
-        let payload = PayloadRef { store: &self.store, secrets: &self.secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
+        let payload = PayloadRef { store: &self.store, secrets: self.secrets.iter().map(|(k, p)| (k.as_str(), p.as_str())).collect(), auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
             k.password = PasswordSlot::new(&self.pw, &self.pw.public[..]);
             k
         }) };

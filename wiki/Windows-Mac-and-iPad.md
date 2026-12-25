@@ -18,9 +18,10 @@ The iPad app is still in TestFlight testing.
 | Nearby computers | Click to look | Click to look | Looks while the list shows |
 | Unlock | Hello, password, or no lock | Touch ID, password, or no lock | Password, Face ID or Touch ID |
 | Phone or security key as passkey | Yes | No | No |
-| Export | Yes | Yes | No |
+| Export | Yes | Yes | Yes |
+| Change password, recovery codes, security log | Yes | Yes | Yes |
 | Import | Yes | Yes | Yes |
-| Company rules | Group Policy, Intune | Configuration profile | No |
+| Company rules | Group Policy, Intune | Configuration profile | Managed app configuration |
 
 ## If it doesn't work
 

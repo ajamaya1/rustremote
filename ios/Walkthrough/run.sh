@@ -4,6 +4,8 @@
 # Commands in the script: see walk.m; and here: shot|name, dark, light, away,
 # pick|name (that file, given in $FILE), turn|side or turn|up,
 # net|... (needs $TAILSCALE_STAND_IN, the address of ios/Tailscale/standin/run),
+# away|name (names the picture of the app switcher), save|name (an export goes
+# to that file in the walk's folder), face and wrongface (Face ID),
 # finger (a match on the simulated Touch ID), enroll (turn that on).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,13 +34,15 @@ while [ $n -lt ${LIMIT:-1800} ]; do
         case "$ask" in
             shot\|*) sim io "$device" screenshot "$pictures/${ask#shot|}.png" >/dev/null ;;
             dark|light) sim ui "$device" appearance "$ask" ;;
-            away) # to another app and back; and what the app switcher showed meanwhile
+            away|away\|*) # to another app and back; and what the app switcher showed meanwhile
                 sim launch "$device" com.apple.Preferences >/dev/null; sleep 3
                 snap=$(ls -t "$(xcrun simctl get_app_container "$device" $id data 2>/dev/null)"/Library/SplashBoard/Snapshots/*/*.ktx 2>/dev/null | head -1)
-                [ -z "$snap" ] || sips -s format png "$snap" --out "$pictures/app-switcher.png" >/dev/null 2>&1 || true
+                [ -z "$snap" ] || sips -s format png "$snap" --out "$pictures/$(echo "$ask" | sed "s/^away$/app-switcher/; s/^away|//").png" >/dev/null 2>&1 || true
                 sim launch "$device" $id >/dev/null ;;
             enroll) sim spawn "$device" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 >/dev/null
                 sim spawn "$device" notifyutil -p com.apple.BiometricKit.enrollmentChanged >/dev/null ;;
+            face) sim spawn "$device" notifyutil -p com.apple.BiometricKit_Sim.pearl.match ;;
+            wrongface) sim spawn "$device" notifyutil -p com.apple.BiometricKit_Sim.pearl.nomatch ;;
             finger) sim spawn "$device" notifyutil -p com.apple.BiometricKit_Sim.fingerTouch.match ;;
             *) echo "unknown: $ask" ;;
         esac

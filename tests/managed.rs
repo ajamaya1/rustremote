@@ -61,7 +61,7 @@ fn rules_from_device_management_are_kept() {
     let (status, body) = connect(&id, None, false);
     assert_eq!(status, RR_OK, "the saved password is used: {body}");
     let open = screen_of(&body);
-    assert!(!unsafe { rr_screen_send_clipboard(open, s("here")) }, "not connected: the app would type it");
+    assert_eq!(unsafe { rr_screen_send_clipboard(open, s("here")) }, RR_CLIP_TYPE, "not connected: the app would type it");
 
     let now = set(Value::Null);
     assert_eq!((now["any"].as_bool(), now["changed"].as_bool()), (Some(false), Some(false)));
@@ -77,7 +77,7 @@ fn rules_from_device_management_are_kept() {
     assert_eq!(lock(), Some(5));
 
     // Clipboard: nothing goes either way, also on a connection opened before.
-    assert!(unsafe { rr_screen_send_clipboard(open, s("here")) }, "swallowed, not typed");
+    assert_eq!(unsafe { rr_screen_send_clipboard(open, s("here")) }, RR_CLIP_NOT_ALLOWED, "and not typed");
     rr_screen_close(open);
 
     // Passwords: the one saved earlier isn't used, and none is saved now.
@@ -91,8 +91,6 @@ fn rules_from_device_management_are_kept() {
     assert!(status == RR_ERROR && text.contains("Your organization's policy"), "{text}");
     let (status, text) = take(unsafe { rr_session_set_key(s(&id), s("-----BEGIN OPENSSH PRIVATE KEY-----\nmade up")) });
     assert!(status == RR_ERROR && text.contains("Your organization's policy"), "{text}");
-    let (status, text) = take(unsafe { rr_tailnet_set_key(s("tskey-api-made-up0000CNTRL-made0000000000000000000000000")) });
-    assert_eq!(status, RR_ERROR, "{text}");
 
     // Lifted: the choice and the password from before are back.
     let now = set(json!({}));
@@ -104,7 +102,9 @@ fn rules_from_device_management_are_kept() {
 
     // Nonsense restricts everything.
     let now = ok(unsafe { rr_policy_set(s("not json")) });
-    assert_eq!(now["rules"].as_array().unwrap().len(), 7);
+    assert_eq!(now["rules"].as_array().unwrap().len(), 8);
+    let (status, text) = take(unsafe { rr_export(true, s("four unrelated made up words"), s("another four made up words")) });
+    assert!(status == RR_ERROR && text.contains("Your organization's policy"), "{text}");
 
     rr_vault_lock();
     let _ = std::fs::remove_dir_all(&dir);

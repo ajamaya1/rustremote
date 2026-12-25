@@ -44,6 +44,7 @@ struct LockView: View {
                     if isBusy { ProgressView() }
                 }
                 .disabled(isBusy).padding(.top, 6)
+                CodeInsteadOfPassword().disabled(isBusy)
             }
             .frame(maxWidth: 380, alignment: .leading)
             .padding(24)
@@ -53,6 +54,7 @@ struct LockView: View {
         .scrollBounceBehavior(.basedOnSize)
         .background(Look.solid)
         .onChange(of: model.isActive, initial: true) { if model.isActive, hasPasskey, model.asksByItself { askPasskey() } }
+        .onAppear { needsCode = model.vault.exists && !model.vault.password }
         .onDisappear { (password, again, code) = ("", "", "") }
     }
 

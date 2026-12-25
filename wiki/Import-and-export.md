@@ -24,13 +24,32 @@ You can also import a copied `vault.rrv`. If it requires a passkey, you need bot
 
 **Only import files you trust.** LabCommander warns you if sessions contain extra command-line settings, which can run programs.
 
+## On an iPad
+
+The iPad uses the same encrypted files, so they work in both directions. There is no unencrypted export.
+
+**Export**
+
+1. Tap the gear, then **Export**.
+2. Choose whether to **Include passwords and SSH keys**.
+3. Enter your master password, then a password for the file, twice.
+4. Tap **Export**, and choose where to save the file.
+
+**Import**
+
+1. Tap the gear, then **Import from your computer**, and pick the file.
+2. Type its password and tap **Open**.
+3. You see what **will be added**, what is **here already, but different**, and what **stays as it is**.
+4. For the different ones, choose **Keep mine** or **Use the file's**. Nothing is replaced unless you choose it.
+5. Tap **Import**.
+
+SSH keys saved on an iPad travel to other iPads. On a computer they are kept in the vault but not used: choose a key file there.
+
 ## What doesn't travel
 
-Passkeys, "Unlock with Windows" or "Unlock with this Mac", and the list of trusted RDP certificates stay behind.
+Passkeys, the Tailscale key of an iPad, "Unlock with Windows" or "Unlock with this Mac", and the list of trusted RDP certificates stay behind.
 
 ## If it doesn't work
 
 - **Export… is greyed out:** your company turned it off.
 - **Wrong password:** use the password of the file, or of the copied vault.
-
-The [iPad app](iPad) can import these files too.

@@ -147,6 +147,7 @@ final class Connection: SessionLink {
     // MARK: SessionLink
 
     func pointer(_ event: PointerEvent) {
+        Used.last = Date()
         let x = UInt16(clamping: Int(event.position.x)), y = UInt16(clamping: Int(event.position.y))
         // The core counts left, middle, right.
         var mask: UInt8 = 0
@@ -168,6 +169,7 @@ final class Connection: SessionLink {
     }
 
     func key(_ event: KeyEvent) {
+        Used.last = Date()
         guard session.protocol == .vnc else { return press(event) }
         switch event.phase {
         case .up:
@@ -198,7 +200,10 @@ final class Connection: SessionLink {
                          UInt16(clamping: size.columns), UInt16(clamping: size.rows))
     }
 
-    func text(_ text: String) { Core.with(text) { rr_screen_text(screen, $0) } }
+    func text(_ text: String) {
+        Used.last = Date()
+        Core.with(text) { rr_screen_text(screen, $0) }
+    }
 
     /// Puts it on the other computer's clipboard and pastes there. If that
     /// clipboard can't be reached, the text is typed; not if sharing is forbidden.

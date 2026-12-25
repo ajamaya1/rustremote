@@ -2535,6 +2535,10 @@ impl App {
                 if !self.forget_password(&secrets::session_key(&id)) {
                     return;
                 }
+                // It came with a session imported from an iPad.
+                if secrets::has(&secrets::private_key(&id)) && !self.forget_password(&secrets::private_key(&id)) {
+                    return;
+                }
                 #[cfg(any(windows, target_os = "macos"))]
                 crate::cloudpc::forget_deleted(&id);
                 audit::log("session.deleted", &format!("session={id}"));

@@ -284,6 +284,23 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         if (tries >= 50) return say(@"FAILED: no choice of files");
         return after(0.1, ^{ run(lines, at, tries + 1); });
     }
+    if ([what isEqualToString:@"save"]) { // where to save is another program's question too: put the file in the walk's folder
+        for (UIWindow *x in windows()) for (UIViewController *c = x.rootViewController; c; c = c.presentedViewController)
+            if ([c isKindOfClass:UIDocumentPickerViewController.class]) {
+                UIDocumentPickerViewController *p = (id)c;
+                id<UIDocumentPickerDelegate> d = p.delegate;
+                NSFileManager *files = NSFileManager.defaultManager;
+                NSURL *made = nil, *to = [NSURL fileURLWithPath:[@(getenv("WALK_DIR")) stringByAppendingPathComponent:arg]];
+                for (NSURL *u in [files enumeratorAtURL:[NSURL fileURLWithPath:NSHomeDirectory()] includingPropertiesForKeys:nil options:0 errorHandler:nil])
+                    if ([u.pathExtension isEqualToString:arg.pathExtension]) { say([@"  " stringByAppendingString:u.lastPathComponent]); made = u; }
+                [files removeItemAtURL:to error:nil];
+                if (!made || ![files copyItemAtURL:made toURL:to error:nil]) return say(@"FAILED: no file to save");
+                [p.presentingViewController dismissViewControllerAnimated:YES completion:^{ [d documentPicker:p didPickDocumentsAtURLs:@[ to ]]; next(); }];
+                return;
+            }
+        if (tries >= 50) return say(@"FAILED: nothing asks where to save");
+        return after(0.1, ^{ run(lines, at, tries + 1); });
+    }
     if ([what isEqualToString:@"turn"]) {
         UIInterfaceOrientationMask m = [arg isEqualToString:@"side"] ? UIInterfaceOrientationMaskLandscapeRight : UIInterfaceOrientationMaskPortrait;
         for (UIScene *x in UIApplication.sharedApplication.connectedScenes) if ([x isKindOfClass:UIWindowScene.class])

@@ -10,25 +10,14 @@ struct SettingsView: View {
     @State private var editing: Login?
     @State private var isPicking = false
     @State private var file: ImportFile?
-    @State private var isBusy = false
-
-    private var here: Int? { model.vault.open?.passkeys.firstIndex(where: \.here) }
 
     var body: some View {
         NavigationStack {
             List {
                 ManagedSection()
-                Section("Vault") {
-                    Toggle("Unlock with \(Device.unlock)", isOn: .init(get: { here != nil }, set: setPasskey))
-                        .tint(Look.accent).disabled(isBusy || (here == nil && model.vault.passkeyUnavailable != nil))
-                    if let why = model.vault.passkeyUnavailable, here == nil { Text(why).font(.footnote).foregroundStyle(Look.ink2) }
-                    Picker("Lock when not used", selection: .init(get: { model.vault.open?.autoLockMinutes ?? 0 }, set: model.setAutoLock)) {
-                        ForEach(minutes, id: \.self) { Text($0 == 0 ? "Never" : $0 == 1 ? "After 1 minute" : "After \($0) minutes").tag($0) }
-                    }
-                    Button("Lock now") {
-                        dismiss()
-                        model.lockNow()
-                    }
+                VaultSection {
+                    dismiss()
+                    model.lockNow()
                 }
                 Section {
                     ForEach(model.logins) { l in
@@ -52,7 +41,8 @@ struct SettingsView: View {
                 } footer: { Text(model.tailnet.isLinked ? "Your Tailscale computers show in the list." : "Shows the computers on your Tailscale network in the list. You don't need the Tailscale app.") }
                 Section {
                     Button("Import from your computer") { isPicking = true }
-                } footer: { Text("In the app on your computer, choose Export. Then save the file to iCloud Drive, or send it here with AirDrop.") }
+                    ExportRow()
+                } header: { Text("Move or back up") } footer: { Text("To bring everything here: choose Export in the app on your computer. Then save the file to iCloud Drive, or send it here with AirDrop.") }
                 Section {
                     LabeledContent("Version", value: "\(info("CFBundleShortVersionString")) (\(info("CFBundleVersion")))")
                     NavigationLink("Licences") { Licences() }
@@ -70,20 +60,7 @@ struct SettingsView: View {
         }
     }
 
-    private var minutes: [Int] {
-        let max = Managed.rules.maxAutoLock
-        return Set([0, 1, 5, 15, 30, 60, max ?? 0, model.vault.open?.autoLockMinutes ?? 0]).sorted().filter { m in max.map { m >= 1 && m <= $0 } ?? true }
-    }
     private func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
-
-    private func setPasskey(_ on: Bool) {
-        if !on { return here.map(model.removePasskey) ?? () }
-        isBusy = true
-        Task {
-            await model.addPasskey()
-            isBusy = false
-        }
-    }
 
     private func read(_ picked: Result<URL, any Error>) {
         do {
@@ -153,7 +130,7 @@ struct ImportFile: Identifiable {
 
 /// Password first, then what is inside, then adding it.
 struct ImportView: View {
-    struct Found: Decodable { var id: UInt64; var sessions: Int; var credentials: Int; var passwords: Int; var existing: Int }
+    struct Found: Decodable { var id: UInt64; var sessions: Int; var credentials: Int; var passwords: Int; var keys: Int; var items: [ImportItems.Item] }
 
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -175,10 +152,8 @@ struct ImportView: View {
                         if Managed.rules.noSavedPasswords, found.passwords > 0 {
                             Text("Your organization doesn't allow saved passwords, so they are left out.")
                         }
-                        if found.existing > 0 {
-                            Text(found.existing == 1 ? "One of them is here already." : "\(found.existing) of them are here already.")
-                            Toggle("Replace what is here", isOn: $replace).tint(Look.accent)
-                        }
+                        if found.keys > 0 { Text("With \(count(found.keys, "SSH key")).") }
+                        ImportItems(items: found.items, replace: $replace)
                     } else {
                         Text("Enter the password you chose when you exported it.").foregroundStyle(Look.ink2)
                         SecureField("Password of the file", text: $password).secret().softField().submitLabel(.go).onSubmit(open)
@@ -194,7 +169,7 @@ struct ImportView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    if found == nil { Button("Open", action: open).disabled(password.isEmpty || isBusy) } else { Button("Add", action: add) }
+                    if found == nil { Button("Open", action: open).disabled(password.isEmpty || isBusy) } else { Button("Import", action: add) }
                 }
             }
         }

@@ -17,6 +17,12 @@ pub fn credential_key(id: &str) -> String {
     format!("credential:{id}")
 }
 
+/// The private key an SSH session logs in with. Only the iPad app keeps keys in
+/// the vault; elsewhere they are files.
+pub fn private_key(session: &str) -> String {
+    session_key(&format!("{session}:key"))
+}
+
 /// "session:ab12" -> "session=ab12".
 pub fn audit_key(key: &str) -> String {
     key.replacen(':', "=", 1)

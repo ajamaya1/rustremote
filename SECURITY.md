@@ -67,7 +67,7 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 
 ## On an iPad
 
-The iPad app is still on the `ipad` branch and in testing. It uses the same vault format and rules, opens it with Face ID or Touch ID through the Secure Enclave, locks when it leaves the screen and is covered in the app switcher. SSH is built in there (the `russh` library): a server's key is asked about once and a changed key ends the connection. For Tailscale it has a small device of its own in the user's network, made with Tailscale's library. It only connects out, sends no logs, and its key stays on the iPad; [what it opens and who can reach it](docs/BUILDING-TAILSCALE.md#safety). It has no in-app updater.
+The iPad app is still on the `ipad` branch and in testing. It uses the same vault format and rules, opens it with Face ID or Touch ID through the Secure Enclave, locks when it leaves the screen and is covered in the app switcher. The iPad's passcode works in place of Face ID, and a face or finger added later works too, as on the Mac. The vault is left out of iCloud and computer backups unless the person turns that on. SSH is built in there (the `russh` library): a server's key is asked about once and a changed key ends the connection. For Tailscale it has a small device of its own in the user's network, made with Tailscale's library. It only connects out, sends no logs, and its key stays on the iPad; [what it opens and who can reach it](docs/BUILDING-TAILSCALE.md#safety). It has no in-app updater.
 
 ## Known gaps
 

@@ -30,6 +30,11 @@ use crate::vault::{self, Import, KdfParams, OpenError, Vault};
 use crate::via::{self, RrNode};
 use crate::{audit, connect, hp, login, passkey, policy, rfb, secrets, session, store, unlock};
 
+/// Looking after the vault: passwords, passkeys, the log and exports.
+#[path = "ffi_vault.rs"]
+mod care;
+pub use care::*;
+
 // ------------------------------------------------------------- replies ---
 
 pub const RR_OK: i32 = 0;
@@ -181,6 +186,7 @@ pub unsafe extern "C" fn rr_policy_set(json: RrStr) -> RrReply {
             "no_public_vnc": p.no_public_vnc,
             "valid_rdp_certificate": p.valid_rdp_certificate,
             "no_saved_passwords": p.no_saved_passwords,
+            "no_export": p.no_export,
             "no_legacy_ssh": p.no_legacy_ssh,
         }))
     })
@@ -197,6 +203,15 @@ static WRONG: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
 fn waiting() -> Duration {
     let (fails, last) = *lock(&WRONG);
     last.map_or(Duration::ZERO, |t| unlock::throttle(fails).saturating_sub(t.elapsed()))
+}
+
+fn wrong_password() {
+    let mut w = lock(&WRONG);
+    *w = (w.0.saturating_add(1), Some(Instant::now()));
+}
+
+fn too_many(wait: Duration) -> Fail {
+    Fail(RR_WAIT, format!("Too many wrong passwords. Try again in {} s.", wait.as_secs() + 1))
 }
 
 /// Makes `v` the open vault, unless a lock came in between.
@@ -277,7 +292,7 @@ pub unsafe extern "C" fn rr_vault_open(password: RrStr, code: RrStr) -> RrReply 
 fn open(password: &str, code: &str) -> Answer {
     let wait = waiting();
     if !wait.is_zero() {
-        return Err(Fail(RR_WAIT, format!("Too many wrong passwords. Try again in {} s.", wait.as_secs() + 1)));
+        return Err(too_many(wait));
     }
     let locks = LOCKS.load(Ordering::Acquire);
     let r = unlock::open_typed(&store::data_dir(), password, Some(code).filter(|c| !c.is_empty()));
@@ -291,8 +306,7 @@ fn open(password: &str, code: &str) -> Answer {
         }
         Err(e) => {
             if matches!(e, OpenError::BadPassword) {
-                let mut w = lock(&WRONG);
-                *w = (w.0.saturating_add(1), Some(Instant::now()));
+                wrong_password();
             }
             Err(open_failed(e))
         }
@@ -339,8 +353,7 @@ pub extern "C" fn rr_vault_remove_passkey(index: usize) -> RrReply {
 #[no_mangle]
 pub extern "C" fn rr_vault_set_auto_lock(minutes: u32) -> RrReply {
     reply(|| {
-        vault::with(|v| v.set_auto_lock_minutes(minutes)).ok_or_else(locked)??;
-        audit::log("vault.auto_lock", &format!("minutes={minutes}"));
+        vault::with(|v| v.set_auto_lock_minutes(minutes).map(|()| v.log_auto_lock())).ok_or_else(locked)??;
         Ok(Value::Null)
     })
 }
@@ -501,6 +514,14 @@ fn save_password(key: &str, password: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// Only if there is one, or the log would tell of passwords that never were.
+fn delete_saved(key: &str) -> Result<(), Fail> {
+    if vault::with(|v| v.has_secret(key)).ok_or_else(locked)? {
+        secrets::delete(key)?;
+    }
+    Ok(())
+}
+
 /// Deletes a session with its password.
 ///
 /// # Safety
@@ -513,8 +534,9 @@ pub unsafe extern "C" fn rr_session_delete(id: RrStr) -> RrReply {
             st.sessions.retain(|s| s.id != *id);
             Ok(())
         })?;
-        secrets::delete(&key_name(&id))?;
-        secrets::delete(&secrets::session_key(&id))?;
+        audit::log("session.deleted", &format!("session={}", if good_id(&id) { &id } else { "other" }));
+        delete_saved(&key_name(&id))?;
+        delete_saved(&secrets::session_key(&id))?;
         Ok(Value::Null)
     })
 }
@@ -534,7 +556,8 @@ pub unsafe extern "C" fn rr_credential_delete(id: RrStr) -> RrReply {
             }
             Ok(())
         })?;
-        secrets::delete(&secrets::credential_key(&id))?;
+        audit::log("credential.deleted", &format!("credential={}", if good_id(&id) { &id } else { "other" }));
+        delete_saved(&secrets::credential_key(&id))?;
         Ok(Value::Null)
     })
 }
@@ -640,12 +663,13 @@ pub unsafe extern "C" fn rr_import_open(file: RrStr, password: RrStr, code: RrSt
         let locks = LOCKS.load(Ordering::Acquire);
         let import = unlock::open_export(bytes(file), &password, Some(code.as_str()).filter(|c| !c.is_empty()))?;
         let g = vault::guard();
-        let c = g.as_ref().filter(|_| LOCKS.load(Ordering::Acquire) == locks).ok_or_else(locked)?.compare(&import);
+        let v = g.as_ref().filter(|_| LOCKS.load(Ordering::Acquire) == locks).ok_or_else(locked)?;
+        let (c, items) = (v.compare(&import), v.preview(&import));
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut all = lock(&IMPORTS);
         all.clear(); // one at a time
         all.push((id, import));
-        Ok(json!({ "id": id, "sessions": c.sessions, "credentials": c.credentials, "passwords": c.passwords, "existing": c.existing, "extra_args": c.extra_args }))
+        Ok(json!({ "id": id, "sessions": c.sessions, "credentials": c.credentials, "passwords": c.passwords, "keys": c.keys, "existing": c.existing, "extra_args": c.extra_args, "items": items }))
     })
 }
 
@@ -1020,7 +1044,7 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
 
 /// Where an SSH session's private key is kept.
 fn key_name(session: &str) -> String {
-    secrets::session_key(&format!("{session}:key"))
+    secrets::private_key(session)
 }
 
 /// The number called `name` in `v`, or 0.

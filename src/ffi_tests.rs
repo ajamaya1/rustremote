@@ -6,6 +6,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 use super::*;
 
+#[path = "ffi_vault_tests.rs"]
+mod care;
+
 const MASTER: &str = "correct horse battery";
 const LOGIN: &str = "test-login";
 
@@ -527,7 +530,7 @@ fn a_private_key_is_kept_and_goes_with_its_session() {
 #[test]
 fn the_header_matches() {
     let header = include_str!("../ios/Core/rustremote.h");
-    let code = concat!(include_str!("ffi.rs"), include_str!("ffi_editor.rs"));
+    let code = concat!(include_str!("ffi.rs"), include_str!("ffi_editor.rs"), include_str!("ffi_vault.rs"));
     let args = |t: &str| if t.trim().is_empty() || t.trim() == "void" { 0 } else { t.matches(',').count() + 1 };
     let calls = |t: &str, start: &str| -> std::collections::BTreeMap<String, usize> {
         t.split(start)
