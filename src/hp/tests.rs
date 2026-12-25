@@ -16,7 +16,14 @@ use crate::session::{self, Event, Link};
 use crate::{rfb, viewer};
 
 const PASSWORD: &str = "test-only";
-const SCREEN: (u16, u16) = (1920, 1080);
+
+/// The stand-in's screen. To measure other sizes: RR_STRIPS=file (as for
+/// `measure_decoder`) and RR_SCREEN=3840x2160.
+fn screen() -> (u16, u16) {
+    let size = std::env::var("RR_SCREEN").unwrap_or("1920x1080".into());
+    let (w, h) = size.split_once('x').expect("RR_SCREEN=WxH");
+    (w.parse().unwrap(), h.parse().unwrap())
+}
 
 /// What the stand-in noticed.
 #[derive(Debug, PartialEq)]
@@ -59,7 +66,7 @@ fn mac(video: bool) -> Mac {
 fn init(s: &mut TcpStream) {
     let mut one = [0];
     s.read_exact(&mut one).unwrap();
-    let mut m = [SCREEN.0.to_be_bytes(), SCREEN.1.to_be_bytes()].concat();
+    let mut m = [screen().0.to_be_bytes(), screen().1.to_be_bytes()].concat();
     m.extend(crate::tuning::PixelFormat::RGB888.to_bytes());
     m.extend([0, 0, 0, 9, 1, 2, 3, 0, b'm', b'i', b'n', b'i', b'!']);
     s.write_all(&m).unwrap();
@@ -154,17 +161,18 @@ fn serve(mut s: TcpStream, host: &str, video: bool, tx: Tx<Seen>, lose: Arc<Atom
         match m[0] {
             3 if !started => {
                 started = true;
-                let layout = [5, SCREEN.0, SCREEN.1, SCREEN.0, SCREEN.1].map(u16::to_be_bytes).concat();
+                let (sw, sh) = screen();
+                let layout = [5, sw, sh, sw, sh].map(u16::to_be_bytes).concat();
                 let mut ports = vec![0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
                 ports[8..10].copy_from_slice(&sound.to_be_bytes());
                 ports[14..16].copy_from_slice(&picture.to_be_bytes());
                 // Also an old-style picture, which must be passed over.
                 let old = [&900u32.to_be_bytes()[..], &[7; 900]].concat();
-                send(&update(&[rect(0, 0, 1920, 1080, 0x451, &blob(&layout)), rect(0, 0, 64, 64, 6, &old), rect(0, 0, 0, 0, 0x3f2, &blob(&ports))]));
+                send(&update(&[rect(0, 0, sw, sh, 0x451, &blob(&layout)), rect(0, 0, 64, 64, 6, &old), rect(0, 0, 0, 0, 0x3f2, &blob(&ports))]));
             }
             0x1c => {
                 let (theirs, ours) = media::server::read_offer(&m);
-                send(&update(&[rect(0, 0, 0, 0, 0x3f2, &blob(&media::server::answer_message(5000, 1920, 1080)))]));
+                send(&update(&[rect(0, 0, 0, 0, 0x3f2, &blob(&media::server::answer_message(5000, screen().0 as u64, screen().1 as u64)))]));
                 let [_sound, socket] = socket.take().expect("one offer");
                 if video {
                     let (tx, lose) = (tx.clone(), lose.clone());
@@ -181,7 +189,10 @@ fn serve(mut s: TcpStream, host: &str, video: bool, tx: Tx<Seen>, lose: Arc<Atom
 /// The video thread of the stand-in: 60 pictures a second of four strips.
 fn stream(socket: UdpSocket, port: u16, theirs: [u8; srtp::KEY], ours: [u8; srtp::KEY], tx: Tx<Seen>, lose: Arc<AtomicBool>) {
     let (seal, mut open) = (TestSender::new(&ours), srtp::Receiver::new(&theirs));
-    let strips = decoder_tests::strips();
+    let strips = match std::env::var_os("RR_STRIPS") {
+        Some(f) => decoder_tests::split(std::fs::read(f).unwrap().leak()),
+        None => decoder_tests::strips(),
+    };
     let mut p = order::server::Packetizer { base: 5000, seq: [65000; 16], don: 65000 };
     let mut rolled = [0u32; 16];
     socket.set_nonblocking(true).unwrap();
@@ -252,6 +263,27 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Not a test: a whole session at other sizes (see `screen`).
+#[test]
+#[ignore]
+fn measure_live() {
+    let mac = mac(true);
+    let (w, h) = screen();
+    let s = viewer::connect(mac.host, mac.port).unwrap();
+    let c = connect(s, "someone", PASSWORD, "speed".into(), decoder).unwrap();
+    let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
+    let info = rfb::ServerInfo { width: w, height: h, name: c.name.clone(), rtt: c.rtt, quality: crate::tuning::Quality::Lan, tuning, live: true, note: None };
+    let sess = session::start(Link::Live(Box::new(c)), info, None).unwrap();
+    let sh = sess.shared.clone();
+    until("the first picture", || sh.pictures.load(Ordering::Relaxed) > 0);
+    let now = || [&sh.pictures, &sh.receive_us, &sh.bytes].map(|a| a.load(Ordering::Relaxed)).map(|n| n as f64);
+    let (a, t) = (now(), Instant::now());
+    std::thread::sleep(Duration::from_secs(5));
+    let (b, t) = (now(), t.elapsed().as_secs_f64());
+    let refreshes = mac.seen.try_iter().filter(|s| *s == Seen::Refresh).count();
+    println!("{w}x{h}: {:.1} pictures a second, {:.2} ms each, {:.0} Mbit/s, {refreshes} fresh starts", (b[0] - a[0]) / t, (b[1] - a[1]) / 1e3 / (b[0] - a[0]), (b[2] - a[2]) * 8e-6 / t);
+}
+
 // Too much for a build without optimization; the release scripts run it with.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs --release")]
@@ -261,7 +293,7 @@ fn a_live_session_works_and_survives_a_loss() {
     let make: MakeDecoder = if real { decoder } else { || Ok(Box::new(Grey)) };
     let s = viewer::connect(mac.host, mac.port).unwrap();
     let c = connect(s, "someone", PASSWORD, "works".into(), make).unwrap();
-    assert_eq!((c.size, c.name.as_str()), (SCREEN, "mini!"));
+    assert_eq!((c.size, c.name.as_str()), (screen(), "mini!"));
     let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
     let info = rfb::ServerInfo { width: 1920, height: 1080, name: c.name.clone(), rtt: c.rtt, quality: crate::tuning::Quality::Lan, tuning, live: true, note: None };
     let began = Instant::now();
