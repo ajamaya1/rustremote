@@ -220,7 +220,8 @@ fn vnc_options(ui: &mut egui::Ui, s: &mut Session) {
     }
     ui.add_space(6.0);
     theme::wrap(ui);
-    theme::small(ui, "VNC doesn't encrypt the screen or your keystrokes. Away from your own network, use a VPN or an SSH port forward.");
+    let plain = if hp::SUPPORTED && o.live { "The standard VNC mode" } else { "VNC" };
+    theme::small(ui, format!("{plain} doesn't encrypt the screen or your keystrokes. Away from your own network, use a VPN or an SSH port forward."));
 }
 
 fn ssh_options(ui: &mut egui::Ui, s: &mut Session) {
