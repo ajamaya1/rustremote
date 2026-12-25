@@ -15,6 +15,7 @@ use crate::conpty::{self, Pty};
 use crate::launch::{self, ResolvedCreds};
 use crate::store::Session;
 use crate::tabs::{TabHost, TabSession, TabStatus};
+use rustremote::osc_cap::OscCap;
 
 const SCROLLBACK: usize = 5000;
 const MAX_ATTEMPTS: u32 = 30;
@@ -328,6 +329,8 @@ fn resolve(c: vt100::Color, default: Color32, bold: bool) -> Color32 {
 
 struct Shared {
     parser: Mutex<vt100::Parser>,
+    /// In front of the parser, and like it kept when the session reconnects.
+    cap: Mutex<OscCap>,
     status: Mutex<TabStatus>,
     log: Mutex<Vec<String>>,
     pty: Mutex<Option<Pty>>,
@@ -347,9 +350,12 @@ impl Shared {
         let excess = l.len().saturating_sub(MAX_LOG);
         l.drain(..excess);
     }
+    fn show(&self, parser: &mut vt100::Parser, data: &[u8]) {
+        lock(&self.cap).feed(data, |d| parser.process(d));
+    }
     /// Writes text straight into the terminal (not to ssh).
     fn print(&self, ctx: &egui::Context, text: &str) {
-        lock(&self.parser).process(text.as_bytes());
+        self.show(&mut lock(&self.parser), text.as_bytes());
         ctx.request_repaint();
     }
     fn kill(&self) {
@@ -416,7 +422,7 @@ fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -
         let mut type_pw = false;
         {
             let mut p = lock(&sh.parser);
-            p.process(chunk);
+            sh.show(&mut p, chunk);
             let scr = p.screen();
             let (row, col) = scr.cursor_position();
             // ConPTY asks for the cursor position at start-up and waits for the answer.
@@ -603,6 +609,7 @@ impl SshTab {
         let (cols, rows) = INITIAL_SIZE;
         let sh = Arc::new(Shared {
             parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
+            cap: Mutex::default(),
             status: Mutex::new(TabStatus::Connecting),
             log: Mutex::new(Vec::new()),
             pty: Mutex::new(None),
