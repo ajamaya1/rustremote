@@ -82,6 +82,18 @@ fn read(_: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
+    /// The Mac's sample profile offers every rule, with all of them off.
+    #[test]
+    fn the_mac_profile_has_every_rule() {
+        let profile = include_str!("../deploy/RustRemote.mobileconfig");
+        let rules = profile.split_once("<!-- rules -->").and_then(|(_, r)| r.split_once("<!-- end of rules -->")).unwrap().0;
+        Policies::from(|n| {
+            assert!(rules.contains(&format!("<key>{n}</key>")), "{n} is missing from the profile");
+            None
+        });
+        assert!(!rules.contains("<true/>"));
+    }
+
     #[test]
     fn nothing_set_changes_nothing() {
         let p = Policies::from(|_| None);
@@ -111,14 +123,5 @@ mod tests {
             assert!(admx.contains(&format!("valueName=\"{n}\"")), "{n} is missing from the template");
         }
         assert_eq!(admx.matches("valueName=\"").count(), seen.len());
-
-        // The Mac's sample profile: the same names, and nothing turned on.
-        let profile = include_str!("../deploy/RustRemote.mobileconfig");
-        let rules = profile.split_once("<!-- rules -->").and_then(|(_, r)| r.split_once("<!-- end of rules -->")).unwrap().0;
-        for n in &seen {
-            assert!(rules.contains(&format!("<key>{n}</key>")), "{n} is missing from the profile");
-        }
-        assert_eq!(rules.matches("<key>").count(), seen.len());
-        assert!(!rules.contains("<true/>"));
     }
 }

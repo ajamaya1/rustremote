@@ -57,6 +57,9 @@
 			<!-- Block exporting sessions and passwords. -->
 			<key>DisableExport</key>
 			<false/>
+			<!-- Turn off update checks. Send out new versions yourself. -->
+			<key>DisableUpdateCheck</key>
+			<false/>
 			<!-- Block old SSH algorithms, extra ssh arguments and jump hosts. -->
 			<key>BlockLegacySsh</key>
 			<false/>
