@@ -5,7 +5,7 @@ Every Rust package linked into the iPad library (`librustremote.a`, target `aarc
 from the committed `Cargo.lock`. Build-time tools and macros are left out: their code is not in the app.
 Some packages listed here may be removed by the linker; listing them does no harm.
 
-**This file is a list, not the full notices, and is not shown in the app yet.** Most of these licences
+**This file is a list, not the full notices.** The app shows it under Settings > Licences. Most of these licences
 (MIT, BSD, ISC, Apache-2.0, Unicode) require their text and copyright line to travel with the app.
 The "Licence text" column names the files in each package that hold them. Not legal advice.
 

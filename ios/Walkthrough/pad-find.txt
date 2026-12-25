@@ -27,6 +27,15 @@ shot|find-04-search
 delete|6
 hide
 sleep|1
+tap|Settings
+sleep|1.5
+tap|Licences
+sleep|2
+shot|find-06-licences
+tap|Settings
+sleep|1
+tap|Done
+sleep|1
 tap|Den Mac
 wait|Save in my list
 sleep|1

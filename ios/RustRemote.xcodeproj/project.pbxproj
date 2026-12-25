@@ -50,10 +50,13 @@
 				AA0000000000000000000006 /* enclave.swift */,
 				AA0000000000000000000007 /* Config.xcconfig */,
 				AA0000000000000000000008 /* Info.plist */,
+				AA0000000000000000000009 /* THIRD-PARTY-IOS.md */,
 				AA0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
+		AA0000000000000000000009 /* THIRD-PARTY-IOS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "THIRD-PARTY-IOS.md"; sourceTree = "<group>"; };
+		AA000000000000000000000A /* THIRD-PARTY-IOS.md in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000009 /* THIRD-PARTY-IOS.md */; };
 		AA0000000000000000000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -175,6 +178,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AA000000000000000000000A /* THIRD-PARTY-IOS.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
