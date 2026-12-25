@@ -74,6 +74,8 @@ pub enum OpenError {
     Io(String),
     /// The password alone isn't enough.
     NeedsPasskey,
+    /// Written by a later version: not damaged, and not to be touched.
+    Newer,
 }
 
 impl fmt::Display for OpenError {
@@ -83,6 +85,7 @@ impl fmt::Display for OpenError {
             OpenError::Corrupt(m) => write!(f, "The vault file is damaged: {m}."),
             OpenError::Io(m) => write!(f, "Could not read the vault: {m}"),
             OpenError::NeedsPasskey => write!(f, "This vault needs its passkey, or your password and the recovery code."),
+            OpenError::Newer => write!(f, "This vault was made by a newer version of {}. Update the app to open it. The vault has not been changed.", rustremote::NAME),
         }
     }
 }
@@ -266,7 +269,21 @@ fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], OpenError> 
     bytes.get(at..).and_then(|b| b.first_chunk()).copied().ok_or(OpenError::Corrupt("it isn't a vault"))
 }
 
+/// The fourth byte of the mark at the start counts the layouts: 1 and 2 so far.
+fn newer_layout(bytes: &[u8]) -> bool {
+    matches!(bytes, [b'R', b'R', b'V', b'3'..=b'9', ..])
+}
+
+/// For a payload that decrypted, so it is exactly what was written: one that
+/// is sound JSON but doesn't fit was written by a later version.
+fn unreadable(e: serde_json::Error) -> OpenError {
+    if e.is_data() { OpenError::Newer } else { OpenError::Corrupt("payload is not valid") }
+}
+
 fn parse(bytes: &[u8]) -> Result<Parsed<'_>, OpenError> {
+    if newer_layout(bytes) {
+        return Err(OpenError::Newer);
+    }
     if bytes.len() < HEADER_LEN + 16 || &bytes[..4] != MAGIC {
         return Err(OpenError::Corrupt("it isn't a vault"));
     }
@@ -556,7 +573,7 @@ impl Vault {
 
     fn finish2(dir: &Path, key: Key, p: &Parsed2) -> Result<Vault, OpenError> {
         let plain = p.decrypt(&key)?;
-        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
+        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(unreadable)?;
         let k = p.passkeys.ok_or(OpenError::Corrupt("payload is not valid"))?;
         k.password.kdf().validate()?;
         let pw = PwKey { salt: k.password.salt()?, kdf: k.password.kdf(), public: unhex32(&k.password.wrapped).ok_or(OpenError::Corrupt("payload is not valid"))? };
@@ -786,6 +803,9 @@ pub fn open_export(bytes: &[u8], password: &str, code: Option<&str>) -> Result<I
             OpenError::NeedsPasskey => anyhow!(NEEDS_CODE),
             _ => anyhow!("The file is damaged."),
         })?);
+    }
+    if newer_layout(bytes) {
+        bail!(OpenError::Newer);
     }
     if bytes.len() < HEADER_LEN + 16 || (&bytes[..4] != EXPORT_MAGIC && &bytes[..4] != MAGIC) {
         bail!("That isn't an export of {}, or it is damaged.", rustremote::NAME);
@@ -1227,7 +1247,7 @@ impl Vault {
 
     fn finish(dir: &Path, key: Key, pr: &Parsed) -> Result<Vault, OpenError> {
         let plain = decrypt(&key, pr)?;
-        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
+        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(unreadable)?;
         drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
         Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
     }
