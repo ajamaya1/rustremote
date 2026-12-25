@@ -66,8 +66,8 @@ pub fn connector(host: String, port: u16, username: String, password: String, qu
 pub fn connector_with(host: String, port: u16, username: String, password: String, quality: Quality, allow_public: bool, live: bool, allow_old_login: bool, stop: Stop) -> Connector {
     let password = zeroize::Zeroizing::new(password);
     Arc::new(move || {
+        let s = viewer::connect_within(&host, port, &Limit::new(stop.clone()))?;
         let limit = Limit::new(stop.clone());
-        let s = viewer::connect(&host, port)?;
         viewer::check_peer(&s, allow_public)?;
         if live {
             anyhow::ensure!(!username.is_empty(), "{NEEDS_USER}");

@@ -12,7 +12,7 @@ use rand::RngCore;
 use zeroize::Zeroize;
 
 use crate::decode::check_screen;
-use crate::login::{Limit, Limited};
+use crate::login::{Limit, Limited, Timed};
 use crate::prompt;
 use crate::tuning::{Quality, Tuning};
 
@@ -221,9 +221,8 @@ pub fn handshake_with(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Q
 
 /// `handshake_with`, which ends when `limit` says so.
 pub fn handshake_within(s: &mut TcpStream, creds: &mut dyn Credentials, quality: Quality, allow_old_login: bool, limit: &Limit) -> Result<ServerInfo> {
-    let info = handshake_io(s, &mut Limited { inner: creds, limit }, quality, allow_old_login)?;
-    // `viewer::connect` sets timeouts so a stalling server can't hang the
-    // handshake; an idle desktop afterwards is normal.
+    let info = handshake_io(&mut Timed::new(s, limit)?, &mut Limited { inner: creds, limit }, quality, allow_old_login)?;
+    // An idle desktop is normal from here on.
     s.set_read_timeout(None)?;
     s.set_write_timeout(None)?;
     Ok(info)

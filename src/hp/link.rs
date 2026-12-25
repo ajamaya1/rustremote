@@ -19,7 +19,7 @@ use super::record::{RecordReader, Records, MAX_BODY};
 use super::srtp::u16_at;
 use super::MakeDecoder;
 use crate::decode::{check_size, Cursor};
-use crate::login::Limit;
+use crate::login::{Limit, Timed};
 use crate::net::{NetEvent, Out, Shared};
 use crate::rfb::{self, read_u16, read_u32, read_u8, read_vec, skip};
 
@@ -90,7 +90,8 @@ pub fn connect(s: TcpStream, user: &str, password: &str, key: String, make: Make
 
 /// The sequence up to the first encryption keys, all in the clear. Ends when
 /// `limit` says so.
-pub fn connect_within(mut s: TcpStream, user: &str, password: &str, key: String, make: MakeDecoder, limit: &Limit) -> Result<Connection> {
+pub fn connect_within(stream: TcpStream, user: &str, password: &str, key: String, make: MakeDecoder, limit: &Limit) -> Result<Connection> {
+    let mut s = Timed::new(&stream, limit)?;
     let mut version = [0; 12];
     s.read_exact(&mut version).context("reading server protocol version")?;
     ensure!(version == *b"RFB 003.889\n", "this isn't a Mac with live video");
@@ -120,10 +121,9 @@ pub fn connect_within(mut s: TcpStream, user: &str, password: &str, key: String,
     s.write_all(&info)?;
     s.write_all(&[0x12, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1])?;
     s.write_all(&[0x12, 0, 0, 2, 0, 1, 0, 0])?;
-    s.set_read_timeout(Some(Duration::from_millis(250)))?;
     let until = Mutex::new(Some(Instant::now() + Duration::from_secs(10)));
     let watch = Arc::new(Watch { ended: AtomicBool::new(false), shared: OnceLock::new(), until });
-    let mut reader = BufReader::with_capacity(1 << 16, Patient(s.try_clone()?, watch.clone()));
+    let mut reader = BufReader::with_capacity(1 << 16, Patient(stream.try_clone()?, watch.clone()));
     let mut head = [0; 4];
     loop {
         reader.read_exact(&mut head)?;
@@ -136,7 +136,7 @@ pub fn connect_within(mut s: TcpStream, user: &str, password: &str, key: String,
     ensure!(head[0] == 0 && u16_at(&head, 2) == 1 && rect[..8] == [0; 8] && rect[8..] == ENC_KEYS.to_be_bytes(), "the Mac didn't start the encryption");
     let mut records = Records::new(&wrap);
     records.install(&read_vec(&mut reader, 36)?)?;
-    Ok(Connection { stream: s, reader, watch, records, bytes_per_pixel: format[0] as u64 / 8, size, name, rtt, key, make })
+    Ok(Connection { stream, reader, watch, records, bytes_per_pixel: format[0] as u64 / 8, size, name, rtt, key, make })
 }
 
 // --------------------------------------------------------------- outgoing --
