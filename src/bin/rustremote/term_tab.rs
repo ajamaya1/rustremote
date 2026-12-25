@@ -372,6 +372,8 @@ struct Launch {
     /// ssh will say when the login succeeded. If it won't, any output counts
     /// as connected.
     reports_login: bool,
+    /// The session's SSH settings, for a jump host.
+    options: Option<crate::store::SshOptions>,
 }
 
 /// The saved password is only typed this soon after ssh starts. Later on, a
@@ -451,9 +453,22 @@ fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
     let mut attempt = 0u32;
     let mut was_connected = false;
     let mut host = String::new();
-    if let Some((ssh, args, name)) = cfg.target.as_ref().filter(|_| !cfg.password.is_empty()) {
+    let mut _rules = None; // the file goes when the session ends
+    if let Some((ssh, args, name)) = cfg.target.as_ref() {
         let route = launch::ssh_route(ssh, args, name);
-        if route.proxied {
+        if let Some(o) = cfg.options.as_ref().filter(|_| route.jump) {
+            match launch::JumpRules::apply(o, &mut cfg.cmdline, 1) {
+                Ok(r) => _rules = Some(r),
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    sh.set_status(TabStatus::Closed(Some(msg.clone())));
+                    sh.log(msg);
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
+        if route.proxied && !cfg.password.is_empty() {
             // The saved password stays here: the user types it.
             cfg.password = Zeroizing::default();
             *lock(&sh.notice) = Some(launch::PROXY_NOTICE);
@@ -574,13 +589,14 @@ impl SshTab {
             password: Zeroizing::new(c.password.clone()),
             auto_reconnect: s.ssh.auto_reconnect,
             target: Some((ssh, args, s.host.clone())),
+            options: Some(s.ssh.clone()),
         }, ctx))
     }
 
     /// Runs an arbitrary command line (e.g. a local shell) in the terminal.
     #[allow(dead_code)]
     pub fn start_command(cmdline: &[&str], ctx: &egui::Context) -> Self {
-        Self::launch(Launch { cmdline: cmdline.iter().map(|a| a.to_string()).collect(), password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false }, ctx)
+        Self::launch(Launch { cmdline: cmdline.iter().map(|a| a.to_string()).collect(), password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false, options: None }, ctx)
     }
 
     fn launch(cfg: Launch, ctx: &egui::Context) -> Self {
@@ -1247,7 +1263,7 @@ mod tests {
             let pause = if wait { "printf 'ready '; read x; " } else { "" };
             vec!["/bin/sh".into(), "-c".into(), format!("echo '{message}'; {pause}exit 255")]
         };
-        SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: true, target: None, reports_login: true }, ctx)
+        SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: true, target: None, reports_login: true, options: None }, ctx)
     }
 
     fn shows(tab: &SshTab, want: &str) {
@@ -1294,7 +1310,7 @@ mod tests {
         let Some(ssh) = launch::find_ssh() else { return };
         let ctx = egui::Context::default();
         let cmdline = conpty::command_line(&ssh.to_string_lossy(), &["-o".into(), "ConnectTimeout=2".into(), "test@10.255.255.1".into()]);
-        let tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false }, &ctx);
+        let tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false, options: None }, &ctx);
         wait_for(&tab, "close", |s| matches!(s, TabStatus::Closed(_)));
         assert!(matches!(tab.status(), TabStatus::Closed(Some(_))));
     }
@@ -1317,7 +1333,7 @@ mod tests {
         let ctx = egui::Context::default();
         let start = |extra: &[&str]| {
             let args = ["-F", "none"].iter().chain(extra).chain(&["--", "target"]).map(|a| a.to_string()).collect();
-            SshTab::launch(Launch { cmdline: cmdline.clone(), password: Zeroizing::new("sekret".into()), auto_reconnect: false, target: Some((ssh.clone(), args, "target".into())), reports_login: false }, &ctx)
+            SshTab::launch(Launch { cmdline: cmdline.clone(), password: Zeroizing::new("sekret".into()), auto_reconnect: false, target: Some((ssh.clone(), args, "target".into())), reports_login: false, options: None }, &ctx)
         };
         let shows = |tab: &SshTab, want: &str| {
             let t = Instant::now();
