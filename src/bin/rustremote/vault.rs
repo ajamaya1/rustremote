@@ -79,7 +79,7 @@ pub enum OpenError {
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OpenError::BadPassword => write!(f, "Wrong password (or the vault file has been modified)."),
+            OpenError::BadPassword => write!(f, "Wrong password. Check Caps Lock and the keyboard language, or type your recovery code. If it is right, the vault file was changed or damaged: use a backup."),
             OpenError::Corrupt(m) => write!(f, "The vault file is damaged: {m}."),
             OpenError::Io(m) => write!(f, "Could not read the vault: {m}"),
             OpenError::NeedsPasskey => write!(f, "This vault needs its passkey, or your password and the recovery code."),
@@ -835,6 +835,10 @@ impl Import {
             check(&mut s.id, session_key, &mut self.secrets);
             s.credential_id = s.credential_id.take().and_then(|c| moved.get(&c).cloned());
         }
+        for f in &mut self.store.folders {
+            f.credential_id = f.credential_id.take().and_then(|c| moved.get(&c).cloned());
+        }
+        self.store.recent.clear();
         old.values_mut().for_each(Zeroize::zeroize);
         self.store.settings = Default::default(); // it names programs to run
     }
@@ -889,6 +893,14 @@ impl Vault {
             }
             done.sessions += 1;
             keys.push(session_key(&s.id));
+        }
+        for f in &i.store.folders {
+            match self.store.folders.iter_mut().find(|x| x.name == f.name) {
+                // Its login is sent to the computers in it: never changed unasked.
+                Some(_) if !replace => {}
+                Some(x) => x.credential_id = f.credential_id.clone(),
+                None => self.store.folders.push(f.clone()),
+            }
         }
         if !rustremote::policy::get().no_saved_passwords {
             for k in keys {
