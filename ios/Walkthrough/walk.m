@@ -400,6 +400,15 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
     after(0.1, ^{ run(lines, at, tries + 1); });
 }
 
+/// Not before the app is in front: a new install takes its time.
+static void begin(void) {
+    after(1.5, ^{
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return begin();
+        NSString *s = [NSString stringWithContentsOfFile:[folder stringByAppendingPathComponent:@"script"] encoding:NSUTF8StringEncoding error:nil];
+        run([[s stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsSeparatedByString:@"\n"], 0, 0);
+    });
+}
+
 __attribute__((constructor)) static void start(void) {
     fakeWeb();
     folder = @(getenv("WALK_DIR") ?: "");
@@ -407,8 +416,5 @@ __attribute__((constructor)) static void start(void) {
     void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
     void (*automate)(int) = dlsym(ax, "_AXSSetAutomationEnabled");
     if (automate) automate(1);
-    after(1.5, ^{
-        NSString *s = [NSString stringWithContentsOfFile:[folder stringByAppendingPathComponent:@"script"] encoding:NSUTF8StringEncoding error:nil];
-        run([[s stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsSeparatedByString:@"\n"], 0, 0);
-    });
+    begin();
 }
