@@ -2,12 +2,16 @@
 //! other scripts.
 
 use super::*;
+use sample::check_sample;
+
+#[path = "vault_sample.rs"]
+mod sample;
 
 const FAST: KdfParams = KdfParams { m_kib: 64, t: 1, p: 1 };
 const MASTER: &str = "purple ladder seventeen";
 const SAMPLES: [(&str, &[u8]); 2] = [
-    ("0.6.8", include_bytes!("../../../tests/data/vault-0.6.8.rrv")),
-    ("0.6.9", include_bytes!("../../../tests/data/vault-0.6.9.rrv")),
+    ("0.6.8", include_bytes!("../tests/data/vault-0.6.8.rrv")),
+    ("0.6.9", include_bytes!("../tests/data/vault-0.6.9.rrv")),
 ];
 
 struct Dir(PathBuf);
@@ -33,11 +37,11 @@ fn a_vault_made_by_0_6_8_or_0_6_9_opens_and_survives_saving() {
     for (version, bytes) in SAMPLES {
         let d = Dir::with(bytes);
         let v = Vault::open(&d.0, MASTER).unwrap_or_else(|e| panic!("{version}: {e}"));
-        crate::more_tests::check_sample(&v);
+        check_sample(&v);
         assert!(!v.store().settings.open_in_tabs, "{version}: settings kept");
         v.save().unwrap();
         drop(v);
-        crate::more_tests::check_sample(&Vault::open(&d.0, MASTER).unwrap());
+        check_sample(&Vault::open(&d.0, MASTER).unwrap());
         assert_eq!(fs::read(bak_path(&d.0)).unwrap(), bytes, "{version}: the old file is kept beside it");
     }
 }
@@ -75,7 +79,7 @@ fn the_copy_beside_a_damaged_vault_still_opens_when_put_in_its_place() {
     fs::write(vault_path(&d.0), b"half a file").unwrap();
     assert!(Vault::open(&d.0, MASTER).is_err());
     fs::copy(bak_path(&d.0), vault_path(&d.0)).unwrap();
-    crate::more_tests::check_sample(&Vault::open(&d.0, MASTER).unwrap());
+    check_sample(&Vault::open(&d.0, MASTER).unwrap());
 }
 
 /// A vault file as a later version might write it.

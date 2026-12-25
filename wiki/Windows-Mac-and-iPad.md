@@ -14,7 +14,7 @@ The iPad app is still in TestFlight testing.
 | Use all monitors (RDP) | Yes | No | No |
 | Quick connect | Yes | Yes | No |
 | Shared logins | Yes | Yes | Yes |
-| Tailscale list | From the Tailscale app | From the Tailscale app | Linked with a key |
+| Tailscale list | From the Tailscale app | From the Tailscale app | Being added |
 | Nearby computers | Click to look | Click to look | Looks while the list shows |
 | Unlock | Hello, password, or no lock | Touch ID, password, or no lock | Password, Face ID or Touch ID |
 | Phone or security key as passkey | Yes | No | No |

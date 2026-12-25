@@ -4,7 +4,7 @@
 # Only what is shipped. The app has no Linux build, so Linux-only crates in
 # Cargo.lock are not checked here (cargo-audit still reads the whole file).
 [graph]
-targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin", "aarch64-apple-ios"]
 
 [advisories]
 # Vulnerabilities, unsoundness and yanked crates fail. "Unmaintained" is turned

@@ -12,7 +12,7 @@ public struct KeyBar: View {
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.dynamicTypeSize) private var textSize
 
-    /// Too little room to keep the arrows in one place: a phone, a narrow window or
+    /// Too little room to keep the arrows in one place: a narrow window or
     /// very large text. Then nearly everything scrolls.
     private var isTight: Bool { width == .compact || textSize.isAccessibilitySize }
 
