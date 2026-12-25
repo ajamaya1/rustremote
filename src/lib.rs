@@ -9,7 +9,7 @@ pub mod prompt;
 pub mod rfb;
 pub mod session;
 pub mod tuning;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(target_os = "ios")] // tested by tests/ssh.rs
 pub mod ssh_core;
 pub mod pace;
 pub mod policy;

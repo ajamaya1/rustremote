@@ -380,15 +380,20 @@ impl Test {
         let end = Instant::now() + Duration::from_secs(60);
         while !done(self) {
             assert!(Instant::now() < end, "waited for {what}; statuses {:?}; screen:\n{}", self.statuses, self.screen());
-            match self.rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(Event::Changed) => self.changes += 1,
-                Ok(Event::Status(s)) => self.statuses.push(s),
-                Ok(Event::Ask(id, q)) => {
-                    assert!(self.s.answer(id, (self.answers)(&q)));
-                    assert!(!self.s.answer(id, Answer::Yes), "a question is answered once");
-                    self.asked.push(q);
-                }
-                Err(_) => {}
+            if let Ok(e) = self.rx.recv_timeout(Duration::from_millis(20)) {
+                self.take(e);
+            }
+        }
+    }
+
+    fn take(&mut self, e: Event) {
+        match e {
+            Event::Changed => self.changes += 1,
+            Event::Status(s) => self.statuses.push(s),
+            Event::Ask(id, q) => {
+                assert!(self.s.answer(id, (self.answers)(&q)));
+                assert!(!self.s.answer(id, Answer::Yes), "a question is answered once");
+                self.asked.push(q);
             }
         }
     }
@@ -403,6 +408,10 @@ impl Test {
 
     fn shows(&mut self, t: &str) {
         self.until(t, |x| x.screen().contains(t));
+        // The screen can be ahead of what was told before it.
+        while let Ok(e) = self.rx.try_recv() {
+            self.take(e);
+        }
     }
 
     /// Waits for the end and returns the reason.
