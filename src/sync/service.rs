@@ -819,19 +819,28 @@ impl Inner {
             let st = lock(&self.state);
             (st.listening.clone(), st.sees.as_ref().map(|(c, t)| network::pack(c, t.elapsed())))
         };
-        let (save, now) = (|s: &Shelf| self.save_sometimes(s), || self.host.now());
-        let r = wire::exchange(ch, peer, &Side { shelf: &self.shelf, save: &save, now: &now, at, allowed: &|a| self.host.allowed(a.ip()), network, wants_network: self.host.wants_network() })?;
+        // Noted while the shelf is held: the connection may break after this.
+        let news = AtomicBool::new(false);
+        let save = |s: &Shelf| {
+            if self.save_sometimes(s)? {
+                news.store(true, SeqCst);
+                self.dirty.store(true, SeqCst);
+            }
+            Ok(())
+        };
+        let now = || self.host.now();
+        let r = wire::exchange(ch, peer, &Side { shelf: &self.shelf, save: &save, now: &now, at, allowed: &|a| self.host.allowed(a.ip()), network, wants_network: self.host.wants_network() });
+        if news.load(SeqCst) {
+            self.host.changed();
+            // This one may be the go-between for others.
+            self.wake();
+        }
+        let r = r?;
         if let Some(n) = &r.network {
             let name = self.with_shelf(|s| Ok(s.roster.members().get(&peer).map(|d| d.name.clone()))).ok().flatten();
             if let Some(n) = name.and_then(|name| network::unpack(n, self.host.now(), name)) {
                 self.hear_network(n);
             }
-        }
-        if r.changed {
-            self.dirty.store(true, SeqCst);
-            self.host.changed();
-            // This one may be the go-between for others.
-            self.wake();
         }
         Ok(r.more)
     }
@@ -847,14 +856,15 @@ impl Inner {
     }
 
     /// Most exchanges only show that nothing is new. That is noted on the disk
-    /// once an hour.
-    fn save_sometimes(&self, s: &Shelf) -> Result<()> {
+    /// once an hour. True if there was something new.
+    fn save_sometimes(&self, s: &Shelf) -> Result<bool> {
         const HOUR: u64 = 60 * 60 * 1000;
         let (lived, worth) = *lock(&self.saved);
-        if worth != s.worth() || s.lived().saturating_sub(lived) >= HOUR {
+        let new = worth != s.worth();
+        if new || s.lived().saturating_sub(lived) >= HOUR {
             self.save(s)?;
         }
-        Ok(())
+        Ok(new)
     }
 
     fn dial(self: Arc<Self>) {

@@ -1541,6 +1541,34 @@ fn only_tailscale_addresses() {
     }
 }
 
+/// The other side breaks off after this one has saved, before it can say so.
+#[test]
+fn a_change_reaches_the_vault_even_if_the_goodbye_is_lost() {
+    let (a, b) = (App::new("bye-a", true, true), App::new("bye-b", true, false));
+    a.s().turn_on("A").unwrap();
+    let code = a.s().invite().unwrap();
+    b.s().join_at(a.at(), &code, "B").unwrap();
+    b.tend();
+    wait("quiet", || {
+        a.tend();
+        b.tend();
+        std::thread::sleep(Duration::from_millis(600));
+        !a.s().needs_update() && !b.s().needs_update()
+    });
+    let desk = Desk::from_text(b.host.vault.lock().unwrap().desk.as_ref().unwrap()).unwrap();
+    let shelf = Mutex::new(Some(Shelf::new(desk.me, desk.roster.clone())));
+    let mut d = Dev { name: "B", desk, shelf, book: book(), now: b.host.now(), full: AtomicBool::new(true) };
+    d.set(5, json!({ "host": "five" }));
+    d.update();
+    let (id, theirs) = d.desk.roster.members().iter().find(|m| *m.0 != d.desk.me).map(|m| (*m.0, m.1.call)).unwrap();
+    let mut ch = wire::call(TcpStream::connect(a.at()).unwrap(), d.desk.call(), &theirs, &d.desk.group()).unwrap();
+    assert!(d.side(|s| wire::exchange(&mut ch, id, s)).is_err(), "its disk is full");
+    drop(ch);
+    wait("noticed", || a.s().needs_update());
+    a.tend();
+    assert_eq!(a.host(5).as_deref(), Some("five"));
+}
+
 #[test]
 fn the_ipad_hears_what_the_computers_see_on_tailscale() {
     let (pc, pad) = (App::new("net-pc", true, true), App::new("net-pad", false, false));
