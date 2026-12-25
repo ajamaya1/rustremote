@@ -206,7 +206,7 @@ fn vnc_options(ui: &mut egui::Ui, s: &mut Session) {
         });
     });
     if hp::SUPPORTED {
-        let here = if on_windows() { "an NVIDIA graphics card in this PC (RTX 20 series or newer) or Microsoft's HEVC Video Extensions" } else { "Apple silicon in this Mac too" };
+        let here = if on_windows() { "an NVIDIA graphics card in this computer (RTX 20 series or newer) or Microsoft's HEVC Video Extensions" } else { "Apple silicon in this computer too" };
         theme::switch_row(ui, "Live video", &format!("For Macs with Apple silicon. Needs your Mac user name, and {here}. Off: the standard VNC mode."), &mut o.live);
     }
     if !theme::mac_skin() {
@@ -275,11 +275,6 @@ fn address(s: &Session) -> String {
 
 fn found_by(s: &Session, lower: &str) -> bool {
     format!("{} {} {}", s.name, s.host, s.group).to_lowercase().contains(lower)
-}
-
-/// What people call this computer.
-fn pc() -> &'static str {
-    if on_windows() { "PC" } else { "Mac" }
 }
 
 /// Offer what only the Windows version has? (Tests draw the Mac's look on
@@ -1939,11 +1934,11 @@ impl App {
         let able = false;
         let about = match (able, o.stay_signed_in) {
             (false, _) => "Needs macOS 14 or newer.".to_string(),
-            (_, false) => format!("Off: you sign in each time, and nothing is kept on this {}.", pc()),
+            (_, false) => "Off: you sign in each time, and nothing is kept on this computer.".into(),
             (_, true) if on_windows() => "Kept by Microsoft Edge for your Windows account, outside the encrypted vault.".into(),
             (_, true) => "Kept by macOS for your Mac account, outside the encrypted vault.".into(),
         };
-        let r = ui.add_enabled_ui(allowed && able, |ui| theme::switch_row(ui, &format!("Stay signed in on this {}", pc()), &about, &mut o.stay_signed_in)).inner;
+        let r = ui.add_enabled_ui(allowed && able, |ui| theme::switch_row(ui, "Stay signed in on this computer", &about, &mut o.stay_signed_in)).inner;
         if !allowed {
             r.on_disabled_hover_text(MANAGED);
         }
@@ -2006,8 +2001,9 @@ impl App {
             theme::switch_row(ui, "Allow PCs without Network Level Authentication", "Not recommended: such a PC gets your password before it has proved that it is the right one.", &mut r.allow_no_nla);
         }
         theme::row(ui, "RD Gateway", "Optional.", 300.0, |ui| theme::Field::new(&mut r.gateway, "RD Gateway").hint("gw.example.com").width(300.0).show(ui));
-        if win {
-            theme::row(ui, "Extra FreeRDP arguments", "FreeRDP only.", 300.0, |ui| theme::Field::new(&mut r.extra_args, "Extra FreeRDP arguments").hint("e.g. /drive:share,C:\\Share").width(300.0).show(ui));
+        // Company rules can refuse these, so what is filled in always shows.
+        if win && (self.store.settings.rdp_engine == RdpEngine::FreeRdp || !r.extra_args.is_empty()) {
+            theme::row(ui, "Extra FreeRDP arguments", "Only used when RDP opens with FreeRDP (Settings).", 300.0, |ui| theme::Field::new(&mut r.extra_args, "Extra FreeRDP arguments").hint("e.g. /drive:share,C:\\Share").width(300.0).show(ui));
         }
     }
 
@@ -2276,7 +2272,7 @@ impl App {
     fn engine_settings(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Where sessions open");
         if !on_windows() {
-            ui.add_enabled_ui(false, |ui| theme::switch_row(ui, "Tabs in this window", "Separate windows are Windows only for now.", &mut true));
+            ui.add_enabled_ui(false, |ui| theme::switch_row(ui, "Tabs in this window", "Always on here: only Windows can open sessions in other programs. To give one its own window, right-click its tab.", &mut true));
             theme::line(ui);
             return;
         }
@@ -2287,7 +2283,7 @@ impl App {
         let about = match (&mstsc, windows) {
             (_, false) => "Used when sessions open in separate windows.",
             (Some(_), _) => "Built in and recommended. Best on slow lines.",
-            (None, _) => "mstsc.exe wasn't found on this PC.",
+            (None, _) => "mstsc.exe wasn't found on this computer.",
         };
         theme::row(ui, "RDP app for separate windows", about, 300.0, |ui| {
             let names = [(RdpEngine::Windows, "Windows Remote Desktop"), (RdpEngine::FreeRdp, "FreeRDP 3")];

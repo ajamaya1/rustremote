@@ -484,7 +484,7 @@ fn wants_no_nla(e: &ConnectorError) -> bool {
     }
 }
 
-const NO_NLA: &str = "This PC didn't offer Network Level Authentication (NLA), so the password was not sent. Turn on NLA in the PC's Remote Desktop settings.";
+const NO_NLA: &str = "The PC didn't offer Network Level Authentication (NLA), so the password was not sent. Turn on NLA in the PC's Remote Desktop settings.";
 
 fn explain_failure(e: &ConnectorError, refused: bool, strict: bool, allow_no_nla: bool) -> End {
     let text = causes(e);
@@ -625,7 +625,7 @@ async fn one_connection(client: RdpClient, rx: &mut OutputEventReceiver, sh: &Sh
             RdpOutputEvent::AutoReconnecting { response, .. } => {
                 let _ = response.send(AutoReconnectDecision::Stop); // we reconnect ourselves
             }
-            RdpOutputEvent::DisplayResizeFallback(_) => sh.log("this PC can't change the size of a running session; reconnecting"),
+            RdpOutputEvent::DisplayResizeFallback(_) => sh.log("the PC can't change the size of a running session; reconnecting"),
             RdpOutputEvent::ServerRedirected { target } => sh.log(format!("sent on to {target}")),
             RdpOutputEvent::LogonError(e) => sh.log(format!("login message from the PC: {e:?}")),
             RdpOutputEvent::ConnectionFailure(e) => {

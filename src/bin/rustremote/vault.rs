@@ -950,7 +950,7 @@ fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let ent = CRYPT_INTEGER_BLOB { cbData: entropy.len() as u32, pbData: entropy.as_ptr() as *mut u8 };
         let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
         if CryptUnprotectData(&input, std::ptr::null_mut(), &ent, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) == 0 {
-            bail!("Windows could not unprotect the key (different user or PC?)");
+            bail!("Windows could not unprotect the key (different user or computer?)");
         }
         let v = Zeroizing::new(std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec());
         std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);

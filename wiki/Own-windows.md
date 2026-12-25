@@ -21,6 +21,8 @@ Windows come back at the same size and place until you quit. When the vault lock
 2. Turn **Tabs in this window** off.
 3. Choose **RDP app for separate windows**: **Windows Remote Desktop** (recommended) or **FreeRDP 3**.
 
+On a Mac the switch is always on: only Windows can open sessions in other programs.
+
 Live video and Windows 365 always open in a tab. Sessions running this way are listed under **Separate windows**, with **Log**, **Disconnect**, **Reconnect** and **Remove**.
 
 ## If it doesn't work

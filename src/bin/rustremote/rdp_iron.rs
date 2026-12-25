@@ -594,7 +594,7 @@ impl RdpTab {
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area), |ui| {
             egui::Frame::popup(ui.style()).inner_margin(16.0).show(ui, |ui| {
                 if ask.changed {
-                    ui.label(RichText::new("This PC's certificate has CHANGED").color(theme::of(ui.ctx()).bad).font(theme::strong_font(ui.ctx(), 17.0)));
+                    ui.label(RichText::new("The PC's certificate has changed").color(theme::of(ui.ctx()).bad).font(theme::strong_font(ui.ctx(), 17.0)));
                     ui.add_space(6.0);
                     ui.label(format!(
                         "{} showed a different certificate than the one you trusted. Windows renews it every few months, but this can \
@@ -602,7 +602,7 @@ impl RdpTab {
                         ask.endpoint
                     ));
                 } else {
-                    ui.label(RichText::new("Do you trust this PC?").font(theme::strong_font(ui.ctx(), 17.0)));
+                    ui.label(RichText::new("Do you trust this Windows PC?").font(theme::strong_font(ui.ctx(), 17.0)));
                     ui.add_space(6.0);
                     ui.label(format!(
                         "The identity of {} can't be verified, which is normal for a PC that isn't managed by a company. \

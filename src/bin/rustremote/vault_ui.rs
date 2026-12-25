@@ -810,7 +810,7 @@ fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool
 fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &rustremote::policy::Policies) {
     let mut win = v.windows_unlock_enabled() && !policy.no_windows_unlock;
     let can = !policy.no_windows_unlock && !v.passkey_required();
-    let name = if cfg!(windows) { "Unlock with Windows on this PC" } else { "Unlock with this Mac's keychain" };
+    let name = if cfg!(windows) { "Unlock with Windows on this computer" } else { "Unlock with this Mac's keychain" };
     let about = if cfg!(target_os = "macos") { format!("No password prompt. Any program running under your account could then open the vault. {MAC_KEYCHAIN_NOTE}") } else { "No password prompt. Any program running under your account could then open the vault.".into() };
     let r = ui.add_enabled_ui(can, |ui| theme::switch_row(ui, name, &about, &mut win)).inner;
     if r.on_disabled_hover_text(if policy.no_windows_unlock { MANAGED } else { "Turn off \"Require the passkey\" first." }).changed() {
@@ -1142,7 +1142,7 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
         theme::line(ui);
     }
     if passkey::unavailable().is_none() {
-        let (here, hint) = if cfg!(windows) { ("Windows Hello on this PC", "Face, fingerprint or PIN.") } else { ("This Mac", "Touch ID or your Mac's login password.") };
+        let (here, hint) = if cfg!(windows) { ("Windows Hello on this computer", "Face, fingerprint or PIN.") } else { ("This Mac", "Touch ID or your Mac's login password.") };
         theme::row(ui, here, hint, 110.0, |ui| {
             if ui.add_enabled(idle, Button::new(Kind::Normal, "Add…")).clicked() {
                 ask = Some(PasskeyChange::Add(passkey::Place::ThisComputer));

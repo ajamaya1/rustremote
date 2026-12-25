@@ -149,7 +149,7 @@ impl Transfer {
     pub fn buttons(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Back up or move to another computer");
         let blocked = rustremote::policy::get().no_export;
-        theme::row(ui, "Export", "Saves your sessions, credentials and passwords to one encrypted file that also opens on a Mac or another PC.", 110.0, |ui| {
+        theme::row(ui, "Export", "Saves your sessions, credentials and passwords to one encrypted file that also opens on another computer.", 110.0, |ui| {
             if ui.add_enabled(!blocked, Button::new(Kind::Normal, "Export…")).on_disabled_hover_text("Turned off by your organization.").clicked() {
                 self.ask_export();
             }

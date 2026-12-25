@@ -15,6 +15,7 @@ use crate::decode::check_screen;
 use crate::login::{Limit, Limited, Timed};
 use crate::prompt;
 use crate::tuning::{Quality, Tuning};
+use crate::Refused;
 
 // Security types
 const SEC_NONE: u8 = 1;
@@ -337,25 +338,27 @@ fn choose_security(types: &[u8], creds: &mut dyn Credentials, allow_old_login: b
             if allow_old_login {
                 return Ok((SEC_ARD, Some(u)));
             }
-            bail!("security check: this computer can't prove it is your Mac. Your password was not sent.");
+            bail!(Refused("this computer can't prove it is your Mac. Your password was not sent. Check that the address is right. If it is an older Mac on your own network, edit the session: turn off \"Live video\" and turn on \"Allow the old Mac login\"".into()));
         }
     }
     if creds.expects_account() && (has(SEC_VNC) || has(SEC_NONE)) {
-        bail!(
-            "security check: this server doesn't offer the encrypted macOS account login, only a weaker \
-             method. Your account password was not sent. If you really want to use a VNC-only password, \
-             clear the username in this session"
-        );
+        bail!(Refused(
+            "this computer doesn't offer the safe login with a Mac account, only a weaker one. Your password \
+             was not sent. Check that the address is right. To use a VNC-only password, clear the user name in \
+             this session"
+                .into()
+        ));
     }
     if has(SEC_VNC) {
         return Ok((SEC_VNC, None));
     }
     if has(SEC_NONE) {
         if creds.expects_password() {
-            bail!(
-                "security check: a password is saved for this session, but the server says it needs none. \
-                 It may not be the machine you expect. Remove the saved password if this is intended"
-            );
+            bail!(Refused(
+                "a password is saved for this session, but the computer says it needs none. It may not be the \
+                 computer you expect. If it is, remove the saved password"
+                    .into()
+            ));
         }
         return Ok((SEC_NONE, None));
     }
@@ -439,14 +442,18 @@ fn ard_auth<S: Read + Write>(s: &mut S, user: &str, creds: &mut dyn Credentials)
     Ok(())
 }
 
+fn weak() -> Refused {
+    Refused("this computer's login is too weak to protect your password, so the password was not sent. Check that the address is right, and update that computer".into())
+}
+
 /// Refuse parameters that would make the shared secret guessable.
 fn check_dh(generator: u16, modulus: &BigUint, server_pub: &BigUint) -> Result<()> {
     let one = BigUint::from(1u8);
     if modulus.bits() < MIN_DH_BITS || !modulus.bit(0) {
-        bail!("security check: the server offered a weak key exchange ({} bits); password not sent", modulus.bits());
+        bail!(weak());
     }
     if generator < 2 || *server_pub <= one || *server_pub >= modulus - &one {
-        bail!("security check: the server sent an invalid key-exchange value; password not sent");
+        bail!(weak());
     }
     Ok(())
 }
@@ -514,7 +521,7 @@ mod security_tests {
         assert!(choose(&[SEC_VNC], "me", "pw").is_err());
         assert!(choose(&[SEC_NONE], "me", "pw").is_err());
         assert_eq!(choose(&[SEC_VNC, SEC_ARD, SEC_SRP], "me", "pw").unwrap().0, SEC_SRP);
-        assert!(choose(&[SEC_VNC, SEC_ARD], "me", "pw").unwrap_err().to_string().contains("security check"));
+        assert!(choose(&[SEC_VNC, SEC_ARD], "me", "pw").is_err_and(|e| crate::refused(&e)));
         assert_eq!(choose(&[SEC_VNC], "", "pw").unwrap().0, SEC_VNC);
         assert_eq!(choose(&[SEC_VNC, SEC_ARD, SEC_SRP], "", "pw").unwrap().0, SEC_VNC);
         assert!(choose(&[SEC_NONE], "", "pw").is_err());
@@ -557,7 +564,7 @@ mod security_tests {
         for types in [&[1u8, 30][..], &[2, 30, 2], &[1, 2], &[1, 1]] {
             let (r, told) = login(&[b"RFB 003.889
 ", types], false);
-            assert!(r.err().unwrap().to_string().contains("security check"), "{types:?}");
+            assert!(crate::refused(&r.err().unwrap()), "{types:?}");
             assert_eq!(told, b"RFB 003.008\n", "{types:?}");
         }
         // Protocol 3.3, where the server dictates the type.
@@ -643,8 +650,8 @@ mod security_tests {
 
     #[test]
     fn a_mac_with_a_wrong_proof_is_refused() {
-        let e = mac(true).0.err().unwrap().to_string();
-        assert!(e.contains("security check") && e.contains("couldn't prove"), "{e}");
+        let e = mac(true).0.err().unwrap();
+        assert!(crate::refused(&e) && e.to_string().contains("couldn't prove"), "{e}");
     }
 
     #[test]

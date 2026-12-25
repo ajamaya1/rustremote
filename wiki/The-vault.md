@@ -31,7 +31,7 @@ It isn't available if a passkey is required, or your company's rules don't allow
 
 A passkey is another way to open the vault. Under **Windows Hello and passkeys** (Mac: **Touch ID and passkeys**):
 
-- **Windows:** click **Add…** next to **Windows Hello on this PC** (face, fingerprint or PIN) or **iPhone, Android or security key**. For a phone, Windows shows a QR code to scan with its camera. Bluetooth must be on for both. Needs a recent Windows 11.
+- **Windows:** click **Add…** next to **Windows Hello on this computer** (face, fingerprint or PIN) or **iPhone, Android or security key**. For a phone, Windows shows a QR code to scan with its camera. Bluetooth must be on for both. Needs a recent Windows 11.
 - **Mac:** click **Add…** next to **This Mac** (Touch ID or your login password). Phones and security keys aren't supported on the Mac yet.
 
 ### Require the passkey (two-step protection)

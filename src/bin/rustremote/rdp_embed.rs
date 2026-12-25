@@ -939,7 +939,7 @@ fn explain(reason: i32, ext: i32, host: &str, port: u16) -> Option<String> {
     let by_server = match ext {
         3 => "The PC ended the session because it was not used for a while.",
         4 => "The PC ended the session because signing in took too long.",
-        5 => "Someone connected to this PC from another place, so this session ended.",
+        5 => "Someone connected to that PC from another place, so this session ended.",
         6 => "The PC ran out of memory.",
         7 | 8 => "The PC refused the connection.",
         9 => "This account isn't allowed to use Remote Desktop on that PC. Someone who manages the PC can allow it in its Remote Desktop settings.",

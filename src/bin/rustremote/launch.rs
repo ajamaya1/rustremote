@@ -80,7 +80,7 @@ pub fn validate(s: &Session, c: &ResolvedCreds) -> Result<()> {
         }
         Protocol::Rdp => {
             name("The RD Gateway", s.rdp.gateway.trim())?;
-            one_line("Extra FreeRDP args", &s.rdp.extra_args)?;
+            one_line("Extra FreeRDP arguments", &s.rdp.extra_args)?;
         }
         Protocol::Vnc | Protocol::CloudPc => {}
     }
@@ -99,7 +99,7 @@ pub fn enforce(p: &Policies, s: &mut Session) -> Result<()> {
             }
             s.rdp.clipboard &= !p.no_clipboard;
             if (p.valid_rdp_certificate || p.no_clipboard) && !s.rdp.extra_args.trim().is_empty() {
-                bail!("Extra FreeRDP args {BLOCKED}");
+                bail!("Extra FreeRDP arguments {BLOCKED}");
             }
         }
         Protocol::Vnc => {
