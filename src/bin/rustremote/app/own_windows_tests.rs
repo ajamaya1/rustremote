@@ -796,3 +796,6 @@ fn with_real_windows() {
     assert!(fast.lock().unwrap().iter().any(|n| n == "ended"), "quitting ends the sessions");
     println!("all steps done");
 }
+
+#[path = "more_window_tests.rs"]
+mod more;

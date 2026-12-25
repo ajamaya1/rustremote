@@ -2232,3 +2232,7 @@ mod tests {
         assert_eq!(v.get_secret("session:a").as_deref(), Some("pw1"));
     }
 }
+
+#[cfg(test)]
+#[path = "vault_more_tests.rs"]
+mod more_tests;
