@@ -31,13 +31,19 @@ impl Wake {
         Self { ctx: ctx.clone(), window: Arc::new(Mutex::new(ctx.viewport_id())) }
     }
     pub fn request_repaint(&self) {
+        self.request_repaint_after(Duration::ZERO);
+    }
+    pub fn request_repaint_after(&self, delay: Duration) {
         let id = *self.window.lock().unwrap_or_else(|e| e.into_inner());
         let wait = turns().iter_mut().find(|t| t.window == id).map_or(Duration::ZERO, |t| {
             let now = Instant::now();
             t.asked.get_or_insert(now);
             t.rest.saturating_duration_since(now)
         });
-        self.ctx.request_repaint_after_for(wait, id);
+        let wait = wait.max(delay);
+        // egui shortens a delay by one frame, and draws twice if it is zero.
+        let frame = Duration::from_secs_f32(self.ctx.input(|i| i.predicted_dt).clamp(0.0, 0.1));
+        self.ctx.request_repaint_after_for(if wait.is_zero() { Duration::from_nanos(1) } else { wait + frame }, id);
     }
     pub fn move_to(&self, window: ViewportId) {
         *self.window.lock().unwrap_or_else(|e| e.into_inner()) = window;

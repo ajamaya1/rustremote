@@ -15,6 +15,7 @@ use crate::conpty::{self, Pty};
 use crate::launch::{self, ResolvedCreds};
 use crate::store::Session;
 use crate::tabs::{TabHost, TabSession, TabStatus, Wake};
+use rustremote::osc_cap::OscCap;
 
 const SCROLLBACK: usize = 5000;
 const MAX_ATTEMPTS: u32 = 30;
@@ -23,6 +24,8 @@ const MAX_ATTEMPTS: u32 = 30;
 const UP_AFTER: Duration = Duration::from_secs(45);
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
 const MAX_LOG: usize = 200;
+/// Fast output is drawn at most this often.
+const REDRAW: Duration = Duration::from_millis(16);
 const PAD: f32 = 4.0;
 const FONT_SIZE: f32 = 14.0;
 const DEF_FG: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xcc);
@@ -328,6 +331,8 @@ fn resolve(c: vt100::Color, default: Color32, bold: bool) -> Color32 {
 
 struct Shared {
     parser: Mutex<vt100::Parser>,
+    /// In front of the parser, and like it kept when the session reconnects.
+    cap: Mutex<OscCap>,
     status: Mutex<TabStatus>,
     log: Mutex<Vec<String>>,
     pty: Mutex<Option<Pty>>,
@@ -335,6 +340,25 @@ struct Shared {
     stop: AtomicBool,
     /// A line shown above the terminal.
     notice: Mutex<Option<&'static str>>,
+    /// Another tab is in front, or the window is minimised.
+    hidden: AtomicBool,
+    /// When the last redraw for new output is or was due.
+    redraw: Mutex<Option<Instant>>,
+}
+
+fn shared(cols: u16, rows: u16) -> Arc<Shared> {
+    Arc::new(Shared {
+        parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
+        cap: Mutex::default(),
+        status: Mutex::new(TabStatus::Connecting),
+        log: Mutex::new(Vec::new()),
+        pty: Mutex::new(None),
+        size: Mutex::new((cols, rows)),
+        stop: AtomicBool::new(false),
+        notice: Mutex::new(None),
+        hidden: AtomicBool::new(false),
+        redraw: Mutex::new(None),
+    })
 }
 
 impl Shared {
@@ -347,10 +371,31 @@ impl Shared {
         let excess = l.len().saturating_sub(MAX_LOG);
         l.drain(..excess);
     }
+    fn show(&self, parser: &mut vt100::Parser, data: &[u8]) {
+        lock(&self.cap).feed(data, |d| parser.process(d));
+    }
     /// Writes text straight into the terminal (not to ssh).
     fn print(&self, ctx: &Wake, text: &str) {
-        lock(&self.parser).process(text.as_bytes());
+        self.show(&mut lock(&self.parser), text.as_bytes());
         ctx.request_repaint();
+    }
+    /// There is new output to draw. After a pause (a typed letter coming
+    /// back) at once, during a flood 60 times a second, and not at all while
+    /// nobody can see it.
+    fn new_output(&self, wake: &Wake) {
+        if self.hidden.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = Instant::now();
+        let mut redraw = lock(&self.redraw);
+        let due = match *redraw {
+            Some(t) if t > now => return, // that one will show this too
+            Some(t) => now.max(t + REDRAW),
+            None => now,
+        };
+        *redraw = Some(due);
+        drop(redraw);
+        wake.request_repaint_after(due - now);
     }
     fn kill(&self) {
         if let Some(p) = lock(&self.pty).take() {
@@ -416,7 +461,7 @@ fn pump(sh: &Shared, ctx: &Wake, pty: &Pty, cfg: &Launch, host: &str) -> (Option
         let mut type_pw = false;
         {
             let mut p = lock(&sh.parser);
-            p.process(chunk);
+            sh.show(&mut p, chunk);
             let scr = p.screen();
             let (row, col) = scr.cursor_position();
             // ConPTY asks for the cursor position at start-up and waits for the answer.
@@ -437,7 +482,7 @@ fn pump(sh: &Shared, ctx: &Wake, pty: &Pty, cfg: &Launch, host: &str) -> (Option
             std::thread::sleep(Duration::from_millis(150));
             let _ = pty.write_all(Zeroizing::new(format!("{}\r", cfg.password.as_str())).as_bytes());
         }
-        ctx.request_repaint();
+        sh.new_output(ctx);
     }
     // Judged on what ssh said last, so "permission denied" from a command run
     // during the session doesn't count.
@@ -603,15 +648,7 @@ impl SshTab {
     fn launch(cfg: Launch, ctx: &egui::Context) -> Self {
         let wake = Wake::new(ctx);
         let (cols, rows) = INITIAL_SIZE;
-        let sh = Arc::new(Shared {
-            parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
-            status: Mutex::new(TabStatus::Connecting),
-            log: Mutex::new(Vec::new()),
-            pty: Mutex::new(None),
-            size: Mutex::new((cols, rows)),
-            stop: AtomicBool::new(false),
-            notice: Mutex::new(None),
-        });
+        let sh = shared(cols, rows);
         {
             let (sh, wake) = (sh.clone(), wake.clone());
             std::thread::spawn(move || supervise(sh, wake, cfg));
@@ -951,6 +988,7 @@ impl Drop for SshTab {
 
 impl TabSession for SshTab {
     fn ui(&mut self, ui: &mut egui::Ui, _host: &TabHost) {
+        self.sh.hidden.store(ui.input(|i| i.viewport().minimized) == Some(true), Ordering::SeqCst);
         let font = FontId::monospace(FONT_SIZE);
         let (cw, ch) = ui.fonts(|f| (f.glyph_width(&font, 'M').max(1.0), f.row_height(&font).max(1.0)));
         if let Some(n) = *lock(&self.sh.notice) {
@@ -983,8 +1021,13 @@ impl TabSession for SshTab {
         self.paint(ui, rect, origin, cw, ch, focused);
     }
 
+    fn hidden(&mut self) {
+        self.sh.hidden.store(true, Ordering::SeqCst);
+    }
+
     fn moved(&mut self, to: egui::ViewportId) {
         self.wake.move_to(to);
+        *lock(&self.sh.redraw) = None; // one that is due is for the old window
         self.focused_once = false; // each window has a keyboard focus of its own
     }
 
@@ -1013,6 +1056,34 @@ mod tests {
     const NONE: Modifiers = Modifiers::NONE;
     fn ctrl() -> Modifiers {
         Modifiers { ctrl: true, command: true, ..Modifiers::NONE }
+    }
+
+    #[test]
+    fn fast_output_is_drawn_60_times_a_second() {
+        let ctx = egui::Context::default();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        ctx.set_request_repaint_callback(move |i| lock(&log).push(i.delay));
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let (sh, wake) = (shared(80, 24), Wake::new(&ctx));
+        let count = || std::mem::take(&mut *lock(&asked)).len();
+        count();
+        sh.new_output(&wake);
+        assert_eq!(count(), 1, "the first at once");
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        (0..50).for_each(|_| sh.new_output(&wake));
+        let due = lock(&sh.redraw).unwrap();
+        assert!(due > Instant::now() - REDRAW, "the rest together, later");
+        assert_eq!(count(), 1);
+        // Nobody is looking.
+        *lock(&sh.redraw) = None;
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        sh.hidden.store(true, Ordering::SeqCst);
+        count();
+        sh.new_output(&wake);
+        assert_eq!(count(), 0);
+        assert!(lock(&sh.redraw).is_none());
     }
 
     #[test]
@@ -1367,5 +1438,121 @@ mod tests {
     fn selection_order() {
         assert_eq!(sel_order((3, 4), (1, 9)), ((1, 9), (3, 4)));
         assert_eq!(sel_order((1, 9), (1, 2)), ((1, 2), (1, 9)));
+    }
+}
+
+/// Measurements, not tests: `cargo test --release --bin rustremote term_speed -- --ignored --nocapture`
+#[cfg(test)]
+pub mod term_speed {
+    use super::*;
+
+    /// A tab without a program behind it.
+    fn tab(cols: u16, rows: u16) -> SshTab {
+        let sh = shared(cols, rows);
+        sh.set_status(TabStatus::Connected);
+        let wake = Wake::new(&egui::Context::default());
+        SshTab { sh, wake, tx: mpsc::channel().0, id: egui::Id::new("speed"), sel: None, scroll_acc: 0.0, applied: (cols, rows), pending: None, laid_out: false, focused_once: false }
+    }
+
+    /// Like a build log or `ls --color`: many short coloured pieces.
+    fn output(lines: usize) -> Vec<u8> {
+        let mut v = String::new();
+        for i in 0..lines {
+            let c = 31 + i % 6;
+            v += &format!("\x1b[1;{c}m{:>12}\x1b[0m crate-{i} v0.{}.{} \x1b[2m(/home/someone/project/crates/{i})\x1b[0m \x1b[48;5;{}mok\x1b[0m {}\r\n", "Compiling", i % 17, i % 5, 17 + i % 200, "text ".repeat(i % 20));
+        }
+        v.into_bytes()
+    }
+
+    fn times(name: &str, n: usize, mut f: impl FnMut(usize)) {
+        let mut t: Vec<f64> = (0..n)
+            .map(|i| {
+                let at = Instant::now();
+                f(i);
+                at.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        t.sort_by(f64::total_cmp);
+        println!("{name:<44} best {:>8.3} ms   middle {:>8.3} ms", t[0], t[t.len() / 2]);
+    }
+
+    #[cfg(windows)]
+    const FLOOD: usize = 80_000;
+
+    /// A program that prints a long build log in large pieces, as ssh does.
+    /// Writes the log to `dir` first.
+    #[cfg(windows)]
+    pub fn start_flood(dir: &std::path::Path, ctx: &egui::Context) -> SshTab {
+        let file = dir.join("output.txt");
+        std::fs::write(&file, output(FLOOD)).unwrap();
+        let script = format!("$b = [IO.File]::ReadAllBytes('{}'); $o = [Console]::OpenStandardOutput(); for ($i = 0; $i -lt $b.Length; $i += 16384) {{ $o.Write($b, $i, [Math]::Min(16384, $b.Length - $i)) }}", file.display());
+        SshTab::start_command(&["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", &script], ctx)
+    }
+
+    /// How long a program's fast output takes to get through, and whether the
+    /// window can draw meanwhile.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "a measurement, run with --release"]
+    fn a_flood() {
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("rr-flood-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for _ in 0..3 {
+            let t = start_flood(&dir, &ctx);
+            while lock(&t.sh.parser).screen().scrollback_len() == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let at = Instant::now(); // PowerShell takes a while to start
+            let (mut longest, mut looks) = (Duration::ZERO, 0);
+            while !matches!(t.status(), TabStatus::Closed(_)) {
+                std::thread::sleep(Duration::from_millis(4));
+                let wait = Instant::now();
+                std::hint::black_box(lock(&t.sh.parser).screen().cursor_position());
+                longest = longest.max(wait.elapsed());
+                looks += 1;
+            }
+            let text = lock(&t.sh.parser).screen().contents();
+            println!("terminal: {FLOOD} lines in {:.2} s; the window waited {:.1} ms at most ({looks} looks)", at.elapsed().as_secs_f64(), longest.as_secs_f64() * 1e3);
+            assert!(text.contains(&format!("crate-{} ", FLOOD - 1)), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "a measurement, run with --release"]
+    fn drawing_and_reading() {
+        let ctx = egui::Context::default();
+        let size = vec2(1700.0, 950.0);
+        let draw = |t: &mut SshTab| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+            let host = TabHost { parent_hwnd: 0, pixels_per_point: 1.0 };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &host));
+            });
+            std::hint::black_box(ctx.tessellate(out.shapes, 1.0));
+        };
+        let text = output(12_000);
+        let mut t = tab(200, 50);
+        draw(&mut t);
+        draw(&mut t);
+        times("terminal: read 1.4 MB of output", 9, |_| {
+            for c in text.chunks(8192) {
+                lock(&t.sh.parser).process(c);
+            }
+        });
+        println!("   ({} KB, {:?} cells)", text.len() / 1024, t.applied);
+        times("terminal: draw, nothing new", 200, |_| draw(&mut t));
+        let mut at = 0;
+        times("terminal: draw after 50 new lines", 200, |_| {
+            let end = (at + 6000).min(text.len());
+            lock(&t.sh.parser).process(&text[at..end]);
+            at = if end == text.len() { 0 } else { end };
+            draw(&mut t);
+        });
+        times("terminal: draw, scrolling far back", 200, |i| {
+            t.set_scrollback(1000 + i * 15);
+            draw(&mut t);
+        });
     }
 }

@@ -53,7 +53,6 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 - **Locking**: follows the Mac's screen lock and switching users.
 - **Unlock with this Mac** (off by default): the vault key is encrypted with a random key that sits in your login keychain. Neither the file nor the keychain entry opens the vault alone.
 - **Passkey**: a key in the Secure Enclave, which never leaves it. macOS asks for Touch ID or the login password, so on a Mac without Touch ID the second factor is that Mac plus its login password.
-- **VNC**: live video, which is encrypted, is only in the Windows version so far. The same session uses the standard mode on a Mac: the login is encrypted, the screen and your typing are not. Use Tailscale, a VPN or your own network.
 - **RDP**: always TLS. Without Network Level Authentication nothing is sent, unless you allow it for that session. A certificate that can't be verified is shown with its fingerprint before any password is sent, remembered only if you say so, and a change is flagged. "Only connect if the certificate is valid" refuses outright. The list of trusted PCs (`rdp-known-pcs.txt`) holds hashed names. Drives, printers, smart cards and the microphone aren't shared.
 - **Windows 365**: the same rules as on Windows, and the page also can't save or send files or use the microphone or camera. A kept sign-in is in your `Library/WebKit` folder: other programs running as you could read it. Deleting the session removes it.
 - **Administrator policies**: none on a Mac yet.

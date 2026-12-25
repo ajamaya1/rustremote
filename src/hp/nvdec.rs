@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use anyhow::{anyhow, bail, Context, Result};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
-use super::{Decoder, Picture};
+use super::video::{Decoder, Picture, MAX_SIDE};
 
 type Handle = *mut c_void;
 const HEVC: c_uint = 8;
@@ -21,7 +21,7 @@ const SURFACE_YUV444: c_uint = 2;
 const PREFER_CUVID: c_ulong = 4;
 const PKT_TIMESTAMP: c_ulong = 2;
 const PKT_END_OF_PICTURE: c_ulong = 8;
-const MAX_SIDE: u32 = 8192;
+
 
 #[repr(C)]
 struct Caps {

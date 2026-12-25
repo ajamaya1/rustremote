@@ -21,11 +21,17 @@ use super::{MakeDecoder, Picture};
 use crate::decode::check_size;
 use crate::net::{Rect, Shared};
 
+const IN_USE_BY: &str = if cfg!(target_os = "macos") {
+    "by another live session or by someone who is viewing this Mac's screen"
+} else {
+    "probably by another live session"
+};
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 /// Pieces of one picture are shown together, but none waits longer than this.
 const PIECE_WAIT: Duration = Duration::from_millis(17);
 /// A picture that takes longer than this to decode means the decoder hangs.
 const DECODE_HANG: Duration = Duration::from_secs(3);
+const DECODER_STOPPED: &str = "the video decoder stopped responding";
 
 /// What the threads share.
 pub struct Control {
@@ -92,7 +98,11 @@ pub struct Player {
 fn bind(ip: IpAddr, port: u16) -> Result<UdpSocket> {
     let s = Socket::new(Domain::for_address(SocketAddr::new(ip, port)), Type::DGRAM, None)?;
     let _ = s.set_recv_buffer_size(4 << 20);
-    s.bind(&SocketAddr::new(ip, port).into()).with_context(|| format!("UDP port {port} is in use (by another live session?)"))?;
+    // The Mac sends to the numbers it announced (5900 and 5901), so no other
+    // port will do. A Mac holds them itself only while someone watches its
+    // screen live, and only on the address they came to; having Screen Sharing
+    // turned on doesn't take them.
+    s.bind(&SocketAddr::new(ip, port).into()).with_context(|| format!("UDP port {port} is in use on this computer, {IN_USE_BY}"))?;
     s.set_read_timeout(Some(Duration::from_millis(5)))?;
     Ok(s.into())
 }
@@ -226,11 +236,18 @@ fn receive(c: &Control, mut srtp: srtp::Receiver, out: std::sync::mpsc::SyncSend
         if shown != 0 {
             rx.shown(shown);
         }
+        // Has the decoder been at one picture for this long?
+        let stuck = |limit: Duration| {
+            let busy = c.decoding.load(Ordering::Acquire);
+            busy != 0 && (now - c.epoch).as_millis() as u64 > busy + limit.as_millis() as u64
+        };
         let need = rx.step(packet.map(|(index, len)| (index, &buf[..len])), now);
         c.current.store(rx.generation, Ordering::Release);
         match need {
             Need::Nothing => {}
             Need::Refresh => c.send(feedback::refresh),
+            // Nothing can be repaired while the decoder hangs: that is the reason then.
+            Need::Stop(_) if stuck(DECODE_HANG / 2) => return c.fail(DECODER_STOPPED),
             Need::Stop(why) => return c.fail(why),
         }
         if !seen {
@@ -246,9 +263,8 @@ fn receive(c: &Control, mut srtp: srtp::Receiver, out: std::sync::mpsc::SyncSend
                 c.send(|_| r);
             }
         }
-        let busy = c.decoding.load(Ordering::Acquire);
-        if busy != 0 && (now - c.epoch).as_millis() as u64 > busy + DECODE_HANG.as_millis() as u64 {
-            return c.fail("the graphics card stopped decoding the video");
+        if stuck(DECODE_HANG) {
+            return c.fail(DECODER_STOPPED);
         }
         if now - measured >= Duration::from_secs(1) {
             measured = now;
@@ -416,6 +432,15 @@ fn play(c: &Control, units: Rx<Unit>, make: MakeDecoder) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_port_in_use_is_explained() {
+        let me = IpAddr::from([127, 0, 0, 1]);
+        let other = UdpSocket::bind((me, 0)).unwrap();
+        let port = other.local_addr().unwrap().port();
+        let why = format!("{:#}", bind(me, port).unwrap_err());
+        assert!(why.contains(&format!("UDP port {port} is in use")) && why.contains("another live session"), "{why}");
+    }
 
     #[test]
     fn pieces_of_a_moving_picture_appear_together() {

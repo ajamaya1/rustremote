@@ -16,6 +16,7 @@ use crate::transfer::Transfer;
 use crate::vault_ui::{self, VaultGate};
 use crate::store::{self, Credential, Protocol, RdpEngine, RdpNetwork, Session, Settings, Store};
 use std::path::PathBuf;
+use rustremote::hp;
 use rustremote::tuning::Quality;
 
 #[derive(Clone, PartialEq)]
@@ -473,7 +474,7 @@ impl App {
             None => (session.username.clone(), session.domain.clone(), saved.then(|| secrets::session_key(&session.id))),
         };
         // Live video logs in with a Mac account: ask for its name.
-        let needs_user = session.protocol == Protocol::Vnc && session.vnc.live && cfg!(windows) && username.is_empty();
+        let needs_user = session.protocol == Protocol::Vnc && session.vnc.live && hp::SUPPORTED && username.is_empty();
         if let Some(pw) = key.as_deref().filter(|_| !force_prompt && !needs_user).and_then(secrets::get) {
             self.launch(&session, ResolvedCreds { username, domain, password: pw });
             return;
@@ -1461,12 +1462,10 @@ impl App {
                 if matches!(s.vnc.quality, Quality::Cellular | Quality::VerySlow) {
                     ui.weak("Fewer colours and a capped frame rate keep the session responsive on slow links.");
                 }
-                if cfg!(windows) {
+                if hp::SUPPORTED {
+                    let here = if cfg!(windows) { "a recent NVIDIA graphics card in this PC, or Microsoft's HEVC Video Extensions" } else { "Apple silicon in this Mac too" };
                     ui.checkbox(&mut s.vnc.live, "Live video (Macs with Apple silicon; needs your Mac user name)")
-                        .on_hover_text("Needs a Mac account login and an NVIDIA graphics card in this PC.\nUntick to use the standard VNC mode.");
-                }
-                if cfg!(target_os = "macos") && s.vnc.live {
-                    ui.weak("Live video, which is encrypted, is only in the Windows version so far. This Mac uses the standard mode.");
+                        .on_hover_text(format!("Needs a Mac account login and {here}.\nUntick to use the standard VNC mode."));
                 }
                 if !cfg!(target_os = "macos") {
                     let mut swap = !s.vnc.no_swap;
@@ -1476,7 +1475,7 @@ impl App {
                 ui.checkbox(&mut s.vnc.view_only, "View only (don't send keyboard/mouse)");
                 ui.checkbox(&mut s.vnc.clipboard, "Share clipboard (both ways)");
                 ui.checkbox(&mut s.vnc.allow_public, "Allow unencrypted VNC over the internet (not recommended)");
-                if !(cfg!(windows) && s.vnc.live) {
+                if !(hp::SUPPORTED && s.vnc.live) {
                     ui.checkbox(&mut s.vnc.allow_old_login, "Allow the old Mac login (can't check that it's really your Mac)")
                         .on_hover_text("Only for a Mac that is refused without it. Someone who answers in its place could then get your password.");
                 }
@@ -1886,7 +1885,7 @@ impl App {
                 egui::Grid::new("prompt_grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                     ui.label("Username");
                     let hint = match p.session.protocol {
-                        Protocol::Vnc if p.session.vnc.live && cfg!(windows) => "Mac account (needed for live video)",
+                        Protocol::Vnc if p.session.vnc.live && hp::SUPPORTED => "Mac account (needed for live video)",
                         Protocol::Vnc => "Mac account (blank = VNC password)",
                         _ => "",
                     };
@@ -2222,6 +2221,10 @@ impl eframe::App for App {
         }
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "speed_tests.rs"]
+mod speed_tests;
 
 #[cfg(test)]
 mod tests {

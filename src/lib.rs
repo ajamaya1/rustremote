@@ -7,6 +7,7 @@ pub mod keys;
 pub mod login;
 pub mod nearby;
 pub mod net;
+pub mod osc_cap;
 pub mod prompt;
 pub mod rfb;
 pub mod session;
