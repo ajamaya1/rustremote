@@ -29,6 +29,10 @@ use crate::tailnet::{self, Tailnet};
 use crate::vault::{self, Import, KdfParams, OpenError, Vault};
 use crate::{audit, connect, hp, login, passkey, policy, rfb, secrets, session, store, unlock};
 
+#[path = "ffi_sync.rs"]
+mod sync;
+pub use sync::*;
+
 // ------------------------------------------------------------- replies ---
 
 pub const RR_OK: i32 = 0;
@@ -330,6 +334,7 @@ pub extern "C" fn rr_vault_lock() {
             let _ = vault::lock_in(&mut g);
             was_open
         };
+        sync::stop();
         lock(&IMPORTS).clear();
         *lock(&TAILNET) = None;
         *lock(&LISTED) = Value::Null;
