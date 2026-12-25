@@ -203,14 +203,14 @@ pub fn take_edits() -> Vec<Edit> {
 const CMD: NSEventModifierFlags = NSEventModifierFlags::Command;
 const SHIFT: NSEventModifierFlags = NSEventModifierFlags::Shift;
 
-/// AppKit adds items of its own to an Edit menu (dictation, emoji), with
-/// shortcuts that would no longer reach a connected computer. It decides that
+/// AppKit adds items of its own to the menus (dictation, emoji, a second full
+/// screen), with shortcuts that would no longer reach a connected computer. It decides that
 /// while the app starts, so this must be called before that.
 pub fn before_start() {
-    let yes = NSNumber::new_bool(true);
-    let off = ["NSDisabledDictationMenuItem", "NSDisabledCharacterPaletteMenuItem"].map(NSString::from_str);
+    let (yes, no) = (NSNumber::new_bool(true), NSNumber::new_bool(false));
+    let off = ["NSDisabledDictationMenuItem", "NSDisabledCharacterPaletteMenuItem", "NSFullScreenMenuItemEverywhere"].map(NSString::from_str);
     // SAFETY: plain settings with a yes/no value, for this run only.
-    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&NSDictionary::from_slices(&[&*off[0], &*off[1]], &[yes.as_ref(), yes.as_ref()])) };
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&NSDictionary::from_slices(&[&*off[0], &*off[1], &*off[2]], &[yes.as_ref(), yes.as_ref(), no.as_ref()])) };
 }
 
 /// Puts the menu bar in place. `wake` must make the app draw a frame.

@@ -68,5 +68,5 @@ While you're inside a session, your keys go to the other computer, so Home scree
 
 ## On a Mac: the menus
 
-- The menu bar has New Session, Import, Export, Settings, Lock Vault, full screen and more. The menus also work inside a session; their shortcuts don't, because those keys go to the other computer. Only **Cmd+Q**, **Cmd+H** and **Option+Cmd+H** always stay with your Mac.
+- The menu bar has New Session, Import, Export, Settings, Lock Vault, full screen and more. The menus also work inside a session; their shortcuts don't, because those keys go to the other computer. Only **Cmd+Q**, **Cmd+H**, **Option+Cmd+Q** and **Option+Cmd+H** always stay with your Mac.
 - **Edit** → **Copy** and **Paste** inside a session do what Cmd+C and Cmd+V do there.
