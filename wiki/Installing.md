@@ -1,6 +1,6 @@
 # Installing
 
-Get the newest version from [Releases](https://github.com/ajamaya1/rustremote/releases/latest). The download and folder names still say RustRemote.
+Get the newest version from [Releases](https://github.com/ajamaya1/rustremote/releases/latest). Take a file that starts with **LabCommander**. The ones that start with RustRemote are the same app, for [updating older versions](New-name).
 
 ## Windows
 
@@ -20,7 +20,7 @@ Needs macOS 12 or newer, on **Apple silicon** (M1 and later). There is no ready-
 
 1. Download the file ending in **`-mac-arm64.zip`**. It is sometimes added a little after the Windows one.
 2. Double-click the zip.
-3. Drag the app (**RustRemote.app**) into **Applications**.
+3. Drag the app (**LabCommander**) into **Applications**.
 4. The first time, right-click (or Control-click) the app, choose **Open**, then **Open** again.
 5. If macOS still refuses, go to **System Settings → Privacy & Security** and open it there.
 

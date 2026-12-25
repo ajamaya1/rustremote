@@ -112,7 +112,9 @@ mod mac {
         println!("in a session: {keys:?}");
         let mut left: Vec<&str> = keys.iter().map(|(_, _, t)| t.as_str()).collect();
         left.sort();
-        assert_eq!(left, ["Hide Others", &format!("Hide {}", rustremote::NAME), &format!("Quit {}", rustremote::NAME)], "only what the Mac kept before there was a menu");
+        let mut kept = ["Hide Others".to_string(), format!("Hide {}", rustremote::NAME), format!("Quit {}", rustremote::NAME)];
+        kept.sort();
+        assert_eq!(left, kept, "only what the Mac kept before there was a menu");
 
         // And by really pressing them. (Not Cmd+Q and Cmd+H: they would work.)
         let typed = "abcdefgijklmnoprstuvwxyz0123456789,./;'[]\\-=`?+ \r\t\u{8}\u{1b}\u{7f}\u{f700}\u{f701}\u{f702}\u{f703}\u{f704}\u{f70e}\u{f729}\u{f72b}\u{f72c}\u{f72d}";
