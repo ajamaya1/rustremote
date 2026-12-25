@@ -65,7 +65,7 @@ impl Nearby {
                 // One computer can offer more than one way in.
                 let twice = v.iter().filter(|o| o.name == f.name).count() > 1;
                 let name = if twice { format!("{} ({kind})", f.name) } else { f.name.clone() };
-                let e = Entry { name: &name, light: Some(Light::Off), kind: if twice { "" } else { kind }, state: "Not connected", chosen: false, faint: false };
+                let e = Entry { name: &name, light: Some(Light::Off), kind: if twice { "" } else { kind }, state: "Not connected", ..Entry::default() };
                 let r = theme::entry(ui, egui::Id::new(("nearby", n)), &e).on_hover_text(format!("{kind}  {}\nDouble-click to connect", f.ip));
                 if r.double_clicked() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                     chosen = Some(Chosen::Connect(session(f)));
@@ -74,7 +74,7 @@ impl Nearby {
                     if theme::menu_item(ui, "Connect") {
                         chosen = Some(Chosen::Connect(session(f)));
                     }
-                    if theme::menu_item(ui, "Save as session") {
+                    if theme::menu_item(ui, "Save as session…") {
                         chosen = Some(Chosen::Save(session(f)));
                     }
                 });

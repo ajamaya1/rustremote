@@ -1,10 +1,10 @@
 # Dependency policy, checked by deploy/release.sh.
 # Run locally: cargo deny --locked check -W unmaintained
 
-# Only what is shipped. RustRemote has no Linux build, so Linux-only crates in
+# Only what is shipped. The app has no Linux build, so Linux-only crates in
 # Cargo.lock are not checked here (cargo-audit still reads the whole file).
 [graph]
-targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin", "aarch64-apple-ios"]
 
 [advisories]
 # Vulnerabilities, unsoundness and yanked crates fail. "Unmaintained" is turned
@@ -44,7 +44,7 @@ allow = [
     "OFL-1.1",
     "Ubuntu-font-1.0",
 ]
-# RustRemote itself (publish = false) is left out: this is about dependencies.
+# The app itself (publish = false) is left out: this is about dependencies.
 private = { ignore = true }
 
 [bans]

@@ -1,0 +1,103 @@
+wait|Make your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Make vault
+wait|Not now
+tap|Not now
+wait|No sessions yet
+tap|New session
+wait|Cancel
+tap|Mac mini
+type|Office PC
+tap|Name or address
+type|127.0.0.1
+hide
+sleep|0.6
+tap|Type
+sleep|1
+shot|more-01-types
+tap|Windows (RDP)
+sleep|1
+tap|More
+sleep|0.6
+tap|Port
+sleep|0.4
+delete|4
+type|3399
+hide
+sleep|0.5
+shot|more-02-new-rdp
+tap|Save
+sleep|1.5
+tap|Connect
+wait|Remember
+tap|User name
+type|tester
+tap|Password
+type|test-login
+hide
+sleep|0.6
+shot|more-03-rdp-login
+tap|Connect
+wait|Always trust
+sleep|1
+shot|more-04-certificate
+tap|Always trust
+wait|Show keyboard
+sleep|4
+shot|more-05-rdp
+tap|Session
+sleep|1
+tap|Disconnect
+sleep|1.5
+tap|New session
+wait|Cancel
+tap|Mac mini
+type|Web server
+tap|Name or address
+type|127.0.0.1
+hide
+sleep|0.6
+tap|Type
+sleep|1
+tap|SSH
+sleep|1
+tap|More
+sleep|0.6
+tap|Port
+sleep|0.4
+delete|2
+type|2299
+hide
+sleep|0.5
+shot|more-06-new-ssh
+tap|Save
+sleep|1.5
+tap|Connect
+wait|Go on
+sleep|1
+type|someone
+shot|more-07-user-name
+tap|Go on
+wait|Yes, connect
+sleep|1
+shot|more-08-server-key
+tap|Yes, connect
+sleep|2
+wait|Go on
+type|test-login
+shot|more-09-password
+tap|Go on
+sleep|3
+shot|more-10-terminal
+tap|Show keyboard
+sleep|1.5
+type|hello from the walk
+sleep|1
+shot|more-11-typed
+dark
+sleep|1.5
+shot|more-12-dark
+light

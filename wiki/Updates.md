@@ -1,23 +1,30 @@
 # Updates
 
-## Update RustRemote
+## Update LabCommander
+
+Get the new version from inside the app.
 
 1. Click **Check for updates** at the top.
-2. If there is a new one, click **⬇ Get version …**.
-3. Click **⟳ Restart to install …**.
+2. If there is a new one, click **Get version …**.
+3. Click **Restart to install …**.
 
 Open sessions are closed by the restart. An edit you haven't saved is saved first.
 
 - **Windows:** Windows asks for permission, installs it, and starts the new version.
-- **Mac:** RustRemote replaces the app and starts the new one. It must be inside RustRemote.app (keep it in Applications).
+- **Mac:** LabCommander replaces the app and starts the new one. Keep it in Applications.
 
 Your vault and settings are **not touched**.
+
+## If it doesn't work
+
+- **Update failed: try again:** see [Troubleshooting](Troubleshooting#update-failed-try-again).
+- **Windows, "Close the separate VNC windows first":** close them, then install.
 
 No button? Your organization may have [turned update checks off](Group-policy).
 
 ## How you're protected
 
-Each release has a list of file fingerprints, **signed** with a private key that only the project owner holds. RustRemote checks the signature and the fingerprint before installing. A changed or fake download is refused.
+Each release has a list of file fingerprints, **signed** with a private key that only the project owner holds. LabCommander checks the signature and the fingerprint before installing. A changed or fake download is refused.
 
 ## For the owner: making a release
 

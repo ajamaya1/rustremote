@@ -24,32 +24,36 @@ harness = false
 
 [dependencies]
 anyhow = "1"
-minifb = "0.27"
 flate2 = "1"
 des = "0.8"
 aes = "0.8"
 md-5 = "0.10"
 num-bigint = "0.4"
 rand = "0.8"
-rpassword = "7"
-arboard = { version = "3", default-features = false }
-eframe = "0.31"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 socket2 = { version = "0.5", features = ["all"] }
-raw-window-handle = "0.6"
-# Checks the system's font before egui gets it (egui uses it too).
-ttf-parser = "0.25"
 argon2 = "0.5"
 aes-gcm = "0.10"
 x25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 zeroize = "1"
 blake2 = "0.10"
-vt100 = "0.18.1"
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
 ed25519-dalek = { version = "3", default-features = false }
+
+# The desktop programs' windows, clipboard and terminal. The iPad app has its own
+# screens (ios/) and only uses the library.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+raw-window-handle = "0.6"
+# Checks the system's font before egui gets it (egui uses it too).
+ttf-parser = "0.25"
+minifb = "0.27"
+rpassword = "7"
+arboard = { version = "3", default-features = false }
+eframe = "0.31"
+vt100 = "0.18.1"
 
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }
@@ -62,31 +66,44 @@ webview2-com = "0.33"
 rfd = { version = "0.15", default-features = false }
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_WinRT", "Win32_Networking_WindowsWebServices", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation"] }
 
-# Outside Windows, RDP uses IronRDP (pure Rust). Only what the app uses is
-# compiled in: no drive, printer, smart card, camera or microphone sharing.
 [target.'cfg(not(windows))'.dependencies]
 libc = "0.2"
+# Outside Windows, RDP uses IronRDP (pure Rust). Only what the app uses is
+# compiled in: no drive, printer, smart card, camera or microphone sharing.
 tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
 ironrdp = { version = "0.19", features = ["client", "rustls", "client-sound", "client-clipboard", "client-gateway", "connector", "input", "cliprdr", "graphics", "session", "pdu"] }
+ironrdp-tls = "0.3"
+
+[target.'cfg(not(any(windows, target_os = "ios")))'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
 ironrdp-cliprdr-native = "0.10"
 ironrdp-egfx = "0.6"
-ironrdp-tls = "0.3"
-keyring = { version = "3", features = ["apple-native"] }
 rfd = { version = "0.15", default-features = false }
 
 # The menu bar and window, and Windows 365 in Apple's own web view (WebKit).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+security-framework = "3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSUserInterfaceItemIdentification", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSHTTPCookie", "NSNotification", "NSRunLoop", "NSString", "NSThread", "NSTimer", "NSURL", "NSURLRequest", "NSURLResponse", "NSUUID", "NSUserDefaults", "NSValue"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
+# The iPad app has no ssh program to run, so SSH is built in there (src/ssh_core).
+# Everywhere else only tests/ssh.rs compiles it, from the entries below.
+[target.'cfg(target_os = "ios")'.dependencies]
+russh = { version = "0.67.1", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros", "io-util"] }
+# Without "std" a server can't make an endless window title fill the memory.
+vt100 = { version = "0.18.1", default-features = false }
+
 [dev-dependencies]
+russh = { version = "0.67.1", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros", "io-util"] }
 # Random-input tests of the protocol parsers (tests/fuzz_*.rs).
 proptest = { version = "1", default-features = false, features = ["std"] }
 
-[target.'cfg(not(windows))'.dev-dependencies]
+[target.'cfg(not(any(windows, target_os = "ios")))'.dev-dependencies]
 ironrdp = { version = "0.19", features = ["server", "displaycontrol", "dvc", "svc"] }
 ironrdp-server = { version = "0.15", features = ["egfx"] }
 async-trait = "0.1"
@@ -100,6 +117,9 @@ overflow-checks = true
 # Unchanged except that its "opus" feature is off by default; see vendor/.
 [patch.crates-io]
 ironrdp-rdpsnd-native = { path = "vendor/ironrdp-rdpsnd-native" }
+# On iOS the system checks certificates (it has no list to load), and connection
+# keys are never written to a file (SSLKEYLOGFILE); otherwise unchanged.
+ironrdp-tls = { path = "vendor/ironrdp-tls" }
 
 [target.'cfg(windows)'.dev-dependencies]
 winit = { version = "0.30", default-features = false }

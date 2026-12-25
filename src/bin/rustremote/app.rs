@@ -1,9 +1,13 @@
 //! The connection-manager window.
 
 mod full_screen;
+mod list;
+mod overview;
 mod own_windows;
+mod quit;
 
-use std::collections::{BTreeMap, HashMap};
+use list::{List, Rename, Row, Typed, Undo};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use eframe::egui;
@@ -16,7 +20,9 @@ use crate::tabs::{TabHost, TabSession, TabStatus};
 use crate::theme::{self, Button, Entry, Form, Icon, Kind, Light, Look};
 use crate::transfer::Transfer;
 use crate::vault_ui::{self, VaultGate};
-use crate::store::{self, Credential, Protocol, RdpEngine, RdpNetwork, Session, Settings, Store};
+#[cfg(test)]
+use crate::store;
+use crate::store::{Credential, Protocol, RdpEngine, RdpNetwork, Session, Settings, Store};
 use std::path::PathBuf;
 use rustremote::hp;
 use rustremote::tuning::Quality;
@@ -52,6 +58,22 @@ struct LoginPrompt {
     focus_requested: bool,
     /// Show the password being typed.
     show: bool,
+    /// The last login was refused.
+    refused: bool,
+    /// Sessions that wait to connect with the same shared credential, and
+    /// whether they get this login too.
+    others: usize,
+    share: bool,
+}
+
+impl LoginPrompt {
+    /// Where the password would be kept. Not for a name typed over that of a
+    /// shared login: every session using it would send the wrong password.
+    fn keep_key(&self, store: &Store) -> Option<&String> {
+        // By the key: the login can also be the folder's, or picked just for now.
+        let shared = store.credentials.iter().find(|c| self.remember_key.as_deref() == Some(&secrets::credential_key(&c.id)));
+        self.remember_key.as_ref().filter(|_| shared.is_none_or(|c| (&c.username, &c.domain) == (&self.username, &self.domain)))
+    }
 }
 
 impl Drop for LoginPrompt {
@@ -76,38 +98,46 @@ enum Action {
     Select(Selection),
     Connect(Session),
     Duplicate(String),
-    DeleteSession(String),
+    Delete(Vec<String>),
     /// Show the session's settings, also when a connection is in front.
     Edit(String),
     NewSession(Option<String>),
     NewCredential,
     /// Open the editor with this new, not yet saved session.
     EditNew(Session),
-    /// Connect, or end the connection if it is open (double-click).
-    Toggle(Session),
-    Disconnect(String),
+    /// End the session on screen (double-click). May ask first.
+    End(String),
+    Disconnect(Vec<String>),
     Reconnect(String),
-    /// Ask for the login again, then connect.
+    /// Ask for the login, then connect.
     ConnectAs(Session),
+    /// Connect with this shared credential, this time.
+    ConnectWith(Session, String),
     /// Bring the session's tab to the front.
     Show(String),
-    /// Open the editor, waiting for a second click to delete.
-    AskDelete(String),
-    /// Put a session in a folder ("" = no folder).
-    Move(String, String),
-    ConnectAll(String),
-    DisconnectAll(String),
-    /// Ask for a folder name: to rename a folder, or for a session to move.
-    FolderName(Option<String>, String),
-}
-
-/// Asking for a folder name.
-struct FolderDialog {
-    /// The session to move into it; None renames the folder `old`.
-    session: Option<String>,
-    old: String,
-    name: String,
-    focus_requested: bool,
+    /// Open its editor, waiting for a second click to delete.
+    AskDeleteCredential(String),
+    /// Put sessions in a folder ("" = no folder).
+    Move(Vec<String>, String),
+    ConnectMany(Vec<String>),
+    /// Start typing a new name in the list, and what was typed.
+    Rename(Row),
+    Renamed(Rename),
+    /// Make a folder with these sessions in it.
+    NewFolder(Vec<String>),
+    DeleteFolder(String),
+    /// Close (true) or open a folder.
+    Fold(String, bool),
+    /// The shared credential for a folder.
+    FolderLogin(String, Option<String>),
+    /// Every session in the folder uses its login.
+    FolderLoginAll(String),
+    Favorite(Vec<String>, bool),
+    /// Forget the key this session's computer is known by. Asks first.
+    ForgetKey(String),
+    Lock,
+    /// What the button beside the message brings back.
+    Undo,
 }
 
 pub struct App {
@@ -120,7 +150,7 @@ pub struct App {
     pw_buffer: String,
     confirm_delete: bool,
     search: String,
-    folder_dialog: Option<FolderDialog>,
+    list: List,
     /// Sessions waiting to connect, one after the other ("Connect all").
     queue: std::collections::VecDeque<Session>,
     quick_proto: Protocol,
@@ -141,6 +171,8 @@ pub struct App {
     focus_mode: bool,
     /// The bar at the top edge in full screen.
     edge: full_screen::Edge,
+    /// "Quit?" is on screen, because sessions are open.
+    asks_to_quit: bool,
     show_tree: bool,
     parent_hwnd: isize,
     tab_log: Option<usize>,
@@ -149,8 +181,6 @@ pub struct App {
     menu_open: bool,
     /// Show the password being typed in the editor.
     show_pw: bool,
-    /// Delete was clicked twice for this session.
-    delete_asked: Option<String>,
     /// The shortcut for Quick connect was pressed.
     quick_asked: bool,
     look: Look,
@@ -209,7 +239,7 @@ fn vnc_options(ui: &mut egui::Ui, s: &mut Session) {
         });
     });
     if hp::SUPPORTED {
-        let here = if on_windows() { "an NVIDIA graphics card in this PC (RTX 20 series or newer) or Microsoft's HEVC Video Extensions" } else { "Apple silicon in this Mac too" };
+        let here = if on_windows() { "an NVIDIA graphics card in this computer (RTX 20 series or newer) or Microsoft's HEVC Video Extensions" } else { "Apple silicon in this computer too" };
         theme::switch_row(ui, "Live video", &format!("For Macs with Apple silicon. Needs your Mac user name, and {here}. Off: the standard VNC mode."), &mut o.live);
     }
     if !theme::mac_skin() {
@@ -280,11 +310,6 @@ fn found_by(s: &Session, lower: &str) -> bool {
     format!("{} {} {}", s.name, s.host, s.group).to_lowercase().contains(lower)
 }
 
-/// What people call this computer.
-fn pc() -> &'static str {
-    if on_windows() { "PC" } else { "Mac" }
-}
-
 /// Offer what only the Windows version has? (Tests draw the Mac's look on
 /// Windows too.)
 fn on_windows() -> bool {
@@ -297,11 +322,14 @@ fn mod_key() -> &'static str {
 }
 
 const ONLY_WINDOWS: &str = "Windows only for now.";
-const MANAGED: &str = "Your organization's policy doesn't allow this.";
+use rustremote::policy::MANAGED;
 /// How much of a status fits beside the tabs, in characters.
 const SHORT: usize = 24;
-/// How long news stays on screen.
+/// How long news stays on screen, and with something to take back.
 const NEWS: Duration = Duration::from_secs(5);
+const NEWS_UNDO: Duration = Duration::from_secs(15);
+/// How many of the last sessions are remembered.
+const RECENT: usize = 8;
 
 /// A session as text, to tell whether it was changed.
 fn json(s: &impl serde::Serialize) -> String {
@@ -357,6 +385,7 @@ impl App {
         {
             app.own_title = crate::wintitle::install(app.parent_hwnd, &app.ctx);
             crate::winkeys::watch(app.parent_hwnd, &app.ctx);
+            crate::place::start(app.parent_hwnd);
         }
         #[cfg(target_os = "macos")]
         mac_app::start(cc);
@@ -380,7 +409,7 @@ impl App {
             pw_buffer: String::new(),
             confirm_delete: false,
             search: String::new(),
-            folder_dialog: None,
+            list: List::default(),
             queue: Default::default(),
             quick_proto: Protocol::Rdp,
             quick_host: String::new(),
@@ -395,13 +424,13 @@ impl App {
             active_tab: None,
             focus_mode: false,
             edge: Default::default(),
+            asks_to_quit: false,
             show_tree: true,
             parent_hwnd,
             tab_log: None,
             updater: Default::default(),
             menu_open: false,
             show_pw: false,
-            delete_asked: None,
             quick_asked: false,
             look: Look::default(),
             own_title: false,
@@ -420,8 +449,10 @@ impl App {
     fn info(&mut self, msg: impl Into<String>) {
         self.status = (msg.into(), false);
         self.status_at = std::time::Instant::now();
+        self.list.undo = None;
     }
     fn error(&mut self, msg: impl Into<String>) {
+        self.list.undo = None;
         self.status = (msg.into(), true);
     }
 
@@ -449,6 +480,10 @@ impl App {
         self.confirm_delete = false;
         self.edit_session = None;
         self.edit_cred = None;
+        self.list.host_missing = false;
+        if sel != Selection::None {
+            self.list.marked.clear();
+        }
         match &sel {
             Selection::Session(id) => {
                 self.edit_session = self.store.sessions.iter().find(|s| &s.id == id).cloned();
@@ -480,8 +515,8 @@ impl App {
     }
 
     fn autosave_session(&mut self) {
-        if let Some(s) = self.unsaved_session() {
-            self.save_session(&s);
+        if let Some(mut s) = self.unsaved_session() {
+            self.save_session(&mut s);
         }
     }
 
@@ -495,7 +530,8 @@ impl App {
         let s = self.edit_session.as_ref()?;
         let worth = match self.store.sessions.iter().find(|x| x.id == s.id).map(json) {
             Some(old) => old != json(s) || !self.pw_buffer.is_empty(),
-            None => !s.host.trim().is_empty() && s.protocol != Protocol::CloudPc,
+            // A new one: once anything was typed.
+            None => !self.pw_buffer.is_empty() || self.list.blank.as_ref() != Some(&json(s)),
         };
         worth.then(|| s.clone())
     }
@@ -515,8 +551,10 @@ impl App {
         let mut d = crate::vault::Draft::default();
         let key = match self.selection {
             Selection::Session(_) => {
-                d.session = Some(self.unsaved_session()?);
-                d.session.as_ref().filter(|s| s.credential_id.is_none()).map(|s| secrets::session_key(&s.id))
+                let mut s = self.unsaved_session()?;
+                self.tidy(&mut s);
+                d.session = Some(s);
+                d.session.as_ref().filter(|s| self.store.login_of(s).is_none()).map(|s| secrets::session_key(&s.id))
             }
             Selection::Credential(_) => {
                 d.credential = Some(self.unsaved_credential()?);
@@ -584,7 +622,11 @@ impl App {
         self.prompt = None;
         // "Connect all" must not carry on after the next unlock.
         self.queue.clear();
-        self.folder_dialog = None;
+        // Which login an open session uses is only the id of a credential.
+        let with = std::mem::take(&mut self.list.with);
+        self.list = List::default();
+        self.list.with = with;
+        self.status = Default::default();
         self.transfer = Transfer::default();
         self.selection = Selection::None;
     }
@@ -614,13 +656,49 @@ impl App {
     fn connect(&mut self, session: Session) {
         if let Some(i) = self.tab_of(&session.id) {
             if matches!(self.tabs[i].inner.status(), TabStatus::Closed(_)) {
-                self.reconnect_tab(i, false);
+                self.again(i);
             } else {
                 self.front(i);
             }
             return;
         }
+        self.list.with.remove(&session.id);
         self.connect_with(session, false);
+    }
+
+    /// With another shared credential than its own, until it is closed.
+    fn connect_as(&mut self, session: Session, credential: String) {
+        self.list.with.insert(session.id.clone(), credential);
+        match self.tab_of(&session.id) {
+            Some(i) => self.reconnect_tab(i, false),
+            None => self.connect_with(session, false),
+        }
+    }
+
+    /// Reconnects. A login that was refused is asked for again instead of sent
+    /// again: many computers lock an account after a few wrong ones.
+    fn again(&mut self, i: usize) {
+        let why = match self.tabs.get(i).map(|t| t.inner.status()) {
+            Some(TabStatus::Closed(why)) => why.unwrap_or_default(),
+            _ => String::new(),
+        };
+        if crate::term_tab::Problem::HostKeyChanged.is(&why) {
+            self.list.ask = Some(list::Ask::Forget(self.tabs[i].session.id.clone(), true));
+            self.raise_main();
+            return;
+        }
+        let refused = login_refused(&why);
+        self.reconnect_tab(i, refused);
+        if let Some(p) = self.prompt.as_mut().filter(|_| refused) {
+            p.refused = true;
+            // The saved password is wrong, so the new one takes its place.
+            p.remember = p.remember_key.as_deref().is_some_and(secrets::has);
+        }
+    }
+
+    /// The shared credential a session signs in with now.
+    fn credential_for(&self, s: &Session) -> Option<&Credential> {
+        self.list.with.get(&s.id).and_then(|c| self.store.credential(c)).or_else(|| self.store.login_of(s))
     }
 
     /// `force_prompt`: ask for the login even if a password is saved
@@ -634,11 +712,13 @@ impl App {
             return;
         }
         if session.host.trim().is_empty() {
-            self.error("Enter a host name or IP address first.");
+            // Where it can be typed.
+            self.apply(Action::Edit(session.id));
+            (self.list.host_missing, self.list.focus_host) = (true, true);
             return;
         }
         let saved = self.store.sessions.iter().any(|s| s.id == session.id);
-        let (username, domain, key) = match session.credential_id.as_deref().and_then(|id| self.store.credential(id)) {
+        let (username, domain, key) = match self.credential_for(&session) {
             Some(c) => (c.username.clone(), c.domain.clone(), Some(secrets::credential_key(&c.id))),
             None => (session.username.clone(), session.domain.clone(), saved.then(|| secrets::session_key(&session.id))),
         };
@@ -648,11 +728,19 @@ impl App {
             self.launch(&session, ResolvedCreds { username, domain, password: pw });
             return;
         }
+        // Typed a moment ago for all that wait with the same credential.
+        if let Some((u, d, p)) = key.as_deref().filter(|_| !force_prompt && !needs_user).and_then(|k| self.list.typed.get(k)) {
+            let creds = ResolvedCreds { username: u.clone(), domain: d.clone(), password: p.to_string() };
+            self.launch(&session, creds);
+            return;
+        }
         // SSH with a key file (or agent) needs no password prompt.
         if !force_prompt && session.protocol == Protocol::Ssh && !session.ssh.identity_file.trim().is_empty() {
             self.launch(&session, ResolvedCreds { username, domain, password: String::new() });
             return;
         }
+        let same = |s: &&Session| self.credential_for(s).is_some_and(|c| Some(secrets::credential_key(&c.id)) == key);
+        let others = self.queue.iter().filter(same).count();
         self.prompt = Some(LoginPrompt {
             session,
             username,
@@ -662,7 +750,21 @@ impl App {
             remember_key: key,
             focus_requested: false,
             show: false,
+            refused: false,
+            others,
+            share: true,
         });
+    }
+
+    /// Keeps it on the list of last used sessions, if it is a saved one.
+    fn used(&mut self, id: &str) {
+        if self.store.session(id).is_none() {
+            return;
+        }
+        self.store.recent.retain(|r| r != id);
+        self.store.recent.insert(0, id.to_string());
+        self.store.recent.truncate(RECENT);
+        self.save_store();
     }
 
     fn launch(&mut self, s: &Session, creds: ResolvedCreds) {
@@ -700,6 +802,7 @@ impl App {
                     };
                     self.front(i);
                     self.info(format!("Opened {} session \"{}\"", s.protocol.label(), s.name));
+                    self.used(&s.id);
                 }
                 Err(e) => self.error(format!("{e:#}")),
             }
@@ -715,6 +818,7 @@ impl App {
             Ok(c) => {
                 self.info(format!("Started {} session \"{}\"", s.protocol.label(), s.name));
                 self.connections.push(c);
+                self.used(&s.id);
             }
             Err(e) => self.error(format!("{e:#}")),
         }
@@ -738,6 +842,7 @@ impl App {
         }
         let mut t = self.tabs.remove(i);
         audit::log("session.closed", &format!("session={}", t.session.id));
+        self.list.with.remove(&t.session.id);
         t.inner.disconnect();
         drop(t);
         self.tab_log = None;
@@ -868,11 +973,12 @@ impl App {
     /// Home and one tab per open session. Returns how far they reach.
     fn tab_strip(&mut self, ui: &mut egui::Ui, room: f32) -> f32 {
         let mut close = None;
-        let mut reconnect = None;
+        let mut log = None;
         let mut select: Option<Option<usize>> = None;
-        let mut edit = None;
         let mut change_place = None;
         let mut full = None;
+        let mut menus = false;
+        let mut actions = Vec::new();
         let gap = if theme::mac_skin() { 4.0 } else { 0.0 };
         let home = theme::tab_width(ui, "Home", false);
         let each = ((room - home - 8.0) / self.tabs.len().max(1) as f32 - gap).max(112.0);
@@ -899,7 +1005,7 @@ impl App {
                     if crossed || r.middle_clicked() {
                         close = Some(i);
                     }
-                    self.menu_open |= theme::menu(&r, |ui| {
+                    menus |= theme::menu(&r, |ui| {
                         let here = self.focus_mode && self.active_tab == Some(i);
                         if !own && theme::menu_item(ui, if here { "Exit full screen" } else { "Full screen" }) {
                             full = Some((i, !here));
@@ -907,21 +1013,13 @@ impl App {
                         if own_windows::menu(ui, t) {
                             change_place = Some(i);
                         }
-                        theme::menu_line(ui);
-                        if theme::menu_item(ui, "Reconnect") {
-                            reconnect = Some((i, false));
-                        }
-                        if theme::menu_item(ui, "Reconnect as…") {
-                            reconnect = Some((i, true));
-                        }
                         if theme::menu_item(ui, "Show log") {
-                            self.tab_log = Some(i);
-                        }
-                        if theme::menu_item(ui, "Edit session") {
-                            edit = Some(t.session.id.clone());
+                            log = Some(i);
                         }
                         theme::menu_line(ui);
-                        if theme::menu_item(ui, "Close") {
+                        // As saved now, if it is saved.
+                        self.session_menu(ui, self.store.session(&t.session.id).unwrap_or(&t.session), false, &mut actions);
+                        if matches!(st, TabStatus::Closed(_)) && theme::menu_item(ui, "Close this tab") {
                             close = Some(i);
                         }
                     });
@@ -932,6 +1030,8 @@ impl App {
             self.autosave();
             match sel {
                 Some(i) => self.front(i),
+                // A second click there shows the overview.
+                None if self.active_tab.is_none() => self.select(Selection::None),
                 None => self.active_tab = None,
             }
         }
@@ -940,18 +1040,16 @@ impl App {
             self.front(i);
             self.set_focus_mode(on);
         }
+        self.menu_open |= menus;
+        self.tab_log = log.or(self.tab_log);
         if let Some(i) = change_place {
             self.change_place(i);
         }
-        if let Some((i, ask)) = reconnect {
-            self.reconnect_tab(i, ask);
+        if let Some(id) = close.and_then(|i| self.tabs.get(i)).map(|t| t.session.id.clone()) {
+            self.end_tab(&id);
         }
-        if let Some(i) = close {
-            self.close_tab(i);
-        }
-        if let Some(id) = edit {
-            self.active_tab = None;
-            self.select(Selection::Session(id));
+        for a in actions {
+            self.apply(a);
         }
         strip.inner_rect.left() + strip.content_size.x.min(room)
     }
@@ -968,7 +1066,7 @@ impl App {
             let mac = theme::mac_skin();
             let kind = Kind::Quiet;
             if matches!(st, TabStatus::Closed(_)) {
-                again = theme::button(ui, kind, "Reconnect as…").on_hover_text("Type the username/password again").clicked().then_some(true);
+                again = theme::button(ui, kind, "Reconnect as…").on_hover_text("Type the user name and password again").clicked().then_some(true);
                 if ui.add(Button::new(kind, "Reconnect").icon(Icon::Sync)).clicked() {
                     again = Some(false);
                 }
@@ -1009,11 +1107,18 @@ impl App {
         if toggle {
             self.set_focus_mode(!self.focus_mode);
         }
-        if let Some(ask) = again {
-            self.reconnect_tab(i, ask);
-        } else if end {
-            self.close_tab(i);
+        let id = self.tabs[i].session.id.clone();
+        match again {
+            Some(true) => self.reconnect_tab(i, true),
+            Some(false) => self.again(i),
+            None if end => self.end_tab(&id),
+            None => {}
         }
+    }
+
+    /// Ends a session, or closes the tab of one that had ended.
+    fn end_tab(&mut self, id: &str) {
+        self.disconnect_all(&[id.to_string()]);
     }
 
     fn tab_log_window(&mut self, ctx: &egui::Context) {
@@ -1089,8 +1194,7 @@ impl App {
         }
         match self.updater.install() {
             Ok(()) => {
-                #[cfg(target_os = "macos")]
-                mac_app::closing_quits();
+                quit::for_sure();
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close)
             }
             Err(e) => self.error(format!("Update failed: {e:#}")),
@@ -1145,7 +1249,7 @@ impl App {
     /// New session, new credential, quick connect, settings; on the Mac this
     /// runs from right to left.
     fn main_tools(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let mut order = [0, 1, 2, 3];
+        let mut order = [0, 1, 2, 3, 4];
         if theme::mac_skin() {
             order.reverse();
         }
@@ -1157,11 +1261,17 @@ impl App {
                     }
                 }
                 1 => {
-                    if theme::icon_button(ui, Icon::Key, "New credential", false).clicked() {
+                    if theme::icon_button(ui, Icon::Key, "New login", false).clicked() {
                         actions.push(Action::NewCredential);
                     }
                 }
                 2 => self.quick_connect(ui, actions),
+                4 => {
+                    // With the lock off there is nothing to lock.
+                    if !crate::vault::with(|v| v.lock_off()).unwrap_or(true) && theme::icon_button(ui, Icon::Lock, &format!("Lock the vault ({}+L)", mod_key()), false).clicked() {
+                        actions.push(Action::Lock);
+                    }
+                }
                 _ => {
                     let on = self.active_tab.is_none() && self.selection == Selection::Settings;
                     if theme::icon_button(ui, Icon::Gear, "Settings", on).clicked() {
@@ -1197,15 +1307,17 @@ impl App {
                 });
                 let r = theme::Field::new(&mut self.quick_host, "Address").hint("host or host:port").id(field).show(ui);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if !self.quick_host.trim().is_empty() && Typed::parse(&self.quick_host).is_none() {
+                    theme::field_note(ui, "That isn't an address. Try a name or IP address, without spaces.", true);
+                }
                 ui.add_space(2.0);
                 if theme::button(ui, Kind::Main, "Connect").clicked() || enter {
-                    let mut s = Session { protocol: self.quick_proto, ..Session::default() };
-                    let (host, port) = host_port(&self.quick_host, s.protocol.default_port());
-                    s.name = host.clone();
-                    s.host = host;
-                    s.port = port;
-                    actions.push(Action::Connect(s));
-                    ui.memory_mut(|m| m.close_popup());
+                    if let Some(s) = Typed::parse(&self.quick_host).map(|t| Typed { protocol: t.protocol.or(Some(self.quick_proto)), ..t }.session(self.quick_proto)) {
+                        actions.push(Action::Connect(s));
+                        ui.memory_mut(|m| m.close_popup());
+                    } else {
+                        ui.memory_mut(|m| m.request_focus(field));
+                    }
                 }
             });
         });
@@ -1257,8 +1369,8 @@ impl App {
                         light: Some(status.as_ref().map_or(Light::Off, Self::light)),
                         kind: d.protocol.label(),
                         state: if d.online { "" } else { "Offline" },
-                        chosen: false,
                         faint: !d.online,
+                        ..Entry::default()
                     };
                     let r = theme::entry(ui, egui::Id::new(("tailscale", &d.ip)), &e).on_hover_text(match (d.online, saved) {
                         (false, _) => format!("{}\nOffline", d.ip),
@@ -1272,7 +1384,10 @@ impl App {
                         if theme::menu_item(ui, "Connect") {
                             actions.push(Action::Connect(target.clone()));
                         }
-                        if saved.is_none() && theme::menu_item(ui, "Save as session") {
+                        if let Some(s) = saved.filter(|_| theme::menu_item(ui, "Edit")) {
+                            actions.push(Action::Edit(s.id.clone()));
+                        }
+                        if saved.is_none() && theme::menu_item(ui, "Save as session…") {
                             actions.push(Action::EditNew(d.session()));
                         }
                     });
@@ -1297,7 +1412,10 @@ impl App {
             let pad = if mac { egui::Margin { left: 10, right: 10, top: 0, bottom: 4 } } else { egui::Margin { left: 12, right: 12, top: 12, bottom: 4 } };
             let search = egui::Id::new("session-search");
             let r = egui::Frame::new().inner_margin(pad).show(ui, |ui| theme::search(ui, &mut self.search, search, &format!("Search ({}+F)", mod_key()), "Search sessions")).inner;
-            let r = r.on_hover_text("Enter connects the first one found");
+            let r = r.on_hover_text("Enter connects the first one found. An address that isn't saved works too.");
+            if r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+                self.enter_list();
+            }
             let q = self.search.trim().to_lowercase();
             // Enter connects the first session found, like a launcher.
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !q.is_empty() {
@@ -1305,7 +1423,14 @@ impl App {
                 found.sort_by_key(|s| (!s.name.to_lowercase().starts_with(&q), s.name.to_lowercase()));
                 if let Some(s) = found.first() {
                     actions.push(Action::Connect((*s).clone()));
+                } else if let Some(t) = Typed::parse(&self.search).filter(|t| t.sure) {
+                    actions.push(Action::Connect(t.session(self.quick_proto)));
                 }
+            }
+            // Beside a session, never over it.
+            if self.active_tab.is_some() && self.list.undo.is_some() && !self.status.1 {
+                let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 6));
+                egui::TopBottomPanel::bottom("list-message").show_separator_line(false).frame(frame).show_inside(ui, |ui| self.message(ui));
             }
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 let pad = if mac { 10 } else { 4 };
@@ -1315,165 +1440,6 @@ impl App {
                 });
             });
         });
-    }
-
-    fn session_list(&mut self, ui: &mut egui::Ui, q: &str, actions: &mut Vec<Action>) {
-        let mut menus = false;
-        let force = (!q.is_empty()).then_some(true);
-        let mut groups: BTreeMap<String, Vec<&Session>> = BTreeMap::new();
-        for s in self.store.sessions.iter().filter(|s| q.is_empty() || found_by(s, q)) {
-            groups.entry(s.group.clone()).or_default().push(s);
-        }
-        if self.store.sessions.is_empty() {
-            theme::note(ui, |ui| {
-                theme::small(ui, "No saved sessions yet. Click \"New session\" to add one.");
-            });
-        } else if groups.is_empty() {
-            theme::note(ui, |ui| {
-                theme::small(ui, "No session found.");
-            });
-        }
-        let mut folders: Vec<String> = self.store.sessions.iter().map(|s| s.group.clone()).filter(|g| !g.is_empty()).collect();
-        folders.sort();
-        folders.dedup();
-        for (group, mut list) in groups {
-            list.sort_by_key(|s| s.name.to_lowercase());
-            let title = if group.is_empty() { "No folder" } else { &group };
-            let open = list.iter().filter(|s| self.tab_of(&s.id).is_some()).count();
-            let (mut head, unfolded) = theme::folder_row(ui, &format!("grp:{group}"), title, force, true);
-            if open > 0 {
-                head = head.on_hover_text(format!("{open} open"));
-            }
-            menus |= theme::menu(&head, |ui| {
-                if theme::menu_item(ui, "Connect all") {
-                    actions.push(Action::ConnectAll(group.clone()));
-                }
-                if open > 0 && theme::menu_item(ui, "Disconnect all") {
-                    actions.push(Action::DisconnectAll(group.clone()));
-                }
-                theme::menu_line(ui);
-                if theme::menu_item(ui, "New session here") {
-                    actions.push(Action::NewSession(Some(group.clone())));
-                }
-                if !group.is_empty() && theme::menu_item(ui, "Rename folder…") {
-                    actions.push(Action::FolderName(None, group.clone()));
-                }
-            });
-            if unfolded {
-                for s in list {
-                    menus |= self.session_row(ui, s, &folders, actions);
-                }
-            }
-        }
-
-        menus |= self.tailscale_list(ui, actions);
-        let (chosen, menu) = self.nearby.list(ui, q);
-        menus |= menu;
-        actions.extend(chosen.map(|c| match c {
-            crate::nearby::Chosen::Connect(s) => Action::Connect(s),
-            crate::nearby::Chosen::Save(s) => Action::EditNew(s),
-        }));
-
-        let on = |c: &Credential| self.active_tab.is_none() && self.selection == Selection::Credential(c.id.clone());
-        let any = self.store.credentials.iter().any(on);
-        let (_, unfolded) = theme::folder_row(ui, "credentials", "Credentials", any.then_some(true), false);
-        if unfolded {
-            if self.store.credentials.is_empty() {
-                theme::note(ui, |ui| {
-                    theme::small(ui, "Shared logins you can reuse across many sessions.");
-                });
-            }
-            for c in &self.store.credentials {
-                let e = Entry { name: &c.name, light: None, kind: "", state: &c.username, chosen: on(c), faint: false };
-                let mut r = theme::entry(ui, egui::Id::new(("cred", &c.id)), &e);
-                if !c.username.is_empty() {
-                    r = r.on_hover_text(&c.username);
-                }
-                if r.clicked() {
-                    actions.push(Action::Select(Selection::Credential(c.id.clone())));
-                }
-            }
-        }
-        self.menu_open |= menus;
-    }
-
-    /// One session of the list. Returns whether its menu is open.
-    fn session_row(&self, ui: &mut egui::Ui, s: &Session, folders: &[String], actions: &mut Vec<Action>) -> bool {
-        let tab = self.tab_of(&s.id);
-        let status = tab.map(|i| self.tabs[i].inner.status());
-        let shown = tab.is_some() && self.active_tab == tab;
-        let state = status.as_ref().map(Self::status_text);
-        let e = Entry {
-            name: &s.name,
-            light: Some(status.as_ref().map_or(Light::Off, Self::light)),
-            kind: s.protocol.label(),
-            state: state.as_deref().unwrap_or("Not connected"),
-            chosen: shown || (self.active_tab.is_none() && self.selection == Selection::Session(s.id.clone())),
-            faint: false,
-        };
-        let to = address(s);
-        let r = theme::entry(ui, egui::Id::new(("session", &s.id)), &e).on_hover_text(match &state {
-            Some(st) => format!("{to}\n{st}\nDouble-click to disconnect"),
-            None => format!("{to}\nNot connected\nDouble-click to connect"),
-        });
-        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            // Never ends a session: that takes the mouse or the menu.
-            actions.push(match &status {
-                Some(TabStatus::Closed(_)) | None => Action::Connect(s.clone()),
-                Some(_) => Action::Show(s.id.clone()),
-            });
-        } else if r.double_clicked() {
-            actions.push(Action::Toggle(s.clone()));
-        } else if r.clicked() {
-            actions.push(match tab {
-                Some(_) => Action::Show(s.id.clone()),
-                None => Action::Select(Selection::Session(s.id.clone())),
-            });
-        }
-        if r.middle_clicked() && tab.is_some() {
-            actions.push(Action::Disconnect(s.id.clone()));
-        }
-        theme::menu(&r, |ui| {
-            let mut item = |ui: &mut egui::Ui, label: &str, a: Action| {
-                if theme::menu_item(ui, label) {
-                    actions.push(a);
-                }
-            };
-            if tab.is_some() {
-                if !shown {
-                    item(ui, "Show", Action::Show(s.id.clone()));
-                }
-                item(ui, "Disconnect", Action::Disconnect(s.id.clone()));
-                item(ui, "Reconnect", Action::Reconnect(s.id.clone()));
-            } else {
-                item(ui, "Connect", Action::Connect(s.clone()));
-                if s.protocol != Protocol::CloudPc {
-                    item(ui, "Connect as…", Action::ConnectAs(s.clone()));
-                }
-            }
-            theme::menu_line(ui);
-            item(ui, "Edit", Action::Edit(s.id.clone()));
-            item(ui, "Duplicate", Action::Duplicate(s.id.clone()));
-            let mut pick = None;
-            theme::sub_menu(ui, "Move to folder", |ui| {
-                for f in folders {
-                    if *f != s.group && theme::menu_item(ui, f) {
-                        pick = Some(Action::Move(s.id.clone(), f.clone()));
-                    }
-                }
-                if !s.group.is_empty() && theme::menu_item(ui, "No folder") {
-                    pick = Some(Action::Move(s.id.clone(), String::new()));
-                }
-                theme::menu_line(ui);
-                if theme::menu_item(ui, "New folder…") {
-                    pick = Some(Action::FolderName(Some(s.id.clone()), String::new()));
-                }
-            });
-            item(ui, "New session in this folder", Action::NewSession(Some(s.group.clone())));
-            theme::menu_line(ui);
-            item(ui, "Delete…", Action::AskDelete(s.id.clone()));
-            actions.extend(pick);
-        })
     }
 
     /// Sessions running in windows of their own.
@@ -1541,14 +1507,16 @@ impl App {
     /// The last message: news goes by itself, a problem stays until closed.
     fn message(&mut self, ui: &mut egui::Ui) {
         let since = self.status_at.elapsed();
-        if self.status.0.is_empty() || (!self.status.1 && since > NEWS) {
+        let stay = if self.list.undo.is_some() { NEWS_UNDO } else { NEWS };
+        if self.status.0.is_empty() || (!self.status.1 && since > stay) {
             self.status = Default::default();
+            self.list.undo = None; // it may hold passwords
             return;
         }
         if !self.status.1 {
-            ui.ctx().request_repaint_after(NEWS.saturating_sub(since) + Duration::from_millis(50));
+            ui.ctx().request_repaint_after(stay.saturating_sub(since) + Duration::from_millis(50));
         }
-        let mut close = false;
+        let (mut close, mut undo) = (false, false);
         ui.horizontal(|ui| {
             if self.status.1 {
                 theme::dot_label(ui, Light::Failed);
@@ -1556,6 +1524,9 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.status.1 {
                     close = theme::icon_button(ui, Icon::Close, "Close this message", false).clicked();
+                }
+                if let Some(u) = &self.list.undo {
+                    undo = ui.add(Button::new(Kind::Normal, u.label())).clicked();
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     theme::wrap(ui);
@@ -1565,6 +1536,9 @@ impl App {
         });
         if close {
             self.status = Default::default();
+        }
+        if undo {
+            self.undo();
         }
     }
 
@@ -1654,11 +1628,6 @@ impl App {
         });
     }
 
-    /// A question is on screen that has to be answered first.
-    fn asking(&self) -> bool {
-        self.prompt.is_some() || self.folder_dialog.is_some() || self.transfer.is_open()
-    }
-
     /// From a session back to the Home screen, ready to search.
     fn go_home(&mut self, ctx: &egui::Context) {
         self.active_tab = None;
@@ -1671,7 +1640,12 @@ impl App {
 
     /// Is something open that lies over the window's content?
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.prompt.is_some() || self.tab_log.is_some() || self.log_view.is_some() || self.menu_open || self.transfer.is_open() || self.folder_dialog.is_some() || ctx.memory(|m| m.any_popup_open())
+        self.asking() || self.tab_log.is_some() || self.log_view.is_some() || self.menu_open || ctx.memory(|m| m.any_popup_open())
+    }
+
+    /// Is a question on screen that has to be answered first?
+    fn asking(&self) -> bool {
+        self.asks_to_quit || self.prompt.is_some() || self.list.ask.is_some() || self.transfer.is_open()
     }
 
     fn home(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -1686,20 +1660,7 @@ impl App {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| page(ui, |ui| self.settings_editor(ui)));
             }
             Selection::None => {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    theme::column(ui, 460.0, 28.0, |ui| {
-                        ui.add_space((ui.available_height() * 0.26).max(24.0));
-                        ui.vertical_centered(|ui| {
-                            ui.spacing_mut().item_spacing.y = 8.0;
-                            theme::title(ui, &format!("Welcome to {}", theme::NAME));
-                            ui.label("Pick a session on the left, or create a new one.");
-                            ui.label("Double-click a session to connect.");
-                            ui.add_space(8.0);
-                            theme::quiet(ui, "Sessions open as tabs: RDP (Windows PCs), VNC (Mac screens), SSH terminals and Windows 365 Cloud PCs. Middle-click a tab to close it; right-click it to reconnect or see its log.");
-                            theme::quiet(ui, "Sessions and passwords are kept in an encrypted vault. Moving from another computer? Use Import in Settings.");
-                        });
-                    });
-                });
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| page(ui, |ui| self.overview(ui, actions)));
             }
         }
     }
@@ -1714,7 +1675,7 @@ impl App {
             None => true,
         };
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-            self.save_session(&s);
+            self.save_session(&mut s);
         }
         let mut keep = true;
         if theme::mac_skin() {
@@ -1735,8 +1696,11 @@ impl App {
         if keep {
             self.edit_session = Some(s);
         } else {
-            self.pw_buffer.zeroize();
+            let password = zeroize::Zeroizing::new(std::mem::take(&mut self.pw_buffer));
             self.selection = Selection::None;
+            if !password.is_empty() || self.list.blank.as_ref() != Some(&json(&s)) {
+                self.offer("The new session was not saved.", Undo::New(Box::new(s), password));
+            }
         }
     }
 
@@ -1756,12 +1720,6 @@ impl App {
             if is_saved && changed {
                 ui.add_space(8.0);
                 theme::unsaved(ui).on_hover_text(format!("Saved by itself when you pick something else, or press {}+S", mod_key()));
-                if ui.add(Button::new(Kind::Link, "Undo changes").min(0.0, 20.0)).clicked() {
-                    if let Some(old) = self.store.sessions.iter().find(|x| x.id == s.id) {
-                        *s = old.clone();
-                        self.pw_buffer.zeroize();
-                    }
-                }
             }
         });
         if tab.is_some() && changed {
@@ -1778,76 +1736,80 @@ impl App {
     /// Save, connect and the rest. False: the new session was given up.
     fn session_actions(&mut self, ui: &mut egui::Ui, s: &mut Session, changed: bool, actions: &mut Vec<Action>) -> bool {
         let mac = theme::mac_skin();
-        let is_saved = self.store.sessions.iter().any(|x| x.id == s.id);
-        let open = self.tab_of(&s.id).is_some();
-        let mut keep = true;
+        let is_saved = self.store.session(&s.id).is_some();
+        let open = self.is_live(&s.id);
         let tall = if mac { 36.0 } else { 32.0 };
-        let mut main = |app: &mut Self, ui: &mut egui::Ui| {
+        let button = |kind, text| Button::new(kind, text).min(0.0, tall);
+        let (mut connect, mut save, mut cancel) = (false, false, false);
+        let mut main = |ui: &mut egui::Ui| {
             if open {
-                if ui.add(Button::new(Kind::Main, "Show").min(96.0, tall)).on_hover_text("Go to the open session").clicked() {
+                if ui.add(button(Kind::Main, "Go to").min(96.0, tall)).on_hover_text("Go to the open session").clicked() {
                     actions.push(Action::Show(s.id.clone()));
                 }
-                if ui.add(Button::new(Kind::Normal, "Disconnect").min(0.0, tall)).clicked() {
-                    actions.push(Action::Disconnect(s.id.clone()));
+                if ui.add(button(Kind::Normal, "Disconnect")).clicked() {
+                    actions.push(Action::Disconnect(vec![s.id.clone()]));
                 }
-            } else if ui.add(Button::new(Kind::Main, "Connect").min(96.0, tall)).clicked() {
-                if is_saved || !s.host.is_empty() || s.protocol == Protocol::CloudPc {
-                    // Save first so a remembered password has somewhere to live.
-                    app.save_session(s);
-                }
-                actions.push(Action::Connect(s.clone()));
+            } else {
+                connect = ui.add(button(Kind::Main, "Connect").min(96.0, tall)).clicked();
             }
         };
-        let save = |app: &mut Self, ui: &mut egui::Ui| {
-            if ui.add_enabled(changed, Button::new(Kind::Normal, "Save").min(0.0, tall)).on_hover_text(format!("{}+S", mod_key())).clicked() {
-                app.save_session(s);
+        let mut save_button = |ui: &mut egui::Ui| save = ui.add_enabled(changed, button(Kind::Normal, "Save")).on_hover_text(format!("{}+S", mod_key())).clicked();
+        let mut more = Vec::new();
+        let mut rest = |ui: &mut egui::Ui| {
+            // Only there when it does something.
+            if changed || !is_saved {
+                cancel = ui.add(button(Kind::Quiet, "Cancel")).on_hover_text(if is_saved { "Back to how it was saved" } else { "Don't keep this session" }).clicked();
             }
-        };
-        let mut copy = false;
-        let mut rest = |app: &mut Self, ui: &mut egui::Ui| {
             if !is_saved {
-                keep = !ui.add(Button::new(Kind::Quiet, "Cancel").min(0.0, tall)).clicked();
                 return;
             }
-            let delete = |app: &mut Self, ui: &mut egui::Ui| {
-                let sure = app.confirm_delete;
-                let kind = if sure || mac { Kind::Danger } else { Kind::Quiet };
-                if ui.add(Button::new(kind, if sure { "Click again to delete" } else { "Delete" }).min(0.0, tall)).clicked() {
-                    if sure {
-                        app.delete_asked = Some(s.id.clone());
-                    }
-                    app.confirm_delete = true;
+            let mut delete = |ui: &mut egui::Ui| {
+                if ui.add(button(if mac { Kind::Danger } else { Kind::Quiet }, "Delete")).clicked() {
+                    more.push(Action::Delete(vec![s.id.clone()]));
                 }
             };
             if mac {
-                delete(app, ui);
+                delete(ui);
             }
-            copy = ui.add(Button::new(Kind::Quiet, "Duplicate").min(0.0, tall)).clicked();
+            let copy = ui.add(button(Kind::Quiet, "Duplicate")).clicked();
             if !mac {
-                delete(app, ui);
+                delete(ui);
+            }
+            if copy {
+                more.push(Action::Duplicate(s.id.clone()));
             }
         };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if mac {
-                rest(self, ui);
+                rest(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    main(self, ui);
-                    save(self, ui);
+                    main(ui);
+                    save_button(ui);
                 });
             } else {
-                save(self, ui);
-                main(self, ui);
-                rest(self, ui);
+                save_button(ui);
+                main(ui);
+                rest(ui);
             }
         });
-        if copy {
-            actions.push(Action::Duplicate(s.id.clone()));
+        actions.extend(more);
+        if connect && s.host.trim().is_empty() && s.protocol != Protocol::CloudPc {
+            (self.list.host_missing, self.list.focus_host) = (true, true);
+        } else if connect {
+            // Saved first, so that a remembered password has somewhere to live.
+            self.save_session(s);
+            actions.push(Action::Connect(s.clone()));
+        } else if save {
+            self.save_session(s);
         }
-        if let Some(id) = self.delete_asked.take() {
-            actions.push(Action::DeleteSession(id));
+        if !cancel {
+            return true;
         }
-        keep
+        let Some(old) = self.store.session(&s.id) else { return false };
+        *s = old.clone();
+        self.pw_buffer.zeroize();
+        true
     }
 
     fn session_form(&mut self, ui: &mut egui::Ui, s: &mut Session) {
@@ -1856,13 +1818,14 @@ impl App {
         let has_pw = is_saved && self.has_password(&pw_key);
         let cloud = s.protocol == Protocol::CloudPc;
         let mac = theme::mac_skin();
-        let mut folders: Vec<String> = self.store.sessions.iter().map(|x| x.group.clone()).filter(|g| !g.is_empty()).collect();
-        folders.sort();
-        folders.dedup();
+        let folders = self.store.folder_names();
+        let group = s.group.clone();
+        let wrong = wrong(s);
 
         let mut f = Form::new(ui);
         let folder = |f: &mut Form, ui: &mut egui::Ui, s: &mut Session| f.field(ui, "Folder", false, |ui, w| theme::field_or_pick(ui, &mut s.group, "Folder", "e.g. Home, Office", &folders, w));
-        f.field(ui, "Name", false, |ui, w| theme::Field::new(&mut s.name, "Name").width(w).show(ui));
+        let hint = if s.host.trim().is_empty() { "Empty: the host's name" } else { s.host.trim() }.to_string();
+        f.field(ui, "Name", false, |ui, w| theme::Field::new(&mut s.name, "Name").hint(&hint).width(w).show(ui));
         if !mac {
             folder(&mut f, ui, s);
         }
@@ -1890,12 +1853,34 @@ impl App {
             });
             f.end(ui);
         } else {
-            f.field(ui, "Host", false, |ui, w| theme::Field::new(&mut s.host, "Host").hint("hostname or IP").width(w).show(ui));
+            f.field(ui, "Host", false, |ui, w| {
+                let empty = s.host.trim().is_empty();
+                self.list.host_missing &= empty;
+                let bad = if self.list.host_missing { Some("Needed to connect: the computer's name or IP address.") } else { wrong.as_deref().filter(|e| e.starts_with("The host name")) };
+                let r = theme::Field::new(&mut s.host, "Host").hint("name or IP address").id(egui::Id::new("editor-host")).bad(bad.is_some()).width(w).show(ui);
+                if std::mem::take(&mut self.list.focus_host) {
+                    r.request_focus();
+                }
+                if r.lost_focus() {
+                    split_address(s);
+                }
+                if let Some(bad) = bad {
+                    theme::field_note(ui, bad, true);
+                }
+            });
             let mut port = u32::from(s.port);
             f.field(ui, "Port", false, |ui, w| theme::number(ui, &mut port, 1..=65535, "Port", "", if mac { 92.0 } else { w }));
             s.port = port as u16;
             self.login_fields(ui, &mut f, s, has_pw, &pw_key);
             f.end(ui);
+        }
+        // Another folder may have another login.
+        if s.group != group && s.credential_id.is_none() && s.username.is_empty() && !has_pw && self.pw_buffer.is_empty() {
+            s.folder_login = !cloud && self.store.folder_credential(s.group.trim()).is_some();
+        }
+        if let Some(e) = wrong.filter(|e| !cloud && !e.starts_with("The host name")) {
+            ui.add_space(4.0);
+            theme::field_note(ui, &format!("It can't connect like this: {e}."), true);
         }
 
         let name = if cloud { "Windows 365 options".to_string() } else { format!("{} options", s.protocol.label()) };
@@ -1906,6 +1891,13 @@ impl App {
                 Protocol::Vnc => vnc_options(ui, s),
                 Protocol::Ssh => ssh_options(ui, s),
                 Protocol::Rdp => self.rdp_options(ui, s),
+            }
+            if is_saved && crate::known::can_forget(s, &self.store.settings) {
+                theme::row(ui, "This computer's key", "How the app knows it is the right one.", 110.0, |ui| {
+                    if theme::button(ui, Kind::Normal, "Forget…").on_hover_text("Forget this computer's key").clicked() {
+                        self.list.ask = Some(list::Ask::Forget(s.id.clone(), false));
+                    }
+                });
             }
             ui.add_space(12.0);
         }
@@ -1918,24 +1910,34 @@ impl App {
 
     fn login_fields(&mut self, ui: &mut egui::Ui, f: &mut Form, s: &mut Session, has_pw: bool, pw_key: &str) {
         const HERE: &str = "Enter below (this session only)";
-        let current = s.credential_id.as_deref().and_then(|id| self.store.credential(id)).map_or(HERE.to_string(), |c| c.name.clone());
-        f.field(ui, "Credential", true, |ui, w| {
-            theme::pick_box(ui, "Credential", &current, w, |ui| {
-                if theme::item(ui, s.credential_id.is_none(), HERE).clicked() {
-                    s.credential_id = None;
+        let same = self.store.folder_credential(s.group.trim()).map(|c| format!("Same as the folder ({})", c.name));
+        let from_folder = s.folder_login && same.is_some();
+        let current = match &same {
+            Some(same) if from_folder => same.clone(),
+            _ => s.credential_id.as_deref().and_then(|id| self.store.credential(id)).map_or(HERE.to_string(), |c| c.name.clone()),
+        };
+        f.field(ui, "Login", true, |ui, w| {
+            theme::pick_box(ui, "Login", &current, w, |ui| {
+                if let Some(same) = &same {
+                    if theme::item(ui, from_folder, same).clicked() {
+                        (s.folder_login, s.credential_id) = (true, None);
+                    }
+                }
+                if theme::item(ui, !from_folder && s.credential_id.is_none(), HERE).clicked() {
+                    (s.folder_login, s.credential_id) = (false, None);
                 }
                 for c in &self.store.credentials {
-                    if theme::item(ui, s.credential_id.as_deref() == Some(&c.id), &c.name).clicked() {
-                        s.credential_id = Some(c.id.clone());
+                    if theme::item(ui, !from_folder && s.credential_id.as_deref() == Some(&c.id), &c.name).clicked() {
+                        (s.folder_login, s.credential_id) = (false, Some(c.id.clone()));
                     }
                 }
             })
         });
-        if s.credential_id.is_some() {
+        if from_folder || s.credential_id.is_some() {
             return;
         }
         let hint = if s.protocol == Protocol::Vnc { "Mac account (blank = VNC password)" } else { "user" };
-        f.field(ui, "Username", false, |ui, w| theme::Field::new(&mut s.username, "Username").hint(hint).width(w).show(ui));
+        f.field(ui, "User name", false, |ui, w| theme::Field::new(&mut s.username, "User name").hint(hint).width(w).show(ui));
         if s.protocol == Protocol::Rdp && theme::mac_skin() {
             domain_field(ui, f, &mut s.domain);
         }
@@ -1971,11 +1973,11 @@ impl App {
         let able = false;
         let about = match (able, o.stay_signed_in) {
             (false, _) => "Needs macOS 14 or newer.".to_string(),
-            (_, false) => format!("Off: you sign in each time, and nothing is kept on this {}.", pc()),
+            (_, false) => "Off: you sign in each time, and nothing is kept on this computer.".into(),
             (_, true) if on_windows() => "Kept by Microsoft Edge for your Windows account, outside the encrypted vault.".into(),
             (_, true) => "Kept by macOS for your Mac account, outside the encrypted vault.".into(),
         };
-        let r = ui.add_enabled_ui(allowed && able, |ui| theme::switch_row(ui, &format!("Stay signed in on this {}", pc()), &about, &mut o.stay_signed_in)).inner;
+        let r = ui.add_enabled_ui(allowed && able, |ui| theme::switch_row(ui, "Stay signed in on this computer", &about, &mut o.stay_signed_in)).inner;
         if !allowed {
             r.on_disabled_hover_text(MANAGED);
         }
@@ -2038,53 +2040,9 @@ impl App {
             theme::switch_row(ui, "Allow PCs without Network Level Authentication", "Not recommended: such a PC gets your password before it has proved that it is the right one.", &mut r.allow_no_nla);
         }
         theme::row(ui, "RD Gateway", "Optional.", 300.0, |ui| theme::Field::new(&mut r.gateway, "RD Gateway").hint("gw.example.com").width(300.0).show(ui));
-        if win {
-            theme::row(ui, "Extra FreeRDP arguments", "FreeRDP only.", 300.0, |ui| theme::Field::new(&mut r.extra_args, "Extra FreeRDP arguments").hint("e.g. /drive:share,C:\\Share").width(300.0).show(ui));
-        }
-    }
-
-    fn move_session(&mut self, id: &str, group: &str) {
-        if let Some(s) = self.store.sessions.iter_mut().find(|s| s.id == id) {
-            s.group = group.to_string();
-        }
-        if let Some(s) = self.edit_session.as_mut().filter(|s| s.id == id) {
-            s.group = group.to_string();
-        }
-        for t in self.tabs.iter_mut().filter(|t| t.session.id == id) {
-            t.session.group = group.to_string();
-        }
-        if self.save_store() {
-            self.info(if group.is_empty() { "Moved out of its folder.".to_string() } else { format!("Moved to \"{group}\".") });
-        }
-    }
-
-    fn folder_window(&mut self, ctx: &egui::Context) {
-        let Some(d) = self.folder_dialog.as_mut() else { return };
-        let title = if d.session.is_some() { "New folder" } else { "Rename folder" };
-        let (ok, cancel) = theme::dialog(ctx, title, 300.0, |ui| {
-            let r = theme::Field::new(&mut d.name, "Folder name").hint("Folder name").show(ui);
-            if !std::mem::replace(&mut d.focus_requested, true) {
-                r.request_focus();
-            }
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            let (ok, cancel) = theme::answers(ui, "OK", true);
-            (ok || enter, cancel)
-        });
-        let name = d.name.trim().to_string();
-        if cancel || (ok && name.is_empty()) {
-            self.folder_dialog = None;
-        } else if ok {
-            let d = self.folder_dialog.take().unwrap();
-            match d.session {
-                Some(id) => self.move_session(&id, &name),
-                None => {
-                    let ids: Vec<String> = self.store.sessions.iter().filter(|s| s.group == d.old).map(|s| s.id.clone()).collect();
-                    for id in ids {
-                        self.move_session(&id, &name);
-                    }
-                }
-            }
+        // Company rules can refuse these, so what is filled in always shows.
+        if win && (self.store.settings.rdp_engine == RdpEngine::FreeRdp || !r.extra_args.is_empty()) {
+            theme::row(ui, "Extra FreeRDP arguments", "Only used when RDP opens with FreeRDP (Settings).", 300.0, |ui| theme::Field::new(&mut r.extra_args, "Extra FreeRDP arguments").hint("e.g. /drive:share,C:\\Share").width(300.0).show(ui));
         }
     }
 
@@ -2112,8 +2070,29 @@ impl App {
         None
     }
 
-    fn save_session(&mut self, s: &Session) {
-        let failed = if s.credential_id.is_none() { self.save_password(secrets::session_key(&s.id)) } else { None };
+    /// What isn't filled in gets what it stands for.
+    fn tidy(&self, s: &mut Session) {
+        s.host = s.host.trim().to_string();
+        s.group = s.group.trim().to_string();
+        if s.name.trim().is_empty() {
+            s.name = match s.protocol {
+                Protocol::CloudPc => "Windows 365".into(),
+                _ if s.host.is_empty() => "New session".into(),
+                _ => s.host.clone(),
+            };
+        }
+        s.folder_login &= self.store.folder_credential(&s.group).is_some();
+    }
+
+    fn save_session(&mut self, s: &mut Session) {
+        split_address(s);
+        self.tidy(s);
+        let failed = if self.store.login_of(s).is_none() {
+            self.save_password(secrets::session_key(&s.id))
+        } else {
+            self.pw_buffer.zeroize(); // a shared login is used instead
+            None
+        };
         match self.store.sessions.iter_mut().find(|x| x.id == s.id) {
             Some(existing) => *existing = s.clone(),
             None => self.store.sessions.push(s.clone()),
@@ -2135,14 +2114,14 @@ impl App {
         if self.save_store() {
             match failed {
                 Some(e) => self.error(e),
-                None => self.info(format!("Saved credential \"{}\"", c.name)),
+                None => self.info(format!("Saved login \"{}\"", c.name)),
             }
         }
     }
 
     fn credential_editor(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let Some(mut c) = self.edit_cred.take() else {
-            page(ui, |ui| theme::quiet(ui, "Credential not found."));
+            page(ui, |ui| theme::quiet(ui, "That login is gone."));
             return;
         };
         let old = self.store.credential(&c.id);
@@ -2161,7 +2140,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt(("credential", &c.id)).auto_shrink(false).show(ui, |ui| {
             page(ui, |ui| {
                 ui.add_space(if theme::mac_skin() { 6.0 } else { 22.0 });
-                theme::title(ui, if !is_saved { "New credential" } else if c.name.trim().is_empty() { "Credential without a name" } else { c.name.trim() });
+                theme::title(ui, if !is_saved { "New login" } else if c.name.trim().is_empty() { "Login without a name" } else { c.name.trim() });
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     theme::quiet(ui, "A saved login you can use for many sessions.");
@@ -2179,11 +2158,11 @@ impl App {
                 let has_pw = is_saved && self.has_password(&key);
                 let mut f = Form::new(ui);
                 f.field(ui, "Name", false, |ui, w| theme::Field::new(&mut c.name, "Name").width(w).show(ui));
-                f.field(ui, "Username", false, |ui, w| theme::Field::new(&mut c.username, "Username").width(w).show(ui));
+                f.field(ui, "User name", false, |ui, w| theme::Field::new(&mut c.username, "User name").width(w).show(ui));
                 self.password_field(ui, &mut f, has_pw, &key);
                 f.field(ui, "Domain", false, |ui, w| theme::Field::new(&mut c.domain, "Domain").hint("optional (RDP)").width(w).show(ui));
                 f.end(ui);
-                let users: Vec<&str> = self.store.sessions.iter().filter(|s| s.credential_id.as_deref() == Some(&c.id)).map(|s| s.name.as_str()).collect();
+                let users: Vec<&str> = self.store.sessions.iter().filter(|s| self.store.login_of(s).is_some_and(|l| l.id == c.id)).map(|s| s.name.as_str()).collect();
                 if !users.is_empty() {
                     ui.add_space(10.0);
                     theme::wrap(ui);
@@ -2248,8 +2227,13 @@ impl App {
                 s.credential_id = None;
             }
         }
+        for f in &mut self.store.folders {
+            if f.credential_id.as_deref() == Some(&c.id) {
+                f.credential_id = None;
+            }
+        }
         if self.save_store() {
-            self.info(format!("Deleted credential \"{}\"", c.name));
+            self.info(format!("Deleted login \"{}\"", c.name));
         }
         actions.push(Action::Select(Selection::None));
         (true, false)
@@ -2311,9 +2295,11 @@ impl App {
 
     /// Sessions can also open in the windows of other programs, on Windows.
     fn engine_settings(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Where sessions open");
+        theme::section(ui, "Sessions");
+        theme::switch_row(ui, "Double-click ends the session on screen", "In the list. One that isn't on screen comes to the front instead.", &mut self.edit_settings.double_click_ends);
+        theme::line(ui);
         if !on_windows() {
-            ui.add_enabled_ui(false, |ui| theme::switch_row(ui, "Tabs in this window", "Separate windows are Windows only for now.", &mut true));
+            ui.add_enabled_ui(false, |ui| theme::switch_row(ui, "Tabs in this window", "Always on here: only Windows can open sessions in other programs. To give one its own window, right-click its tab.", &mut true));
             theme::line(ui);
             return;
         }
@@ -2324,7 +2310,7 @@ impl App {
         let about = match (&mstsc, windows) {
             (_, false) => "Used when sessions open in separate windows.",
             (Some(_), _) => "Built in and recommended. Best on slow lines.",
-            (None, _) => "mstsc.exe wasn't found on this PC.",
+            (None, _) => "mstsc.exe wasn't found on this computer.",
         };
         theme::row(ui, "RDP app for separate windows", about, 300.0, |ui| {
             let names = [(RdpEngine::Windows, "Windows Remote Desktop"), (RdpEngine::FreeRdp, "FreeRDP 3")];
@@ -2368,15 +2354,26 @@ impl App {
     fn login_prompt(&mut self, ctx: &egui::Context) {
         let Some(p) = self.prompt.as_mut() else { return };
         let title = format!("Log in to {}", p.session.name);
+        let (waiting, mut skip) = (self.queue.len(), false);
         let (go, cancel) = theme::dialog(ctx, &title, 340.0, |ui| {
             theme::quiet(ui, address(&p.session));
+            if p.refused {
+                theme::wrap(ui);
+                theme::field_note(ui, "The last user name or password was not accepted.", true);
+            }
             let hint = match p.session.protocol {
                 Protocol::Vnc if p.session.vnc.live && hp::SUPPORTED => "Mac account (needed for live video)",
                 Protocol::Vnc => "Mac account (blank = VNC password)",
                 _ => "",
             };
-            theme::above(ui, "Username");
-            theme::Field::new(&mut p.username, "Username").hint(hint).show(ui);
+            theme::above(ui, "User name");
+            let user = theme::Field::new(&mut p.username, "User name").hint(hint).show(ui);
+            // The first thing that is missing.
+            let user_first = p.username.is_empty() && !p.focus_requested && (p.session.protocol != Protocol::Vnc || (p.session.vnc.live && hp::SUPPORTED));
+            if user_first {
+                user.request_focus();
+                p.focus_requested = true;
+            }
             if p.session.protocol == Protocol::Rdp {
                 theme::above(ui, "Domain");
                 theme::Field::new(&mut p.domain, "Domain").hint("optional").show(ui);
@@ -2389,28 +2386,37 @@ impl App {
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if p.remember_key.is_some() && !rustremote::policy::get().no_saved_passwords {
                 ui.add_space(4.0);
-                theme::check(ui, &mut p.remember, "Remember password").on_hover_text("Saved in the encrypted vault");
+                if p.keep_key(&self.store).is_some() {
+                    theme::check(ui, &mut p.remember, "Remember password").on_hover_text("Saved in the encrypted vault");
+                } else {
+                    theme::quiet(ui, "Not saved: the saved login has another user name.");
+                }
+            }
+            if p.others > 0 && !p.remember {
+                theme::check(ui, &mut p.share, &format!("Use it for the other {} waiting with this login too", p.others));
+            }
+            if waiting > 0 {
+                ui.add_space(4.0);
+                theme::small(ui, format!("{waiting} more to connect. Cancel stops them too."));
+                skip = ui.add(Button::new(Kind::Link, "Skip this one").min(0.0, 20.0)).clicked();
             }
             ui.add_space(8.0);
             let (go, cancel) = theme::answers(ui, "Connect", true);
             (go || enter, cancel)
         });
-        if cancel {
+        if skip {
             self.prompt = None;
+        } else if cancel {
+            self.prompt = None;
+            self.queue.clear();
         } else if go {
             let mut p = self.prompt.take().unwrap();
-            let mut failed = None;
-            if p.remember {
-                if let Some(key) = &p.remember_key {
-                    match secrets::set(key, &p.password) {
-                        Ok(()) => {
-                            self.pw_cache.insert(key.clone(), true);
-                        }
-                        Err(e) => failed = Some(format!("The password wasn't saved: {e:#}")),
-                    }
-                }
+            // A shared password isn't kept under another name (`keep_key`).
+            if let (true, Some(key)) = (p.others > 0 && p.share && !p.remember, p.remember_key.clone()) {
+                self.list.typed.insert(key, (p.username.clone(), p.domain.clone(), p.password.clone().into()));
             }
-            if p.session.credential_id.is_none() && p.username != p.session.username {
+            let failed = self.keep_password(&p);
+            if self.credential_for(&p.session).is_none() && p.username != p.session.username {
                 self.remember_username(&p.session.id, &p.username, &p.domain);
             }
             let creds = ResolvedCreds {
@@ -2422,6 +2428,18 @@ impl App {
             if let Some(e) = failed.filter(|_| !self.status.1) {
                 self.error(e); // not hidden by "Opened ..."
             }
+        }
+    }
+
+    /// Keeps the typed password if that was asked for. Returns what went wrong.
+    fn keep_password(&mut self, p: &LoginPrompt) -> Option<String> {
+        let key = p.keep_key(&self.store).filter(|_| p.remember)?;
+        match secrets::set(key, &p.password) {
+            Ok(()) => {
+                self.pw_cache.insert(key.clone(), true);
+                None
+            }
+            Err(e) => Some(format!("The password wasn't saved: {e:#}")),
         }
     }
 
@@ -2468,54 +2486,64 @@ impl App {
                 self.select(Selection::Session(id));
             }
             Action::Connect(s) => self.connect(s),
-            Action::Toggle(s) => match self.tab_of(&s.id) {
-                // A tab that ended starts again; a live one ends.
-                Some(i) if matches!(self.tabs[i].inner.status(), TabStatus::Closed(_)) => self.reconnect_tab(i, false),
-                Some(i) => self.close_tab(i),
-                None => self.connect(s),
-            },
-            Action::Disconnect(id) => {
-                if let Some(i) = self.tab_of(&id) {
-                    self.close_tab(i);
-                }
-            }
+            Action::End(id) => self.end(id),
+            Action::Disconnect(ids) => self.disconnect_all(&ids),
             Action::Reconnect(id) => {
                 if let Some(i) = self.tab_of(&id) {
-                    self.reconnect_tab(i, false);
+                    self.again(i);
                 }
             }
-            Action::ConnectAs(s) => self.connect_with(s, true),
+            Action::ConnectAs(s) => match self.tab_of(&s.id) {
+                Some(i) => self.reconnect_tab(i, true),
+                None => {
+                    self.list.with.remove(&s.id);
+                    self.connect_with(s, true);
+                }
+            },
+            Action::ConnectWith(s, credential) => self.connect_as(s, credential),
             Action::Show(id) => {
                 self.autosave();
                 if let Some(i) = self.tab_of(&id) {
                     self.front(i);
                 }
             }
-            Action::Move(id, group) => self.move_session(&id, &group),
-            Action::ConnectAll(group) => {
-                let mut list: Vec<Session> = self.store.sessions.iter().filter(|s| s.group == group && self.tab_of(&s.id).is_none()).cloned().collect();
-                list.sort_by_key(|s| s.name.to_lowercase());
-                self.queue.extend(list);
+            Action::Move(ids, group) => self.move_sessions(&ids, &group),
+            Action::ConnectMany(ids) => self.connect_many(ids, false),
+            Action::Rename(row) => self.start_rename(row),
+            Action::Renamed(r) => self.renamed(r),
+            Action::NewFolder(ids) => self.new_folder(&ids),
+            Action::DeleteFolder(name) => self.delete_folder(&name),
+            Action::Fold(name, closed) => self.fold(&name, closed),
+            Action::FolderLogin(name, credential) => self.folder_login(&name, credential, false),
+            Action::FolderLoginAll(name) => self.folder_login(&name, None, true),
+            Action::Lock => {
+                self.autosave();
+                crate::vault_ui::lock_by_user();
             }
-            Action::DisconnectAll(group) => {
-                // By the folder the session is in now, not when it was opened.
-                while let Some(i) = self.tabs.iter().position(|t| self.store.sessions.iter().any(|s| s.id == t.session.id && s.group == group)) {
-                    self.close_tab(i);
-                }
-            }
-            Action::FolderName(session, old) => self.folder_dialog = Some(FolderDialog { session, name: old.clone(), old, focus_requested: false }),
-            Action::AskDelete(id) => {
+            Action::ForgetKey(id) => self.list.ask = Some(list::Ask::Forget(id, false)),
+            Action::Favorite(ids, on) => self.favorite(&ids, on),
+            Action::Undo => self.undo(),
+            Action::AskDeleteCredential(id) => {
                 self.active_tab = None;
-                self.select(Selection::Session(id));
+                self.select(Selection::Credential(id));
                 self.confirm_delete = true;
             }
             Action::NewSession(_) | Action::EditNew(_) => {
                 self.autosave();
                 let s = match a {
                     Action::EditNew(s) => s,
-                    Action::NewSession(group) => Session { group: group.unwrap_or_default(), ..Session::default() },
+                    Action::NewSession(group) => {
+                        let group = group.unwrap_or_default();
+                        let folder_login = self.store.folder_credential(&group).is_some();
+                        Session { name: String::new(), group, folder_login, ..Session::default() }
+                    }
                     _ => unreachable!(),
                 };
+                // Nothing typed yet: leaving it keeps nothing.
+                self.list.blank = s.host.is_empty().then(|| json(&s));
+                self.list.focus_host = s.host.is_empty();
+                self.list.host_missing = false;
+                self.list.marked.clear();
                 self.active_tab = None;
                 self.selection = Selection::Session(s.id.clone());
                 self.edit_session = Some(s);
@@ -2533,36 +2561,8 @@ impl App {
                 self.pw_buffer.zeroize();
                 self.confirm_delete = false;
             }
-            Action::Duplicate(id) => {
-                self.autosave(); // copy what is in the editor
-                if let Some(orig) = self.store.sessions.iter().find(|s| s.id == id).cloned() {
-                    let copy = Session { id: store::new_id(), name: format!("{} (copy)", orig.name), ..orig };
-                    self.store.sessions.push(copy.clone());
-                    self.save_store();
-                    self.select(Selection::Session(copy.id));
-                }
-            }
-            Action::DeleteSession(id) => {
-                if let Some(i) = self.tab_of(&id) {
-                    self.close_tab(i);
-                }
-                if self.prompt.as_ref().is_some_and(|p| p.session.id == id) {
-                    self.prompt = None; // or it would still connect
-                }
-                // Without the session there would be no way left to remove it.
-                if !self.forget_password(&secrets::session_key(&id)) {
-                    return;
-                }
-                #[cfg(any(windows, target_os = "macos"))]
-                crate::cloudpc::forget_deleted(&id);
-                audit::log("session.deleted", &format!("session={id}"));
-                self.store.sessions.retain(|s| s.id != id);
-                self.edit_session = None; // nothing left to save
-                if self.save_store() {
-                    self.info("Session deleted.");
-                }
-                self.select(Selection::None);
-            }
+            Action::Duplicate(id) => self.duplicate(&id),
+            Action::Delete(ids) => self.delete_sessions(ids, false),
         }
     }
 
@@ -2576,6 +2576,36 @@ impl App {
         if !log_lines(ctx, &c.name, &lines) {
             self.log_view = None;
         }
+    }
+}
+
+/// Did it end because the user name or password was wrong?
+fn login_refused(why: &str) -> bool {
+    const SIGNS: [&str; 6] = ["did not accept the user name or password", "doesn't know this user name", "wants the password typed again", "did not accept the login", "authentication failed", "A user name and password are needed"];
+    why.contains(hp::REJECTED) || SIGNS.iter().any(|s| why.contains(s))
+}
+
+/// Why this session couldn't connect as it is, apart from what is missing.
+fn wrong(s: &Session) -> Option<String> {
+    let mut s = s.clone();
+    s.host = s.host.trim().to_string();
+    let creds = ResolvedCreds { username: s.username.clone(), domain: s.domain.clone(), password: String::new() };
+    launch::validate(&s, &creds).err().map(|e| e.to_string())
+}
+
+/// "ssh://me@host:2222" typed or pasted as the host fills the other fields too.
+fn split_address(s: &mut Session) {
+    let Some(t) = Typed::parse(&s.host).filter(|t| s.protocol != Protocol::CloudPc && (t.protocol.is_some() || t.port.is_some() || !t.user.is_empty())) else { return };
+    if let Some(p) = t.protocol.filter(|p| *p != s.protocol) {
+        if s.port == s.protocol.default_port() {
+            s.port = p.default_port();
+        }
+        s.protocol = p;
+    }
+    s.port = t.port.unwrap_or(s.port);
+    s.host = t.host;
+    if s.username.is_empty() {
+        s.username = t.user;
     }
 }
 
@@ -2593,6 +2623,8 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(target_os = "macos")]
         mac_app::remember_window();
+        #[cfg(windows)]
+        crate::place::remember();
         if self.gate.is_unlocked() {
             self.autosave();
         }
@@ -2609,6 +2641,10 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         if !self.focus_mode {
             crate::macwindow::place_buttons(frame);
+        }
+        #[cfg(windows)]
+        if crate::place::follow(self.parent_hwnd, ctx.input(|i| i.viewport().fullscreen) == Some(true)) {
+            ctx.request_repaint();
         }
         self.draw(ctx, Some(frame));
     }
@@ -2670,6 +2706,8 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         self.mac_frame(ctx);
+        #[cfg(not(target_os = "macos"))]
+        self.quit_asked(ctx);
         if !self.gate.is_unlocked() {
             // Keep native session windows (RDP) from covering the lock screen.
             for t in &mut self.tabs {
@@ -2683,7 +2721,9 @@ impl App {
             }
             self.gate.draw(ctx, !self.tabs.is_empty());
             #[cfg(windows)]
-            self.place_title(ctx, false);
+            self.place_title(ctx, self.asks_to_quit);
+            #[cfg(not(target_os = "macos"))]
+            self.quit_question(ctx);
             return;
         }
         let mut actions = Vec::new();
@@ -2691,6 +2731,9 @@ impl App {
         let pressed = |m: egui::Modifiers, k: egui::Key| !asking && ctx.input_mut(|i| i.consume_key(m, k));
         if self.active_tab.is_none() {
             // Shortcuts on the Home screen (in a session, keys go to the computer).
+            // On the Mac the menu bar has these three. Shift+N before N.
+            let more = [(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::N, Action::NewCredential), (egui::Modifiers::COMMAND, egui::Key::L, Action::Lock), (egui::Modifiers::COMMAND, egui::Key::Comma, Action::Select(Selection::Settings))];
+            actions.extend(more.into_iter().filter_map(|(m, k, a)| pressed(m, k).then_some(a)));
             if pressed(egui::Modifiers::COMMAND, egui::Key::N) {
                 actions.push(Action::NewSession(None));
             }
@@ -2699,6 +2742,11 @@ impl App {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("session-search")));
             }
             self.quick_asked = pressed(egui::Modifiers::COMMAND, egui::Key::K);
+            // In a text box these belong to the text.
+            let typing = ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+            if !typing && self.list.undo.is_some() && pressed(egui::Modifiers::COMMAND, egui::Key::Z) {
+                actions.push(Action::Undo);
+            }
         } else {
             // The way back from a session that takes every key.
             let (m, k) = if cfg!(target_os = "macos") { (egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Escape) } else { (egui::Modifiers::CTRL | egui::Modifiers::ALT, egui::Key::Home) };
@@ -2726,6 +2774,7 @@ impl App {
         }
         self.central(ctx, &mut actions);
         self.login_prompt(ctx);
+        self.ask_window(ctx);
         self.log_window(ctx);
         self.tab_log_window(ctx);
         if let Some(msg) = self.transfer.show(ctx, frame) {
@@ -2745,7 +2794,15 @@ impl App {
         if self.prompt.is_none() && self.connect_queued() {
             ctx.request_repaint();
         }
-        self.folder_window(ctx);
+        if self.prompt.is_none() && self.queue.is_empty() {
+            self.list.typed.clear();
+        }
+        // Also while the message isn't on screen: it may hold passwords.
+        if self.list.undo.is_some() && self.status_at.elapsed() > NEWS_UNDO {
+            self.list.undo = None;
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.quit_question(ctx);
         #[cfg(target_os = "macos")]
         self.mac_menu_state(ctx); // a session may have come to the front
         // The vault can lock while the window isn't being drawn.
@@ -2879,7 +2936,7 @@ mod tests {
         app.select(Selection::None);
         assert_eq!(saved(&app, &id).username, "carol");
 
-        // "New credential" keeps unsaved session edits.
+        // "New login" keeps unsaved session edits.
         edit(&mut app, &|e| e.notes = "kept".into());
         app.apply(Action::NewCredential);
         assert_eq!(saved(&app, &id).notes, "kept");
@@ -2897,6 +2954,22 @@ mod tests {
         app.apply(Action::NewSession(None));
         assert_eq!(app.store.credentials[0].domain, "corp");
         assert_eq!(secrets::get(&secrets::credential_key(&cred)).as_deref(), Some("secret"));
+
+        // A shared login only takes a new password for its own name.
+        app.selection = Selection::None;
+        app.edit_session = None;
+        for (name, kept) in [("eve", "secret"), ("dan", "new")] {
+            let s = Session { credential_id: Some(cred.clone()), ..saved(&app, &id).clone() };
+            app.store.sessions[0] = s.clone();
+            app.connect_with(s, true);
+            let mut p = app.prompt.take().unwrap();
+            p.username = name.into();
+            p.password = "new".into();
+            p.remember = true;
+            assert_eq!(app.keep_password(&p), None);
+            assert_eq!(secrets::get(&secrets::credential_key(&cred)).as_deref(), Some(kept), "{name}");
+        }
+        app.store.sessions[0].credential_id = None;
 
         // Duplicating copies what is in the editor.
         edit(&mut app, &|e| e.notes = "typed".into());
@@ -2921,12 +2994,12 @@ mod tests {
         assert_eq!(app.fresh(stale.clone()).host, saved(&app, &id).host);
         assert_eq!(app.fresh(Session { host: "100.100.1.2".into(), ..stale.clone() }).host, "100.100.1.2");
 
-        // "Disconnect all" goes by the folder the session is in now.
+        // An open session moves along with its folder.
         let now = saved(&app, &id).clone();
         open_fake_tab(&mut app, &now, "h");
-        app.move_session(&id, "work");
-        app.tabs[0].session.group = "old".into();
-        app.apply(Action::DisconnectAll("work".into()));
+        app.move_sessions(std::slice::from_ref(&id), "work");
+        assert_eq!(app.tabs[0].session.group, "work");
+        app.apply(Action::Disconnect(vec![id.clone()]));
         assert!(app.tabs.is_empty());
 
         // Clicking Settings again keeps what was changed there.
@@ -2992,7 +3065,7 @@ mod tests {
         secrets::set(&secrets::session_key(&id), "secret").unwrap();
         let block = dir.join(format!("{}.tmp", vault::VAULT_FILE));
         std::fs::create_dir(&block).unwrap();
-        app.apply(Action::DeleteSession(id.clone()));
+        app.apply(Action::Delete(vec![id.clone()]));
         assert!(app.status.1 && app.status.0.contains("still there"), "{}", app.status.0);
         assert!(app.store.sessions.iter().any(|s| s.id == id) && secrets::has(&secrets::session_key(&id)));
         std::fs::remove_dir(&block).unwrap();
@@ -3009,7 +3082,7 @@ mod tests {
         open_fake_tab(&mut app, &now, "h");
 
         // Deleting a session closes its tab.
-        app.apply(Action::DeleteSession(id.clone()));
+        app.apply(Action::Delete(vec![id.clone()]));
         assert!(app.tabs.is_empty() && app.store.sessions.is_empty() && app.prompt.is_none());
         assert!(!app.status.1 && !secrets::has(&secrets::session_key(&id)), "{}", app.status.0);
         #[cfg(windows)]

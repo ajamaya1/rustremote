@@ -1,6 +1,6 @@
 # Group policy (for IT admins)
 
-The same rules work on Windows and on Macs.
+Let a company set safety rules. The same rules work on Windows and on Macs.
 
 ## Set up on Windows
 
@@ -17,14 +17,14 @@ Rules can be set for the computer or the user; the computer's rule wins.
 
 Only rules from a profile count. What a user sets with `defaults write` is ignored. The preference domain is `local.rustremote.app`.
 
-On both, users can't change the rules in the app. They take effect the next time RustRemote starts.
+On both, users can't change the rules in the app. They take effect the next time the app starts.
 
 ## Rules
 
 | Policy name | Name in the registry or profile | What it does |
 |---|---|---|
 | Longest time before the vault locks | `MaxAutoLockMinutes` | Caps auto-lock (1 to 1440 minutes) |
-| Turn off "Unlock with Windows" | `DisableWindowsUnlock` | The vault can't be opened that way; a saved key is deleted. On a Mac: "Unlock with this Mac's keychain". Passkeys such as Windows Hello or Touch ID still work |
+| Turn off "Unlock with Windows" | `DisableWindowsUnlock` | The vault can't be opened that way; a saved key is deleted. On a Mac: "Unlock with this Mac". Passkeys such as Windows Hello or Touch ID still work |
 | Lock the vault when Windows is locked | `RequireLockWithWindows` | Users can't turn this off. On a Mac: when the screen is locked |
 | Do not save passwords | `DisablePasswordSaving` | No new saved passwords, and ones saved earlier are no longer used; Windows 365 asks to sign in every time |
 | Require a valid certificate for RDP | `RequireValidRdpCertificate` | Self-signed PCs and extra FreeRDP arguments are refused |
@@ -41,6 +41,10 @@ The "No lock" option isn't available when the auto-lock cap, the lock-with-Windo
 ## Silent install and removal (Windows)
 
 ```powershell
-msiexec /i RustRemote-<version>-x64.msi /qn /norestart
-msiexec /x RustRemote-<version>-x64.msi /qn /norestart
+msiexec /i LabCommander-<version>-x64.msi /qn /norestart
+msiexec /x LabCommander-<version>-x64.msi /qn /norestart
 ```
+
+## If it doesn't work
+
+Restart the app: rules take effect at the next start. On a Mac, only rules from a profile count.

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Sample of RustRemote's company rules for Macs. Every rule is off: change
+<!-- Sample of LabCommander's company rules for Macs. Every rule is off: change
      <false/> to <true/> for the ones you want, then send the profile with your
      device management. The same rules as deploy/RustRemote.admx for Windows. -->
 <plist version="1.0">
@@ -14,9 +14,9 @@
 	<key>PayloadUUID</key>
 	<string>D4283A33-9AD0-4613-AC26-B36308EE40D5</string>
 	<key>PayloadDisplayName</key>
-	<string>RustRemote rules</string>
+	<string>LabCommander rules</string>
 	<key>PayloadDescription</key>
-	<string>Settings for RustRemote that users can't change.</string>
+	<string>Settings for LabCommander that users can't change.</string>
 	<key>PayloadScope</key>
 	<string>System</string>
 	<key>PayloadContent</key>
@@ -31,15 +31,15 @@
 			<key>PayloadUUID</key>
 			<string>5DCC9CFD-5C9B-4A18-B1A3-04DE21066C43</string>
 			<key>PayloadDisplayName</key>
-			<string>RustRemote</string>
+			<string>LabCommander</string>
 			<!-- rules -->
 			<!-- Longest time before the vault locks, in minutes (1 to 1440; 0 = no limit). -->
 			<key>MaxAutoLockMinutes</key>
 			<integer>0</integer>
-			<!-- Turn off "Unlock with this Mac's keychain". -->
+			<!-- Turn off "Unlock with this Mac". -->
 			<key>DisableWindowsUnlock</key>
 			<false/>
-			<!-- Always lock the vault when the screen is locked. -->
+			<!-- Lock the vault when the screen is locked. -->
 			<key>RequireLockWithWindows</key>
 			<false/>
 			<!-- Do not save passwords. -->
@@ -48,7 +48,7 @@
 			<!-- Require a valid certificate for RDP. -->
 			<key>RequireValidRdpCertificate</key>
 			<false/>
-			<!-- Turn off clipboard sharing for RDP and VNC. -->
+			<!-- Turn off clipboard sharing (RDP and VNC). -->
 			<key>DisableClipboard</key>
 			<false/>
 			<!-- Block VNC to public internet addresses. -->

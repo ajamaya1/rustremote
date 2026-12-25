@@ -47,7 +47,7 @@ struct Mac {
 /// ports. A Mac has only 127.0.0.1; see `serve` for what happens then.
 fn mac(video: bool) -> Mac {
     let own = TcpListener::bind("127.0.0.2:0").map(|l| ("127.0.0.2", l));
-    let (host, l) = own.unwrap_or_else(|_| ("127.0.0.1", TcpListener::bind("127.0.0.1:0").unwrap()));
+    let (host, l) = own.unwrap_or_else(|_| ("127.0.0.1", TcpListener::bind(std::env::var("RR_STAND_IN").unwrap_or("127.0.0.1:0".into())).unwrap()));
     let port = l.local_addr().unwrap().port();
     let (tx, seen) = channel();
     let lose = Arc::new(AtomicBool::new(false));
@@ -237,7 +237,8 @@ fn stream(socket: UdpSocket, port: u16, theirs: [u8; srtp::KEY], ours: [u8; srtp
 fn stand_in() {
     let mac = mac(true);
     println!("host={} port={}", mac.host, mac.port);
-    std::thread::sleep(Duration::from_secs(60));
+    // RR_STAY: for trying the iPad app in the simulator, until it is stopped.
+    std::thread::sleep(Duration::from_secs(if std::env::var_os("RR_STAY").is_some() { 86_400 } else { 60 }));
 }
 
 /// Grey pictures, where there is no real decoder.
@@ -393,6 +394,9 @@ fn live_needs_the_right_login() {
     assert!(mac.seen.try_iter().all(|s| s != Seen::Classic));
 }
 
+/// When `Hangs` stopped returning.
+static HUNG: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 /// Grey pictures, then a decoder that never returns.
 struct Hangs(u32);
 impl Decoder for Hangs {
@@ -402,6 +406,7 @@ impl Decoder for Hangs {
     fn decode(&mut self, d: &[u8], out: &mut Picture) -> Result<()> {
         self.0 += 1;
         if self.0 > 40 {
+            HUNG.get_or_init(Instant::now);
             std::thread::sleep(Duration::from_secs(30));
         }
         Grey.decode(d, out)
@@ -419,10 +424,13 @@ fn a_hanging_decoder_ends_the_session_quickly() {
     let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
     let info = rfb::ServerInfo { width: 1920, height: 1080, name: c.name.clone(), rtt: c.rtt, quality: crate::tuning::Quality::Lan, tuning, live: true, note: None };
     let sess = session::start(Link::Live(Box::new(c)), info, None).unwrap();
-    let t = Instant::now();
-    match sess.events.recv_timeout(Duration::from_secs(10)) {
-        Ok(Event::Closed(Some(why))) => assert!(why.contains("decoder stopped"), "{why}"),
-        _ => panic!("still running after {:?}", t.elapsed()),
-    }
-    println!("ended after {:?}", t.elapsed());
+    // Counted from the hang: a busy computer may need long to get that far.
+    let why = match sess.events.recv_timeout(Duration::from_secs(60)) {
+        Ok(Event::Closed(Some(why))) => why,
+        _ => panic!("still running"),
+    };
+    let took = HUNG.get().unwrap_or_else(|| panic!("ended before the hang: {why}")).elapsed();
+    assert!(why.contains("decoder stopped"), "{why}");
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+    println!("ended after {took:?}");
 }

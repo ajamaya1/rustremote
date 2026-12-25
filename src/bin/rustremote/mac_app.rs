@@ -9,18 +9,12 @@ use objc2::MainThreadMarker;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustremote::mac_menu::{self, Command, Edit, State};
 
-use super::{own_windows, Action, App, Selection, TabStatus};
+use super::{own_windows, quit, Action, App, Selection};
 
 thread_local! {
-    /// The next close ends the app: an update starts the new version.
-    static CLOSING_QUITS: Cell<bool> = const { Cell::new(false) };
     static WAS_FULL: Cell<bool> = const { Cell::new(false) };
     /// The theme the title bar was last told about.
     static THEME: Cell<Option<ThemePreference>> = const { Cell::new(None) };
-}
-
-fn place_file() -> std::path::PathBuf {
-    crate::store::data_dir().join("window.txt")
 }
 
 /// Menu bar, Dock icon and the window's old place. Once, before the first frame.
@@ -30,19 +24,15 @@ pub fn start(cc: &eframe::CreationContext<'_>) {
     let view = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
     let ctx = cc.egui_ctx.clone();
     mac_menu::install(mtm, view, move || ctx.request_repaint());
-    if let Some(place) = std::fs::read_to_string(place_file()).ok().filter(|p| p.len() < 200) {
-        mac_menu::set_window_place(place.trim());
+    if let Some(place) = crate::place::load() {
+        mac_menu::set_window_place(&place);
     }
 }
 
 pub fn remember_window() {
     if let Some(p) = mac_menu::window_place() {
-        let _ = std::fs::write(place_file(), p);
+        crate::place::save(&p);
     }
-}
-
-pub fn closing_quits() {
-    CLOSING_QUITS.set(true);
 }
 
 /// Edit menu clicks, as the key presses they stand for. They go where the
@@ -94,7 +84,7 @@ fn add_edit(raw: &mut egui::RawInput, e: Edit, clipboard: impl Fn() -> Option<St
 impl App {
     /// Every frame, also while locked or closed.
     pub(super) fn mac_frame(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !CLOSING_QUITS.get() {
+        if ctx.input(|i| i.viewport().close_requested()) && !quit::is_sure() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             remember_window();
             self.focus_mode = false; // the panels are there when it comes back
@@ -118,7 +108,7 @@ impl App {
 
     /// A question is on screen that has to be answered first.
     fn mac_busy(&self) -> bool {
-        self.prompt.is_some() || self.folder_dialog.is_some() || self.transfer.is_open()
+        self.asking()
     }
 
     pub(super) fn mac_menu_state(&self, ctx: &egui::Context) {
@@ -132,7 +122,7 @@ impl App {
             can_export: !rustremote::policy::get().no_export,
             session_list: self.show_tree && !self.focus_mode,
             full_screen: ctx.input_for(own.unwrap_or(ViewportId::ROOT), |i| i.viewport().fullscreen) == Some(true),
-            open_sessions: self.tabs.iter().filter(|t| !matches!(t.inner.status(), TabStatus::Closed(_))).count(),
+            open_sessions: self.open_sessions(),
         });
     }
 

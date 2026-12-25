@@ -448,6 +448,42 @@ mod tests {
         }
     }
 
+    /// Edge itself obeys variables like WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+    /// (a debugging port, say), whatever the app asks for. This one names a
+    /// browser that isn't there, which is easy to see.
+    #[test]
+    fn variables_cannot_change_the_browser() {
+        const CHILD: &str = "RR_WEBVIEW_CHILD";
+        const FOLDER: &str = "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "cloudpc::tests::variables_cannot_change_the_browser", "--nocapture"])
+                .env(CHILD, "1")
+                .env(FOLDER, "C:\\rr-no-such-folder")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let version = || {
+            let mut v = PWSTR::null();
+            // SAFETY: an out-parameter; the string is freed by `take`.
+            unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut v) }.map(|()| take(|p| {
+                // SAFETY: a valid out-parameter.
+                unsafe { *p = v };
+                Ok(())
+            }))
+        };
+        let before = version();
+        assert!(before.as_ref().map_or(true, String::is_empty), "the variable is obeyed: {before:?}");
+        crate::winsec::harden_process();
+        match version() {
+            Ok(v) if !v.is_empty() => {}
+            // Fine on a computer without WebView2, but only there.
+            other => assert!(!std::path::Path::new("C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application").exists(), "{other:?}"),
+        }
+    }
+
     /// Real WebView2 under the hardened DLL rules, up to Microsoft's sign-in
     /// page. Needs internet; nothing is shown or typed.
     #[test]

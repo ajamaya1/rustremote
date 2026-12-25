@@ -1,69 +1,109 @@
 # Sessions and folders
 
-A **session** is a saved computer: its address, login and options.
+A session is a saved computer: its address, login and options.
 
 ## Add one
 
-Click **New session**, or press **Ctrl+N** (Mac: **Cmd+N**) on the Home screen.
+Click **New session**, or press **Ctrl+N** (Mac: **Cmd+N**). Only **Host** is needed. You can paste a whole address there, such as `ssh://me@server:2222`.
 
-## The edit screen
+## Connect without saving
 
-Click a session that isn't connected to edit it. You'll find its **Name**, **Folder**, **Protocol**, **Host**, **Port**, **Login**, options and **Notes**.
+Type an address in the search box and press **Enter**. `me@server` or `ssh server` opens a terminal, `vnc server` a Mac or Linux screen, anything else Remote Desktop. To keep it, right-click its tab → **Save as session…**.
 
-- Changes are saved by themselves when you pick something else or close RustRemote.
-- **Ctrl+S** (Mac: **Cmd+S**) saves right away.
-- **● Not saved yet** shows while there are changes. **↶ Undo changes** goes back.
-- A new session you don't want: click **Cancel**.
-- Editing a connected session? Click **Save and reconnect** to use the changes now.
-
-## Folders
-
-1. Type a name in the **Folder** box (for example `Home` or `Office`), or choose one with the arrow beside it.
-2. Or right-click a session → **📁 Move to folder** → a folder, or **New folder…**.
-
-Right-click a folder for **Connect all**, **Disconnect all**, **New session here** and **Rename folder…**. Sessions without a folder appear under **No folder**.
-
-## Finding a session
-
-Press **Ctrl+F** (Mac: **Cmd+F**) on the Home screen and start typing. It searches names, addresses and folders. Press **Enter** to connect to the first match.
-
-## Connecting and disconnecting
+## Connect and disconnect
 
 | Do this | Result |
 |---|---|
-| Double-click a session | Connect. Double-click again to disconnect. |
-| Middle-click a connected session | Disconnect |
-| Click a connected session | Show its tab |
-| Right-click a session | **Connect**, **Connect as…** (type a different login), **Show**, **Disconnect**, **Reconnect**, **Edit** and more |
+| Double-click a session, or press **Enter** | Connects |
+| Double-click one that is open, but not on screen | Goes to it |
+| Double-click the one on screen | Disconnects |
+| Middle-click an open session | Disconnects |
 
-The dot shows the state: green = connected, yellow = connecting, orange = reconnecting, red = ended with an error, empty ring = not connected.
+- Disconnected by mistake? Click **Reconnect** at the bottom, within 15 seconds.
+- A terminal asks first, as programs in it would stop. With a **tmux session** set, it doesn't.
+- Don't want a double-click to disconnect? Turn off **Settings → Sessions → Double-click ends the session on screen**.
+- **Enter** never disconnects.
 
-**Mac:** no middle button on your trackpad or mouse? Double-click, or right-click → **Disconnect**.
+The mark beside a session: a full dot is connected, a half dot is connecting, a red cross ended with an error, an empty ring is not connected.
 
-## A session in its own window
+## Change one
 
-Right-click a VNC or SSH tab (Mac: also RDP) → **Move to its own window**. It stays connected. **Back to a tab** in that window puts it back; closing the window disconnects. Windows come back at the same size and place until you quit RustRemote. When the vault locks, these windows hide their picture too.
+Click a session that isn't connected. For one that is, right-click → **Edit**, or press **Ctrl+E** (Mac: **Cmd+E**).
 
-Windows 365 sessions stay in tabs. On Windows, RDP sessions do too: see [Separate windows](RDP#separate-windows-windows-only).
+- Changes save by themselves when you pick something else or close the app.
+- **Ctrl+S** (Mac: **Cmd+S**) or **Save** saves now. **Cancel** goes back to how it was.
+- What can't work is shown in red below the field.
+- For a connected session, click **Save and reconnect** to use the changes now.
 
-## Duplicate and delete
+## Rename, duplicate, delete
 
-- **Duplicate:** right-click → **⧉ Duplicate**. You get a copy with "(copy)" in its name. Its saved password isn't copied.
-- **Delete:** right-click → **Delete…**, then click **Click again to delete** on the screen that opens. (From the edit screen: **Delete**, then **Click again to delete**.) The saved password is deleted too.
+- **Rename:** press **F2**, or right-click → **Rename**. Type the name in the list. **Enter** keeps it, **Esc** doesn't.
+- **Duplicate:** right-click → **Duplicate**. The copy has the same login and password.
+- **Delete:** press **Del**, or right-click → **Delete**. It goes at once, with its password. **Undo** at the bottom brings both back, for 15 seconds. You're only asked first if it is connected.
+
+## Folders
+
+- **New:** right-click a folder or an empty place in the list → **New folder**, and type its name.
+- **Move:** drag sessions to a folder, or right-click → **Move to folder**.
+- **Fold:** click the folder. It stays that way.
+- **Rename:** **F2**. Give it the name of another folder to put the two together.
+- **Delete:** **Delete folder** keeps its sessions; they move to **No folder**.
+- **One login for all:** see [Logins](Logins).
+
+Right-click a folder for **Connect all** and **Disconnect all** too.
+
+## Several at once
+
+1. Hold **Ctrl** (Mac: **Cmd**) and click sessions, or **Shift** for all in between. **Ctrl+A** takes the whole list.
+2. Connect, disconnect, move or delete them together, on the page or by right-click.
+
+## Find one
+
+Press **Ctrl+F** (Mac: **Cmd+F**) and type. **Enter** connects the first one found, the arrow keys pick another.
+
+- **Favorites:** right-click → **Add to favorites**. They are at the top of the list.
+- Click **Home** (twice, if a session's settings are open) to see what is open now, your favorites and the last ones used.
+
+## Keys
+
+| Key (on the Mac, Cmd in place of Ctrl) | Does |
+|---|---|
+| Up, Down | Next session |
+| Left, Right | Fold or unfold a folder |
+| Enter | Connect, or go to it |
+| F2, Del | Rename, delete |
+| Ctrl+E | Edit |
+| Ctrl+N, Ctrl+Shift+N | New session, new login |
+| Ctrl+F, Ctrl+K | Search, quick connect |
+| Ctrl+Z | Undo |
+| Ctrl+L | Lock the vault |
+| Ctrl+, | Settings |
+
+Inside a session your keys go to the other computer. **Ctrl+Alt+Home** (Mac: **Cmd+Shift+Esc**) brings you back to the list.
+
+## When a computer's key changed
+
+Every computer proves itself with a key, which the app remembers the first time. If it shows another one later, you see **this computer's key has changed**. That is normal after a reinstall. It can also mean that someone answers in its place.
+
+1. Make sure you know why it changed.
+2. Click **Reconnect**, then **Forget the old key and connect**.
+3. Compare the new fingerprint if you can.
+
+You can do it earlier too: right-click the session → **Forget this computer's key…**. Your password stays saved. This is for SSH and RDP. Not for RDP through FreeRDP, which keeps its own list.
 
 ## Tabs
 
-- Click a tab to switch. Its cross or a middle-click closes it.
-- Right-click a tab for **Reconnect**, **Reconnect as…**, **Show log**, **Edit session** and **Close**.
-- **Full screen** shows only the session. **Exit full screen** brings everything back.
-- The button at the top left hides or shows the session list.
+- Click a tab to switch. Its cross, or a middle-click, ends it.
+- Right-click a tab for the same menu as in the list, and **Show log**.
+- **Full screen** shows only the session. **Exit full screen** brings it all back.
+- **Show or hide the session list** is at the top left.
 
-While you're inside a session, your keys go to the other computer, so Home screen shortcuts don't apply.
+## Closing the app
 
-## On a Mac: menus, closing and quitting
+- Ending the app ends open sessions, also those in their own windows, so it asks first. It doesn't ask during an update you started, or when Windows shuts down or signs out.
+- **Windows:** closing the main window ends the app. **Mac:** the app and its sessions keep running, see [Mac menus, closing and quitting](Mac-menus-and-quitting).
+- The main window comes back where you left it. If that screen is gone, it opens on one you can see.
 
-- The menu bar has New Session, Import, Export, Settings, Lock Vault, full screen and more. The menus also work inside a session; their shortcuts don't, because those keys go to the other computer. Only **Cmd+Q**, **Cmd+H** and **Option+Cmd+H** always stay with your Mac.
-- **Edit** → **Copy** and **Paste** inside a session do what Cmd+C and Cmd+V do there.
-- Closing the window doesn't end anything: RustRemote and its open sessions keep running. Click its Dock icon to get the window back.
-- **Quit** ends open sessions, so it asks first.
-- The window comes back where you left it.
+## If it doesn't work
+
+See [Troubleshooting](Troubleshooting).

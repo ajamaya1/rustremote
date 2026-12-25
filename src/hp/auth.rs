@@ -13,6 +13,8 @@ use rand::RngCore;
 use sha2::{Digest, Sha256, Sha512};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::Refused;
+
 pub const SECURITY_TYPE: u8 = 33;
 /// The Mac said no, rather than something going wrong on the way.
 pub const REJECTED: &str = "the Mac didn't accept this user name or password";
@@ -96,6 +98,10 @@ struct Proof {
     m2: [u8; 64],
 }
 
+fn stopped() -> Refused {
+    Refused("the Mac's answer to the login was not valid, so the login was stopped. Your password was not sent. Check that the address is right".into())
+}
+
 fn proof(n: &BigUint, salt: &[u8], a: &[u8], b: &[u8], shared: &BigUint) -> Proof {
     let key = Zeroizing::new(hash(&[&pad(shared)]));
     let (hn, hg) = (hash(&[&pad(n)]), hash(&[&pad(&5u8.into())]));
@@ -108,15 +114,15 @@ fn proof(n: &BigUint, salt: &[u8], a: &[u8], b: &[u8], shared: &BigUint) -> Proo
 fn client(stretched: &[u8], salt: &[u8], b: &[u8], secret: &[u8]) -> Result<(Vec<u8>, Proof)> {
     let (n, g) = (modulus(), BigUint::from(5u8));
     let (theirs, zero) = (int(b), BigUint::from(0u8));
-    ensure!(theirs != zero && theirs < n, "security check: the Mac sent an invalid login value");
+    ensure!(theirs != zero && theirs < n, stopped());
     let a = int(secret);
     let ours = pad(&g.modpow(&a, &n));
     let u = int(&hash(&[&ours, &pad(&theirs)]));
-    ensure!(u != zero, "security check: the Mac sent an invalid login value");
+    ensure!(u != zero, stopped());
     let x = exponent(stretched, salt);
     let k = int(&hash(&[&pad(&n), &pad(&g)]));
     let base = (&theirs + &n - (k * g.modpow(&x, &n)) % &n) % &n;
-    ensure!(base != zero, "security check: the Mac sent an invalid login value");
+    ensure!(base != zero, stopped());
     let shared = base.modpow(&(a + u * x), &n);
     let p = proof(&n, salt, &ours, &pad(&theirs), &shared);
     Ok((ours, p))
@@ -213,7 +219,7 @@ pub(super) fn public_key(reply: &[u8]) -> Result<(BigUint, BigUint)> {
     let mut key = bits.strip_prefix(&[0]).context("the Mac sent an unknown kind of key")?;
     let mut key = der(&mut key, 0x30)?;
     let (n, e) = (int(der(&mut key, 2)?), int(der(&mut key, 2)?));
-    ensure!(n.bits() == 2048 && n.bit(0) && (2..=32).contains(&e.bits()), "security check: the Mac sent a weak key");
+    ensure!(n.bits() == 2048 && n.bit(0) && (2..=32).contains(&e.bits()), stopped());
     Ok((n, e))
 }
 
@@ -292,7 +298,7 @@ pub fn login<S: Read + Write>(s: &mut S, user: &str, password: &str, check: &dyn
     let answer = packet(s)?;
     ensure!(answer != [0, 0], REJECTED);
     let mut f = Fields(inner(&answer)?);
-    ensure!(same(f.short()?, &proof.m2), "security check: this Mac couldn't prove that it knows your account");
+    ensure!(same(f.short()?, &proof.m2), Refused("this Mac couldn't prove that it knows your account, so the login was stopped. Check that the address is right".into()));
     let mut result = [0; 4];
     s.read_exact(&mut result)?;
     ensure!(result == [0; 4], "the Mac refused the login");

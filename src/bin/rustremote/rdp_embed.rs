@@ -946,7 +946,7 @@ fn key_strokes(keys: &[ScanKey]) -> (Vec<i16>, Vec<i32>) {
     down.chain(up).unzip()
 }
 
-const LOGIN_TIP: &str = "Right-click the tab > \"Reconnect as…\" to retype the login. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.";
+const LOGIN_TIP: &str = "Click \"Reconnect\" to type the login again. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.";
 
 /// Why a session ended, in plain words. `None`: nothing went wrong, or not a
 /// reason we know. Numbers: IMsTscAxEvents::OnDisconnected and
@@ -955,7 +955,7 @@ fn explain(reason: i32, ext: i32, host: &str, port: u16) -> Option<String> {
     let by_server = match ext {
         3 => "The PC ended the session because it was not used for a while.",
         4 => "The PC ended the session because signing in took too long.",
-        5 => "Someone connected to this PC from another place, so this session ended.",
+        5 => "Someone connected to that PC from another place, so this session ended.",
         6 => "The PC ran out of memory.",
         7 | 8 => "The PC refused the connection.",
         9 => "This account isn't allowed to use Remote Desktop on that PC. Someone who manages the PC can allow it in its Remote Desktop settings.",
@@ -1562,7 +1562,7 @@ mod user_tests {
         assert_eq!(why(0x7777, 0), None, "unknown: Windows' own text is used");
         assert!(why(3, 5).unwrap().contains("another place"));
         assert!(why(0x204, 0).unwrap().contains("pc.example can't be reached on port 3390"));
-        assert!(why(0x807, 0).unwrap().contains("Reconnect as"));
+        assert!(why(0x807, 0).unwrap().contains("Reconnect"));
         assert!(why(0xc07, 0).unwrap().contains("without a password"));
         for code in [0x104, 0x108, 0x204, 0x308, 0x807, 0x904, 0xd07, 0xf07, 0x1807, 0x1b07] {
             let t = why(code, 0).unwrap();

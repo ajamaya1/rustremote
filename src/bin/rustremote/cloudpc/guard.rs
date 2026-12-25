@@ -131,6 +131,7 @@ unsafe fn pages(sh: &Rc<Shared>, v: &ICoreWebView2, main: bool) -> Result<()> {
                 a.ProcessFailedKind(&mut kind)?;
                 if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
                     sh.controller.borrow_mut().take();
+                    sh.close_popups(|_| true);
                     sh.fail("Microsoft Edge WebView2 ended unexpectedly".into());
                 } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
                     sh.log("the page crashed; loading it again");

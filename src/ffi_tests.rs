@@ -1,0 +1,593 @@
+//! The C interface, used the way the app uses it, against a made-up Mac.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+use super::*;
+
+const MASTER: &str = "correct horse battery";
+const LOGIN: &str = "test-login";
+
+/// These tests share the open vault and the data folder: one at a time.
+static ONE: Mutex<()> = Mutex::new(());
+
+struct Home(#[allow(dead_code)] MutexGuard<'static, ()>, std::path::PathBuf);
+
+/// A fresh, empty data folder.
+fn home() -> Home {
+    let one = lock(&ONE);
+    let dir = std::env::temp_dir().join(format!("rr-ffi-{}", store::new_id()));
+    std::env::set_var("RUSTREMOTE_DATA_DIR", &dir);
+    *lock(&WRONG) = (0, None);
+    Home(one, dir)
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        rr_vault_lock();
+        let _ = std::fs::remove_dir_all(&self.1);
+    }
+}
+
+const FAST: KdfParams = KdfParams { m_kib: 64, t: 1, p: 1 };
+
+fn s(t: &str) -> RrStr {
+    RrStr { data: t.as_ptr(), len: t.len() }
+}
+const NONE: RrStr = RrStr { data: std::ptr::null(), len: 0 };
+
+/// Takes a reply apart and frees it, as the app does.
+fn take(r: RrReply) -> (i32, String) {
+    let body = String::from_utf8(unsafe { bytes(RrStr { data: r.body.data, len: r.body.len }) }.to_vec()).unwrap();
+    unsafe { rr_bytes_free(r.body) };
+    (r.status, body)
+}
+
+fn ok(r: RrReply) -> Value {
+    let (status, body) = take(r);
+    assert_eq!(status, RR_OK, "{body}");
+    if body.is_empty() { Value::Null } else { serde_json::from_str(&body).unwrap() }
+}
+
+extern "C" fn no_wake(_: *mut c_void, _: i32) {}
+
+#[test]
+fn a_panic_and_bad_input_become_errors() {
+    assert_eq!(take(reply(|| panic!("boom"))).0, RR_PANIC);
+    assert!(!quiet(|| -> bool { panic!("boom") }));
+    let bad = [0xffu8, 0xfe];
+    let bad = RrStr { data: bad.as_ptr(), len: 2 };
+    let _h = home();
+    for r in unsafe { [rr_vault_create(bad), rr_vault_open(bad, NONE), rr_session_save(bad, NONE), rr_import_open(bad, bad, NONE)] } {
+        assert_eq!(take(r).0, RR_ERROR);
+    }
+    assert_eq!(take(unsafe { rr_session_save(s("not json"), NONE) }).0, RR_ERROR);
+    unsafe { rr_bytes_free(RrBytes { data: std::ptr::null_mut(), len: 0 }) };
+    // Numbers that were never given out.
+    assert_eq!(take(rr_screen_state(u64::MAX)).0, RR_ERROR);
+    rr_screen_close(u64::MAX);
+    rr_screen_key(u64::MAX, true, 0x61);
+    assert_eq!(take(rr_import_apply(u64::MAX, true)).0, RR_ERROR);
+}
+
+#[test]
+fn everything_is_refused_while_locked() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    rr_vault_lock();
+    for r in unsafe {
+        [
+            rr_sessions(),
+            rr_session_save(s("{}"), NONE),
+            rr_session_delete(s("a")),
+            rr_credential_save(s("{}"), NONE),
+            rr_folder_rename(s("a"), s("b")),
+            rr_vault_set_auto_lock(1),
+            rr_vault_remove_passkey(0),
+            rr_screen_open(s(r#"{"host":"127.0.0.1"}"#), NONE, NONE, false, no_wake, std::ptr::null_mut()),
+        ]
+    } {
+        assert_eq!(take(r).0, RR_LOCKED);
+    }
+}
+
+#[test]
+fn the_vault_opens_slows_down_and_locks() {
+    let _h = home();
+    let state = || ok(rr_vault_state());
+    assert_eq!(state()["exists"], false);
+    assert_eq!(take(unsafe { rr_vault_create(s("short")) }).0, RR_ERROR);
+    create(MASTER, FAST).unwrap();
+    assert!(state()["exists"] == true && state()["open"].is_object());
+    rr_vault_lock();
+    assert!(state()["open"].is_null());
+
+    let open = |pw: &str| take(unsafe { rr_vault_open(s(pw), NONE) }).0;
+    for _ in 0..3 {
+        assert_eq!(open("wrong password"), RR_WRONG_PASSWORD);
+    }
+    assert_eq!(open(MASTER), RR_WAIT, "even the right one has to wait");
+    assert!(state()["wait_seconds"].as_u64().unwrap() > 0);
+    *lock(&WRONG) = (0, None);
+    assert_eq!(open(MASTER), RR_OK);
+
+    // The app went to the background while the key was being derived.
+    let before = LOCKS.load(Ordering::Acquire);
+    let v = Vault::open(&store::data_dir(), MASTER).unwrap();
+    rr_vault_lock();
+    assert_eq!(install(v, before).unwrap_err().0, RR_LOCKED);
+    assert!(state()["open"].is_null());
+}
+
+/// Stands in for Face ID: the secret depends on the key and the challenge.
+#[test]
+fn a_passkey_opens_the_vault() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let secret = |c: &[u8; 32]| Zeroizing::new(std::array::from_fn(|i| c[i] ^ 0x5c));
+    vault::with(|v| {
+        let c = v.passkey_challenge();
+        v.add_passkey("Test", &c, &passkey::Created { id: vec![1; 40], secret: secret(&c) }).unwrap();
+    });
+    assert_eq!(ok(rr_vault_state())["open"]["passkeys"][0]["name"], "Test");
+    rr_vault_lock();
+    assert_eq!(open_passkey(|_, _| anyhow::bail!(passkey::CANCELLED)).unwrap_err().0, RR_CANCELLED);
+    assert!(ok(rr_vault_state())["open"].is_null());
+    open_passkey(|c, _| Ok((0, secret(c)))).unwrap();
+    ok(rr_vault_remove_passkey(0));
+    assert_eq!(ok(rr_vault_state())["open"]["passkeys"], json!([]));
+}
+
+#[test]
+fn sessions_keep_what_the_app_does_not_show() {
+    let h = home();
+    create(MASTER, FAST).unwrap();
+    let id = ok(unsafe { rr_session_save(s(r#"{"name":"One","protocol":"Vnc","host":"mac.local","port":5900,"group":" Home ","rdp":{"gateway":"gw"}}"#), s("pw-one")) })["id"].as_str().unwrap().to_string();
+    assert!(good_id(&id));
+    let patch = json!({ "id": id, "name": "Two", "vnc": { "view_only": true } }).to_string();
+    ok(unsafe { rr_session_save(s(&patch), NONE) });
+    let all = ok(rr_sessions());
+    let one = &all["sessions"][0];
+    assert_eq!((one["name"].as_str(), one["group"].as_str(), one["rdp"]["gateway"].as_str()), (Some("Two"), Some("Home"), Some("gw")));
+    assert_eq!((&one["vnc"]["view_only"], &one["vnc"]["clipboard"], &one["vnc"]["allow_old_login"], &one["has_password"]), (&json!(true), &json!(true), &json!(false), &json!(true)));
+    assert!(!all.to_string().contains("pw-one"), "passwords never come out");
+    // A wrong type changes nothing.
+    assert_eq!(take(unsafe { rr_session_save(s(&json!({ "id": id, "port": "x" }).to_string()), NONE) }).0, RR_ERROR);
+    ok(unsafe { rr_folder_rename(s("Home"), s("Flat")) });
+    assert_eq!(ok(rr_sessions())["sessions"][0]["group"], "Flat");
+
+    let c = ok(unsafe { rr_credential_save(s(r#"{"name":"Admin","username":"root"}"#), s("pw-admin")) })["id"].clone();
+    ok(unsafe { rr_session_save(s(&json!({ "id": id, "credential_id": c }).to_string()), NONE) });
+    ok(unsafe { rr_credential_delete(s(c.as_str().unwrap())) });
+    let all = ok(rr_sessions());
+    assert!(all["sessions"][0]["credential_id"].is_null() && all["credentials"] == json!([]));
+
+    ok(unsafe { rr_session_forget_password(s(&id)) });
+    assert_eq!(ok(rr_sessions())["sessions"][0]["has_password"], false);
+    ok(unsafe { rr_session_delete(s(&id)) });
+    rr_vault_lock();
+    ok(unsafe { rr_vault_open(s(MASTER), NONE) });
+    assert_eq!(ok(rr_sessions())["sessions"], json!([]));
+    let file = std::fs::read(vault::vault_path(&h.1)).unwrap();
+    assert!(!file.windows(6).any(|w| w == b"pw-one"));
+}
+
+#[test]
+fn an_export_from_the_desktop_comes_in() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    ok(unsafe { rr_session_save(s(r#"{"name":"From the desktop"}"#), s("pw")) });
+    let export = "purple ladder seventeen";
+    let file = vault::with(|v| vault::seal_export(&v.export_plain(true).unwrap(), export, FAST).unwrap()).unwrap();
+    let file = RrStr { data: file.as_ptr(), len: file.len() };
+    let id = ok(rr_sessions())["sessions"][0]["id"].as_str().unwrap().to_string();
+    ok(unsafe { rr_session_delete(s(&id)) });
+
+    let (code, why) = take(unsafe { rr_import_open(file, s("wrong"), NONE) });
+    assert!(code == RR_ERROR && why.contains("Wrong password"), "{why}");
+    let c = ok(unsafe { rr_import_open(file, s(export), NONE) });
+    assert_eq!((&c["sessions"], &c["passwords"], &c["existing"]), (&json!(1), &json!(1), &json!(0)));
+    let n = c["id"].as_u64().unwrap();
+    assert_eq!(ok(rr_import_apply(n, false))["sessions"], 1);
+    assert_eq!(take(rr_import_apply(n, false)).0, RR_ERROR, "only once");
+    assert_eq!(ok(rr_sessions())["sessions"][0]["has_password"], true);
+
+    let n = ok(unsafe { rr_import_open(file, s(export), NONE) })["id"].as_u64().unwrap();
+    rr_vault_lock();
+    ok(unsafe { rr_vault_open(s(MASTER), NONE) });
+    assert_eq!(take(rr_import_apply(n, false)).0, RR_ERROR, "locking forgets it");
+}
+
+extern "C" fn tailscale(seen: *mut c_void, url: RrStr, post: RrStr, bearer: RrStr, _: u32, answer: *mut c_void) -> u16 {
+    let seen = unsafe { &mut *seen.cast::<Vec<String>>() };
+    let t = |s: RrStr| String::from_utf8(unsafe { bytes(s) }.to_vec()).unwrap();
+    seen.push(format!("{} {} {}", t(url), t(post), t(bearer)));
+    let body = if post.data.is_null() {
+        r#"{"devices":[{"addresses":["100.64.0.1","fd7a:115c:a1e0::1"],"name":"phone.t.ts.net","hostname":"phone","os":"iOS","user":"me"},
+            {"addresses":["100.64.0.5"],"name":"studio.t.ts.net","hostname":"Studio","os":"macOS","user":"me","connectedToControl":true}]}"#
+    } else {
+        r#"{"access_token":"pass","expires_in":3600}"#
+    };
+    assert!(unsafe { rr_answer_add(answer, s(body)) });
+    200
+}
+
+#[test]
+fn tailscale_computers_are_listed_and_forgotten() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let mut seen: Vec<String> = Vec::new();
+    let mut ask = |by_hand| {
+        ok(unsafe { rr_tailnet_refresh(s(r#"["fd7a:115c:a1e0::1"]"#), by_hand, tailscale, (&raw mut seen).cast()) });
+        (ok(rr_tailnet_state()), seen.len())
+    };
+    assert_eq!(ask(true), (json!({ "has_key": false, "problem": null, "computers": [] }), 0));
+    assert!(take(unsafe { rr_tailnet_set_key(s("tskey-api-x-y")) }).1.contains("whole Tailscale network"));
+    ok(unsafe { rr_tailnet_set_key(s(" tskey-client-kFAKE-notreal\n")) });
+    let (state, asked) = ask(false);
+    assert_eq!(asked, 2, "a pass, then the list");
+    let c = &state["computers"][0];
+    assert_eq!((&c["name"], &c["host"], &c["protocol"], &c["online"], &c["mine"]), (&json!("Studio"), &json!("100.64.0.5"), &json!("Vnc"), &json!(true), &json!(true)));
+    assert!(!state.to_string().contains("tskey"));
+
+    // A computer that is also on the Wi-Fi, or saved, is there once.
+    let known = json!([c["known_as"][1], " Attic.local "]).to_string();
+    let near = |name: &str, ip: &str| json!({ "name": name, "service": "_rfb._tcp", "host": format!("{name}.local."), "ips": [ip], "port": 5900 });
+    let heard = json!([near("Studio", "10.0.0.5"), near("attic", "10.0.0.6"), near("Den", "10.0.0.7")]).to_string();
+    let found = ok(unsafe { rr_nearby(s(&heard), s(&known)) });
+    assert_eq!(found, json!([{ "name": "Den", "ip": "10.0.0.7", "host": "den.local", "ways": [{ "protocol": "Vnc", "port": 5900 }] }]));
+    assert_eq!(ask(false).1, 2, "still fresh");
+    rr_vault_lock();
+    assert_eq!(take(rr_tailnet_state()).0, RR_LOCKED);
+    ok(unsafe { rr_vault_open(s(MASTER), NONE) });
+    let state = ok(rr_tailnet_state());
+    assert_eq!((&state["has_key"], &state["computers"]), (&json!(true), &json!([])));
+    ok(unsafe { rr_tailnet_set_key(NONE) });
+    assert_eq!(ok(rr_tailnet_state())["has_key"], false);
+}
+
+// ---------------------------------------------------------- a made-up Mac ---
+
+const SIZE: (usize, usize) = (1440, 900);
+
+/// Something like a desktop: wallpaper, a menu bar, a window and a dock.
+fn desktop() -> Vec<u32> {
+    let (w, h) = SIZE;
+    let mix = |a: u32, b: u32, t: usize| (0..3).fold(0, |c, i| c | (((a >> (8 * i) & 255) as usize * (1000 - t) + (b >> (8 * i) & 255) as usize * t) / 1000) << (8 * i)) as u32;
+    let mut p: Vec<u32> = (0..w * h).map(|i| mix(0x8fa6bd, 0x3d5168, (i / w) * 600 / h + (i % w) * 400 / w)).collect();
+    let mut block = |x: usize, y: usize, bw: usize, bh: usize, c: u32| (y..y + bh).for_each(|r| p[r * w + x..r * w + x + bw].fill(c));
+    block(0, 0, w, 28, 0xe9ecef);
+    for (i, bw) in [18, 60, 40, 46, 52].into_iter().enumerate() {
+        block(20 + i * 74, 9, bw, 10, 0x55606c);
+    }
+    block(300, 150, 840, 520, 0xf6f7f8);
+    block(300, 150, 840, 36, 0xdfe3e7);
+    for (i, c) in [0xe0675c, 0xe3b341, 0x5fa86a].into_iter().enumerate() {
+        block(316 + i * 24, 161, 14, 14, c);
+    }
+    block(300, 186, 200, 484, 0xebedf0);
+    for i in 0..9 {
+        block(324, 212 + i * 34, 110 + (i * 37) % 50, 10, 0x9aa5b1);
+        block(536, 216 + i * 44, 300 + (i * 131) % 260, 12, if i == 0 { 0x55728c } else { 0xc2c9d1 });
+    }
+    block(420, 806, 600, 74, 0xd5dbe2);
+    for i in 0..8 {
+        block(436 + i * 73, 817, 52, 52, [0x6d8aa6, 0x8aae91, 0xb7a27a, 0x9a8bb0, 0xa9c0d4, 0x7f9a86, 0xb08a86, 0x7c8794][i]);
+    }
+    p
+}
+
+fn rect(px: &[u32], x: usize, y: usize, w: usize, h: usize) -> Vec<u8> {
+    let mut m: Vec<u8> = [x, y, w, h].iter().flat_map(|v| (*v as u16).to_be_bytes()).collect();
+    m.extend(rfb::ENC_RAW.to_be_bytes());
+    for row in y..y + h {
+        m.extend(px[row * SIZE.0 + x..][..w].iter().flat_map(|p| p.to_le_bytes()));
+    }
+    m
+}
+
+/// Logs in with type 33, shows the desktop, marks clicks and reports input.
+fn serve(mut c: TcpStream, heard: &Sender<Vec<u8>>) -> std::io::Result<()> {
+    let n = |c: &mut TcpStream, n: usize| -> std::io::Result<Vec<u8>> {
+        let mut v = vec![0; n];
+        c.read_exact(&mut v)?;
+        Ok(v)
+    };
+    c.write_all(b"RFB 003.889\n")?;
+    n(&mut c, 12)?;
+    c.write_all(&[2, 30, 33])?;
+    if hp::login_server::accept(&mut c, LOGIN).is_err() {
+        return Ok(());
+    }
+    n(&mut c, 1)?;
+    let mut init: Vec<u8> = [SIZE.0, SIZE.1].iter().flat_map(|v| (*v as u16).to_be_bytes()).collect();
+    init.extend(crate::tuning::PixelFormat::RGB888.to_bytes());
+    init.extend([0, 0, 0, 8]);
+    init.extend(b"Test Mac");
+    c.write_all(&init)?;
+    let mut px = desktop();
+    let (mut first, mut asked) = (true, false);
+    let mut news: Vec<Vec<u8>> = Vec::new();
+    loop {
+        let kind = n(&mut c, 1)?[0];
+        let rest = match kind {
+            0 => n(&mut c, 19)?,
+            2 => {
+                let h = n(&mut c, 3)?;
+                n(&mut c, 4 * u16::from_be_bytes([h[1], h[2]]) as usize)?
+            }
+            3 => n(&mut c, 9)?,
+            4 => n(&mut c, 7)?,
+            5 => n(&mut c, 5)?,
+            6 => {
+                let h = n(&mut c, 7)?;
+                n(&mut c, u32::from_be_bytes(h[3..].try_into().unwrap()) as usize)?
+            }
+            _ => return Ok(()),
+        };
+        if kind == 3 {
+            asked = true;
+            if first {
+                news.push(rect(&px, 0, 0, SIZE.0, SIZE.1));
+                first = false;
+            }
+        }
+        if kind == 5 && rest[0] & 7 != 0 {
+            // A mark where the click landed: blue for left, red for right.
+            let (x, y) = (u16::from_be_bytes([rest[1], rest[2]]) as usize, u16::from_be_bytes([rest[3], rest[4]]) as usize);
+            let (x, y) = (x.clamp(8, SIZE.0 - 8) - 8, y.clamp(8, SIZE.1 - 8) - 8);
+            let colour = if rest[0] & 4 != 0 { 0xb5524a } else { 0x2f6097 };
+            (y..y + 16).for_each(|r| px[r * SIZE.0 + x..][..16].fill(colour));
+            news.push(rect(&px, x, y, 16, 16));
+        }
+        if matches!(kind, 4..=6) {
+            let _ = heard.send([&[kind][..], &rest].concat());
+        }
+        if asked && !news.is_empty() {
+            c.write_all(&[&[0, 0][..], &(news.len() as u16).to_be_bytes(), &news.concat()].concat())?;
+            news.clear();
+            asked = false;
+        }
+    }
+}
+
+fn mac(at: &str) -> (u16, Receiver<Vec<u8>>) {
+    let l = TcpListener::bind(at).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            let tx = tx.clone();
+            std::thread::spawn(move || serve(c, &tx));
+        }
+    });
+    (port, rx)
+}
+
+/// For trying the app in the simulator: a Mac on port 5999 that says what it hears.
+#[test]
+#[ignore = "writes a file to import in the app, to the path in RR_EXPORT_TO"]
+fn an_export_to_try() {
+    let _home = home();
+    create(MASTER, FAST).unwrap();
+    for (name, kind, folder) in [("Office PC", "Rdp", "Work"), ("Web server", "Ssh", "Work"), ("Studio Mac", "Vnc", "")] {
+        let j = json!({ "name": name, "protocol": kind, "host": "192.0.2.7", "group": folder, "username": "someone" }).to_string();
+        ok(unsafe { rr_session_save(s(&j), s("not a real password")) });
+    }
+    let file = vault::with(|v| vault::seal_export(&v.export_plain(true).unwrap(), "purple ladder seventeen", FAST).unwrap()).unwrap();
+    std::fs::write(std::env::var("RR_EXPORT_TO").unwrap(), file).unwrap();
+}
+
+#[test]
+#[ignore = "runs until it is stopped"]
+fn stand_in() {
+    let (port, heard) = mac("127.0.0.1:5999");
+    println!("port {port}, any user name, password {LOGIN}");
+    for m in heard {
+        println!("{m:?}");
+    }
+}
+
+#[derive(Default)]
+struct View {
+    size: (usize, usize),
+    pixels: Vec<u32>,
+}
+extern "C" fn on_size(v: *mut c_void, w: usize, h: usize) {
+    let v = unsafe { &mut *v.cast::<View>() };
+    (v.size, v.pixels) = ((w, h), vec![0; w * h]);
+}
+extern "C" fn on_rect(v: *mut c_void, x: usize, y: usize, w: usize, h: usize, px: *const u32, stride: usize) {
+    let v = unsafe { &mut *v.cast::<View>() };
+    for r in 0..h {
+        let row = unsafe { std::slice::from_raw_parts(px.add(r * stride), w) };
+        v.pixels[(y + r) * v.size.0 + x..][..w].copy_from_slice(row);
+    }
+}
+static WAKES: AtomicU64 = AtomicU64::new(0);
+extern "C" fn count(_: *mut c_void, _: i32) {
+    WAKES.fetch_add(1, Ordering::Relaxed);
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !done() {
+        assert!(t.elapsed() < Duration::from_secs(20), "still waiting: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_mac_shows_its_screen_and_takes_input() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let (port, heard) = mac("127.0.0.1:0");
+    let session = json!({ "name": "Mac", "protocol": "Vnc", "host": "127.0.0.1", "port": port, "vnc": { "live": false } }).to_string();
+    let id = ok(unsafe { rr_session_save(s(&session), NONE) })["id"].clone();
+    let one = json!({ "id": id }).to_string();
+    let open = |user: RrStr, pw: RrStr| unsafe { rr_screen_open(s(&one), user, pw, true, count, std::ptr::null_mut()) };
+    let (code, ask) = take(open(NONE, NONE));
+    assert!(code == RR_NEEDS_LOGIN && ask.contains("\"can_remember\":true"), "{ask}");
+    let n = ok(open(s("someone"), s(LOGIN)))["screen"].as_u64().unwrap();
+    let state = || ok(rr_screen_state(n));
+    until("the connection", || state()["status"] == "connected");
+    assert_eq!((state()["name"].as_str(), state()["live"].as_bool()), (Some("Test Mac"), Some(false)));
+    // Name and password were remembered, so the next time needs no question.
+    let saved = &ok(rr_sessions())["sessions"][0];
+    assert_eq!((&saved["username"], &saved["has_password"]), (&json!("someone"), &json!(true)));
+
+    let mut v = View::default();
+    let frame = |v: &mut View| rr_screen_frame(n, (v as *mut View).cast(), on_size, on_rect);
+    until("the picture", || {
+        frame(&mut v);
+        v.size == SIZE && v.pixels[200 * SIZE.0 + 700] == 0xf6f7f8
+    });
+    assert!(v.pixels == desktop());
+
+    rr_screen_pointer(n, 0, 100, 50);
+    rr_screen_pointer(n, 1, 100, 50);
+    rr_screen_pointer(n, 0, 100, 50);
+    rr_screen_scroll(n, 0.0, 120.0);
+    rr_screen_key(n, true, crate::keys::SUPER_L);
+    rr_screen_key(n, false, 0x62); // was never pressed
+    unsafe { rr_screen_text(n, s("ü\n")) };
+    rr_screen_release_all(n);
+    let ptr = |mask: u8| rfb::pointer_event(mask, 100, 50);
+    let key = rfb::key_event;
+    let want = [ptr(0), ptr(1), ptr(0), ptr(8), ptr(0), ptr(8), ptr(0), key(true, 0xffeb), key(true, 0xfc), key(false, 0xfc), key(true, 0xff0d), key(false, 0xff0d), key(false, 0xffeb)];
+    for w in want {
+        assert_eq!(heard.recv_timeout(Duration::from_secs(10)).unwrap(), w);
+    }
+    until("the mark of the click", || {
+        frame(&mut v);
+        v.pixels[50 * SIZE.0 + 100] == 0x2f6097
+    });
+    assert_eq!(unsafe { rr_screen_send_clipboard(n, s("hello")) }, RR_CLIP_SENT);
+    assert!(heard.recv_timeout(Duration::from_secs(10)).unwrap().ends_with(b"hello"));
+
+    // A new view gets everything again.
+    let mut again = View::default();
+    rr_screen_redraw(n);
+    frame(&mut again);
+    assert!(again.pixels == v.pixels);
+
+    rr_screen_close(n);
+    let wakes = WAKES.load(Ordering::Relaxed);
+    assert!(wakes > 0);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(WAKES.load(Ordering::Relaxed), wakes, "silent once closed");
+    assert_eq!(take(rr_screen_state(n)).0, RR_ERROR);
+}
+
+#[test]
+fn wrong_logins_and_missing_features_are_explained() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let open = |fields: Value, pw: &str| take(unsafe { rr_screen_open(s(&fields.to_string()), s("someone"), s(pw), false, no_wake, std::ptr::null_mut()) });
+    for (p, what) in [("Rdp", "RDP"), ("Ssh", "SSH"), ("CloudPc", "365")] {
+        if p == "Rdp" && cfg!(not(windows)) {
+            continue; // there it works: tests/rdp_core.rs
+        }
+        let (code, text) = open(json!({ "protocol": p, "host": "x" }), "x");
+        assert!(code == RR_NOT_YET && text.contains(what), "{text}");
+    }
+    assert_eq!(open(json!({ "protocol": "Vnc", "host": " " }), "x").0, RR_ERROR);
+    let (port, _heard) = mac("127.0.0.1:0");
+    let (code, body) = open(json!({ "protocol": "Vnc", "host": "127.0.0.1", "port": port, "vnc": { "live": false } }), "wrong");
+    assert_eq!(code, RR_OK);
+    let n = serde_json::from_str::<Value>(&body).unwrap()["screen"].as_u64().unwrap();
+    until("the refusal", || ok(rr_screen_state(n))["status"] == "closed");
+    let why = ok(rr_screen_state(n))["reason"].to_string();
+    assert!(why.contains(hp::REJECTED) || why.contains("password"), "{why}");
+    rr_screen_close(n);
+}
+
+#[test]
+fn an_old_login_is_only_sent_when_allowed() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut c = l.accept().unwrap().0;
+        c.write_all(b"RFB 003.889\n").unwrap();
+        c.read_exact(&mut [0; 12]).unwrap();
+        c.write_all(&[1, 30]).unwrap();
+        let mut rest = Vec::new();
+        let _ = c.read_to_end(&mut rest);
+        rest
+    });
+    let f = json!({ "protocol": "Vnc", "host": "127.0.0.1", "port": port, "vnc": { "live": false } }).to_string();
+    let n = ok(unsafe { rr_screen_open(s(&f), s("someone"), s("pw"), false, no_wake, std::ptr::null_mut()) })["screen"].as_u64().unwrap();
+    until("the refusal", || ok(rr_screen_state(n))["status"] == "closed");
+    assert!(ok(rr_screen_state(n))["reason"].as_str().unwrap().contains("can't prove it is your Mac"));
+    assert!(server.join().unwrap().is_empty(), "nothing was sent");
+    rr_screen_close(n);
+}
+
+/// The header is written by hand: same names, same number of arguments, same codes.
+#[test]
+fn a_private_key_is_kept_and_goes_with_its_session() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----";
+    let set = |id: &str, key: &str| take(unsafe { rr_session_set_key(s(id), s(key)) }).0;
+    assert_eq!(set("nobody", key), RR_ERROR);
+    let id = ok(unsafe { rr_session_save(s(r#"{"host":"server","protocol":"Ssh"}"#), NONE) })["id"].as_str().unwrap().to_string();
+    let has = || ok(rr_sessions())["sessions"][0]["has_key"].clone();
+    assert!(set(&id, "ssh-ed25519 AAAA") == RR_ERROR && has() == false, "that is the public half");
+    assert!(set(&id, key) == RR_OK && has() == true);
+    assert!(!ok(rr_sessions()).to_string().contains("BEGIN"));
+    assert!(set(&id, " ") == RR_OK && has() == false);
+    set(&id, key);
+    ok(unsafe { rr_session_delete(s(&id)) });
+    assert!(!vault::with(|v| v.has_secret(&key_name(&id))).unwrap());
+}
+
+#[test]
+fn the_header_matches() {
+    let header = include_str!("../ios/Core/rustremote.h");
+    let code = include_str!("ffi.rs");
+    let args = |t: &str| if t.trim().is_empty() || t.trim() == "void" { 0 } else { t.matches(',').count() + 1 };
+    let calls = |t: &str, start: &str| -> std::collections::BTreeMap<String, usize> {
+        t.split(start)
+            .skip(1)
+            .filter_map(|r| {
+                let (name, rest) = r.split_once('(')?;
+                Some((format!("rr_{name}"), args(rest.split_once(')')?.0)))
+            })
+            .collect()
+    };
+    let ours = calls(code, "extern \"C\" fn rr_");
+    let mut theirs = std::collections::BTreeMap::new();
+    for line in header.lines().filter(|l| !l.starts_with("//") && !l.starts_with("typedef")) {
+        theirs.extend(calls(line, " rr_"));
+    }
+    assert!(ours.len() > 30);
+    assert_eq!(ours, theirs);
+    for line in code.lines().filter_map(|l| l.strip_prefix("pub const RR_")) {
+        let (name, value) = line.trim_end_matches(';').split_once(": i32 = ").unwrap();
+        assert!(header.contains(&format!("RR_{name} = {value}")), "{name}");
+    }
+}
+
+#[test]
+fn a_shared_login_only_takes_a_password_for_its_own_name() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let login = store::Credential { id: store::new_id(), name: "Lab".into(), username: "dan".into(), ..Default::default() };
+    let key = secrets::credential_key(&login.id);
+    change(|st| {
+        st.credentials.push(login.clone());
+        Ok(())
+    })
+    .unwrap();
+    secrets::set(&key, "old").unwrap();
+    let session = Session { credential_id: Some(login.id.clone()), ..Session::default() };
+    let typed = |name: &str| Some(Login { username: name.into(), password: zeroize::Zeroizing::new("new".into()) });
+    for (name, kept) in [("eve", "old"), ("dan", "new")] {
+        assert_eq!(login_for(&session, true, typed(name), true).ok().unwrap().username, name);
+        assert_eq!(secrets::get(&key).as_deref(), Some(kept), "{name}");
+    }
+}

@@ -1,0 +1,6 @@
+- Double-click a session to connect, go to it, or end the one on screen. Disconnected or deleted by mistake? One click brings it back.
+- Rename in the list with F2, drag sessions to folders, choose several at once, and use the whole list by keyboard. Favorites and the last ones used are on Home.
+- Give a folder a login, and its sessions use it. "Connect with" uses another login just once. A wrong password is asked for again right away.
+- Type an address in the search box and press Enter to connect without saving.
+- One place to choose how the vault unlocks (Windows Hello or Touch ID, master password, no lock), and a lock button.
+- "Forget this computer's key" when a server was reinstalled, and plainer words everywhere: "login" instead of "credential".

@@ -194,7 +194,7 @@ fn windows_scenario() {
     d.main();
     let id = d.only_window();
     assert_eq!(d.app.active_tab, Some(0));
-    assert_eq!(d.windows[&id].builder.title.as_deref(), Some("mac - RustRemote"));
+    assert_eq!(d.windows[&id].builder.title.as_deref(), Some(format!("mac - {NAME}").as_str()));
     let text = d.window(id, Default::default(), typed("a"));
     assert!(text.contains("Back to a tab") && text.contains("Full screen") && !text.contains("Reconnect"), "{text}");
     assert_eq!(take(&notes), ["drawn in a window", "typed a"]);
@@ -226,11 +226,11 @@ fn windows_scenario() {
     // Locked: no picture, no name, and nothing typed gets through.
     vault::lock().unwrap();
     let text = d.window(id, Default::default(), typed("secret"));
-    assert!(text.contains("RustRemote is locked") && !text.contains("Back to a tab"), "{text}");
+    assert!(text.contains(&format!("{NAME} is locked")) && !text.contains("Back to a tab"), "{text}");
     assert_eq!(take(&notes), ["hidden"]);
     d.main();
     assert!(!d.app.gate.is_unlocked());
-    assert_eq!(d.windows[&id].builder.title.as_deref(), Some("Locked - RustRemote"));
+    assert_eq!(d.windows[&id].builder.title.as_deref(), Some(format!("Locked - {NAME}").as_str()));
     assert!(d.app.store.sessions.is_empty());
     // What was asked just before locking isn't done afterwards.
     find(id).unwrap().borrow_mut().ask = Some(Ask::BackToTab);
@@ -276,12 +276,12 @@ fn windows_scenario() {
     }
     assert!(!take(&other).iter().any(|n| n.contains("disconnected")), "the other one goes on");
 
-    // Double-click in the list ends it, as with a tab.
+    // Disconnecting from the list ends it, as with a tab.
     let notes = d.open("mac3", Protocol::Vnc);
     d.app.change_place(1);
     d.main();
     let s = d.app.tabs[1].session.clone();
-    d.app.apply(super::super::Action::Toggle(s));
+    d.app.apply(super::super::Action::Disconnect(vec![s.id]));
     assert!(take(&notes).ends_with(&["disconnected".into(), "gone".into()]));
     d.main();
     assert!(d.windows.is_empty() && d.app.tabs.len() == 1);
@@ -704,7 +704,7 @@ impl eframe::App for Real {
                 assert!(!cfg!(windows) || (self.drawn.len() == 3 && self.drawn.values().all(|d| d.0 >= 3)));
                 self.heavy = None;
                 #[cfg(target_os = "macos")]
-                crate::app::mac_app::closing_quits();
+                crate::app::quit::for_sure();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 true
             },
@@ -801,3 +801,6 @@ fn with_real_windows() {
 #[cfg(windows)]
 #[path = "win_tests.rs"]
 mod on_windows;
+
+#[path = "more_window_tests.rs"]
+mod more;

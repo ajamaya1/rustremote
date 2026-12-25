@@ -1,13 +1,23 @@
 # The vault
 
-Everything is in one encrypted file. Vault settings are under **Settings → Vault**.
+One encrypted file holds everything, so your passwords stay safe. Its settings are under **Settings → Vault**.
 
 ## Ways to unlock
 
 - **Windows Hello** (Mac: **Touch ID**, or your Mac's login password)
 - **Master password**, or your recovery code
-- **Unlock with Windows** (Mac: **Unlock with this Mac**): no prompt at all while you're signed in. Off by default, because any program running as you could then open the vault. To turn it on, use **Unlock with Windows on this PC ** (Mac: **Unlock with this Mac's keychain **) and enter your master password. On a Mac, macOS may ask once after an update whether the new version may use the keychain.
+- **Unlock with Windows** (Mac: **Unlock with this Mac**): no prompt at all while you're signed in. Off by default, because any program running as you could then open the vault. To turn it on, use **Unlock with Windows on this computer** (Mac: **Unlock with this Mac**) and enter your master password. On a Mac, macOS may ask once after an update whether the new version may use the keychain.
 - **No lock**
+
+To change it, go to **Settings → Vault → How it unlocks on this computer** and pick another one. It works in every direction:
+
+| To | What happens |
+|---|---|
+| **Windows Hello** or **Touch ID** | Confirm with your password, then follow the system's dialog |
+| **A master password** | Choose the new password, then confirm with Windows Hello or Touch ID one last time. Your old password or recovery code stops working, and so do this computer's passkeys |
+| **No lock** | Confirm that it's you |
+
+Leaving **No lock** asks nothing extra.
 
 After 3 wrong passwords, each new try has to wait a bit longer (up to a minute).
 
@@ -15,23 +25,25 @@ After 3 wrong passwords, each new try has to wait a bit longer (up to a minute).
 
 - **Auto-lock after** sets the idle time. It starts at 15 minutes and can be **Never**.
 - **Lock the vault when Windows is locked** (Mac: **when the screen is locked**) is on by default.
-- **Lock now** locks right away.
+- The lock at the top, **Ctrl+L** (Mac: **Cmd+L**) or **Lock now** locks right away.
 
 Sessions that are already open **keep running** while the vault is locked. An edit you haven't saved, also on the Settings page, is saved first.
 
 ## No lock
 
-Turn on **Turn off the vault lock**, then confirm it's you. The file is still encrypted, but opens by itself.
+Pick **No lock** under **How it unlocks on this computer**, then confirm it's you. The file is still encrypted, but opens by itself.
 
 > **The risk:** anyone using this computer while you're signed in, and any program running as you, can use your saved passwords.
 
-It isn't available if a passkey is required, or your company's rules don't allow it.
+It isn't available if a passkey is required, or your organization's policy doesn't allow it.
+
+On a Mac it needs your login keychain. If macOS can't use that, for example because the app was started over SSH, the app says so and the lock stays on.
 
 ## Passkeys
 
 A passkey is another way to open the vault. Under **Windows Hello and passkeys** (Mac: **Touch ID and passkeys**):
 
-- **Windows:** click **Add…** next to **Windows Hello on this PC** (face, fingerprint or PIN) or **iPhone, Android or security key**. For a phone, Windows shows a QR code to scan with its camera. Bluetooth must be on for both. Needs a recent Windows 11.
+- **Windows:** click **Add…** next to **Windows Hello on this computer** (face, fingerprint or PIN) or **iPhone, Android or security key**. For a phone, Windows shows a QR code to scan with its camera. Bluetooth must be on for both. Needs a recent Windows 11.
 - **Mac:** click **Add…** next to **This Mac** (Touch ID or your login password). Phones and security keys aren't supported on the Mac yet.
 
 ### Require the passkey (two-step protection)
@@ -59,3 +71,10 @@ A passkey only works on the computer (or phone or key) it was made with. To move
 3. Click **Change password**.
 
 Copies of the vault you made yourself earlier still open with the old password.
+
+## If it doesn't work
+
+- **Too many wrong passwords:** wait the time shown, then try again.
+- **"This vault was made by a newer version":** [update the app](Updates). The vault is left as it is.
+- **Hello or Touch ID fails:** use your master password or recovery code.
+- **After a Mac update macOS asks to use the keychain:** allow it, or use your password.

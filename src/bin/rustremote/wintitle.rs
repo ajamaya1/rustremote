@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnableMenuItem, GetSystemMenu, GetWindowLongPtrW, IsZoomed, PostMessageW, SetWindowPos, ShowWindow, TrackPopupMenu, GWL_STYLE, HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, MF_BYCOMMAND, MF_ENABLED,
     MF_GRAYED, NCCALCSIZE_PARAMS, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_RESTORE,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_SYSCOMMAND, WS_CAPTION,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_ENDSESSION, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_QUERYENDSESSION, WM_SYSCOMMAND, WS_CAPTION,
 };
 
 const SUBCLASS_ID: usize = 0x5253;
@@ -34,6 +34,7 @@ pub struct Areas {
 }
 
 static AREAS: Mutex<Areas> = Mutex::new(Areas { height: 0, tabs: (0, 0), buttons: 0, maximize: (0, 0), edge: 0 });
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static OVER_MAXIMIZE: AtomicBool = AtomicBool::new(false);
 static CTX: OnceLock<egui::Context> = OnceLock::new();
 
@@ -71,6 +72,11 @@ pub fn set(window: HWND, mut a: Areas) {
 /// offers layouts there).
 pub fn over_maximize() -> bool {
     OVER_MAXIMIZE.load(Ordering::Relaxed)
+}
+
+/// Windows is shutting down or signing out, or an installer needs the app closed.
+pub fn shutting_down() -> bool {
+    SHUTTING_DOWN.load(Ordering::Relaxed)
 }
 
 fn hover(on: bool) {
@@ -149,6 +155,14 @@ unsafe extern "system" fn on_message(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM, 
         WM_NCRBUTTONUP if wp as u32 == HTCAPTION => {
             system_menu(w, x, y);
             return 0;
+        }
+        WM_QUERYENDSESSION => SHUTTING_DOWN.store(true, Ordering::Relaxed),
+        WM_ENDSESSION => {
+            // 0: another program stopped it.
+            SHUTTING_DOWN.store(wp != 0, Ordering::Relaxed);
+            if wp != 0 {
+                crate::place::remember(); // Windows ends the app right after this
+            }
         }
         WM_NCDESTROY => {
             RemoveWindowSubclass(w, Some(on_message), SUBCLASS_ID);
