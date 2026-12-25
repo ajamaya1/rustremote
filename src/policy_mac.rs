@@ -80,7 +80,6 @@ mod tests {
         static kCFBooleanFalse: Ref;
         fn CFNumberCreate(alloc: Ref, kind: isize, v: *const c_void) -> Ref;
         fn CFPreferencesSetAppValue(key: Ref, v: Ref, app: Ref);
-        fn CFPreferencesAppSynchronize(app: Ref) -> u8;
         fn CFRetain(v: Ref) -> Ref;
     }
 
@@ -103,7 +102,8 @@ mod tests {
     /// system but isn't a rule. In a made-up domain, not the app's.
     #[test]
     fn a_users_own_setting_is_no_rule() {
-        let domain = format!("local.rustremote.test{}", std::process::id());
+        // A path, so that the file macOS leaves behind is in the temporary folder.
+        let domain = std::env::temp_dir().join(format!("rustremote-test{}", std::process::id())).display().to_string();
         let (key, app, five) = (Owned::string("MaxAutoLockMinutes").unwrap(), Owned::string(&domain).unwrap(), num(5));
         // SAFETY: valid strings and a number; null removes the value again.
         let seen = unsafe {
@@ -112,14 +112,7 @@ mod tests {
         };
         let rule = forced(&domain, "MaxAutoLockMinutes");
         // SAFETY: as above.
-        unsafe {
-            CFPreferencesSetAppValue(key.0, std::ptr::null(), app.0);
-            CFPreferencesAppSynchronize(app.0);
-        }
-        // macOS leaves an empty file behind.
-        if let Some(home) = std::env::var_os("HOME") {
-            let _ = std::fs::remove_file(std::path::Path::new(&home).join(format!("Library/Preferences/{domain}.plist")));
-        }
+        unsafe { CFPreferencesSetAppValue(key.0, std::ptr::null(), app.0) };
         assert_eq!(seen, Some(5));
         assert_eq!(rule, None);
     }
