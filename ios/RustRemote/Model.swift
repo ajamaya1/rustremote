@@ -159,6 +159,9 @@ extension String {
 
 @MainActor
 enum Device {
+    /// As under its icon: set in Info.plist only.
+    static let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? ""
+
     /// "Face ID", "Touch ID", or the passcode if neither is set up.
     static let unlock: String = {
         let context = LAContext()
@@ -198,9 +201,6 @@ final class Model {
     private(set) var isAskingTailscale = false
     private(set) var isTailscaleOff = false
     let nearby = Nearby()
-    /// The page for linking is open. Stays so while the app locks, since the
-    /// key comes from another app.
-    var linksTailscale = false
     /// Good news, shown for a moment.
     private(set) var notice: String?
     /// Open connections, by session.
@@ -247,13 +247,12 @@ final class Model {
         vault = Self.readState()
         guard isOpen, let all = try? Core.decode(All.self, Core.take(rr_sessions())) else {
             (sessions, logins, tailnet) = ([], [], Tailnet())
-            nearby.refresh()
+            nearby.refresh(known: [])
             return
         }
-        readTailnet()
         sessions = all.sessions.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         logins = all.credentials.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        nearby.refresh()
+        readTailnet()
     }
 
     func create(password: String) async throws {
@@ -388,37 +387,36 @@ final class Model {
         return new
     }
 
-    private func readTailnet() {
-        tailnet = (try? Core.decode(Tailnet.self, Core.take(rr_tailnet_state()))) ?? Tailnet()
-        nearby.refresh()
+    /// The one place where the Tailscale computers in the list are set,
+    /// wherever they come from.
+    func setTailnet(_ new: Tailnet) {
+        tailnet = new
+        nearby.refresh(known: knownHosts)
     }
 
-    /// Keeps the key only if it works. Otherwise returns what to change.
-    func linkTailscale(_ key: String) async -> String? {
-        guard !key.trimmed.isEmpty else { return "There is nothing to paste. Copy the client secret first." }
-        do { try Core.take(Core.with(key) { rr_tailnet_set_key($0) }) } catch { return error.shown }
-        isAskingTailscale = true
-        _ = try? await Core.away { try TailscaleWeb.refresh(byHand: true) }
-        isAskingTailscale = false
-        guard isOpen else { return "The vault was locked. Paste the secret again." }
-        readTailnet()
-        if let problem = tailnet.problem {
-            unlinkTailscale()
-            return problem
-        }
-        isTailscaleOff = !TailscaleWeb.isOn()
-        let news = "Tailscale is linked. \(tailnet.count)"
+    /// What a computer nearby can't be called too, or it would be there twice.
+    private var knownHosts: [String] { sessions.map(\.host) + tailnet.computers.flatMap(\.knownAs) }
+
+    private func readTailnet() {
+        setTailnet((try? Core.decode(Tailnet.self, Core.take(rr_tailnet_state()))) ?? Tailnet())
+    }
+
+    /// The hook for the one-time sign-in (branch `ipad-signin`): shows it, and
+    /// ends in `setTailnet` and `tell`.
+    func signInToTailscale() { message = "Signing in to Tailscale is not in this version yet." }
+
+    func signOutOfTailscale() {
+        attempt { try Core.take(Core.with("") { rr_tailnet_set_key($0) }) }
+    }
+
+    /// Shows good news for a moment.
+    func tell(_ news: String) {
         notice = news
         UIAccessibility.post(notification: .announcement, argument: news)
         Task {
             try? await Task.sleep(for: .seconds(5))
             if notice == news { notice = nil }
         }
-        return nil
-    }
-
-    func unlinkTailscale() {
-        attempt { try Core.take(Core.with("") { rr_tailnet_set_key($0) }) }
     }
 
     /// The core decides whether it is time to.

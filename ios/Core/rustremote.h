@@ -69,7 +69,7 @@ bool rr_answer_add(void *answer, RrStr part);  // only inside RrWeb
 RrReply rr_tailnet_set_key(RrStr key);
 RrReply rr_tailnet_state(void);
 RrReply rr_tailnet_refresh(RrStr own, bool by_hand, RrWeb web, void *context);  // slow
-RrReply rr_nearby(RrStr heard);
+RrReply rr_nearby(RrStr heard, RrStr known);
 
 // Connections that show a screen
 enum { RR_WAKE_STATE = 0, RR_WAKE_PICTURE = 1 };
