@@ -652,3 +652,56 @@ fn corners_speed() {
 #[cfg(target_os = "macos")]
 #[path = "rdp_gfx_tests.rs"]
 mod gfx;
+
+/// The Mac's RDP: characters go as characters, whatever the keyboards are.
+#[test]
+fn a_login_is_typed_into_rdp() {
+    let d = temp_dir();
+    let cert = make_cert(&d.0, "a");
+    let password = crate::store::new_id();
+    let (port, pc, ctx) = (free_port(), Pc::default(), Context::default());
+    let server = TestServer::start(port, &cert, &password, &pc);
+    let mut t = tab(port, "tester", &password, &d.0.join("known.txt"), |_| {});
+    assert_eq!(t.fill_target(), Err(NOT_CONNECTED.to_string()));
+    until(&ctx, &mut t, Some(Answer::Once), "the picture", |t| t.status() == TabStatus::Connected && shows_color(t));
+    until(&ctx, &mut t, None, "what the PC takes", |t| lock(&t.sh.as_ref().unwrap().st).takes_text);
+    let to = t.fill_target().unwrap();
+    assert_eq!(to.way, Way::Characters);
+    let one = |t: &str| Fill::one(t.to_string().into(), false);
+    assert!(t.type_login(one("a\nb"), to.link).is_err());
+    assert_eq!(t.type_login(one("ab"), to.link + 1), Err(LINK_CHANGED.to_string()));
+
+    // Shift is held here: it goes up first.
+    frame(&ctx, &mut t, vec![key(Key::Tab, Key::Tab, true, Modifiers::SHIFT)]);
+    lock(&pc.keys).clear();
+    let long = "Zz9".repeat(50);
+    let secret = format!("P\u{e9}\u{416}\u{1f511}!{long}");
+    t.type_login(Fill::both("me".to_string().into(), secret.clone().into(), true), to.link).unwrap();
+    until(&ctx, &mut t, None, "Enter to arrive", |_| lock(&pc.keys).iter().any(|k| k.contains("Released { code: 28")));
+    let keys = lock(&pc.keys).clone();
+    let typed: Vec<u16> = keys.iter().filter_map(|k| k.strip_prefix("UnicodePressed(")?.strip_suffix(')')?.parse().ok()).collect();
+    assert_eq!(String::from_utf16(&typed).unwrap(), format!("me{secret}"), "{keys:?}");
+    let at = |what: &str| keys.iter().position(|k| k.contains(what)).unwrap_or_else(|| panic!("no {what}: {keys:?}"));
+    assert!(at("Released { code: 42") < at("UnicodePressed"));
+    assert!(at("Synchronize") < at("UnicodePressed"), "Caps Lock off first");
+    assert!(!t.log().join("\n").contains(&long));
+
+    // A PC that doesn't take characters: refused, not guessed.
+    lock(&t.sh.as_ref().unwrap().st).takes_text = false;
+    assert!(t.type_login(one("ab"), to.link).unwrap_err().contains("by hand"));
+    lock(&t.sh.as_ref().unwrap().st).takes_text = true;
+
+    // The link drops and comes back while the person is choosing.
+    drop(server);
+    until(&ctx, &mut t, None, "noticing the lost link", |t| matches!(t.status(), TabStatus::Reconnecting(_)));
+    assert_eq!(t.type_login(one("ab"), to.link), Err(NOT_CONNECTED.to_string()));
+    let _server = TestServer::start(port, &cert, &password, &pc);
+    until(&ctx, &mut t, Some(Answer::Once), "reconnecting", |t| t.status() == TabStatus::Connected && lock(&t.sh.as_ref().unwrap().st).takes_text);
+    lock(&pc.keys).clear();
+    assert_eq!(t.type_login(one("ab"), to.link), Err(LINK_CHANGED.to_string()));
+    for _ in 0..10 {
+        frame(&ctx, &mut t, vec![]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!lock(&pc.keys).iter().any(|k| k.contains("Unicode")));
+}

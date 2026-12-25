@@ -19,7 +19,7 @@ use self::engine::*;
 use crate::theme;
 use crate::launch::{split_user, ResolvedCreds};
 use crate::store::{RdpNetwork, Session};
-use crate::tabs::{behind_dialog, TabHost, TabSession, TabStatus, Wake};
+use crate::tabs::{behind_dialog, TabHost, TabSession, TabStatus, Wake, LINK_CHANGED, NOT_CONNECTED};
 use crate::vnc_tab::{fit_rect, map_pointer, texture_step};
 use anyhow::Result;
 use ironrdp::client::config::Destination;
@@ -30,6 +30,7 @@ use eframe::egui::{
 use ironrdp::client::rdp::RdpInputEvent;
 use ironrdp::input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp::pdu::input::fast_path::FastPathInputEvent;
+use rustremote::fill::{Fill, Press, Target, Way};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -114,6 +115,10 @@ impl Keys {
     fn set(&mut self, (ext, code): (bool, u8), down: bool) {
         let sc = Scancode::from_u8(ext, code);
         self.op(if down { Operation::KeyPressed(sc) } else { Operation::KeyReleased(sc) });
+    }
+    fn tap(&mut self, k: (bool, u8)) {
+        self.set(k, true);
+        self.set(k, false);
     }
     fn unicode(&mut self, s: &str) {
         for c in s.chars() {
@@ -428,6 +433,8 @@ impl RdpTab {
                 deadline: Instant::now() + CONNECT_LIMIT,
                 trusted_once: None,
                 refused: false,
+                link: 0,
+                takes_text: false,
             }),
             screen: Mutex::new(Screen::default()),
             stop: AtomicBool::new(false),
@@ -722,6 +729,42 @@ impl RdpTab {
 }
 
 impl TabSession for RdpTab {
+    fn fill_target(&mut self) -> Result<Target, String> {
+        let Some(sh) = &self.sh else { return Err(NOT_CONNECTED.into()) };
+        let st = lock(&sh.st);
+        if st.status != TabStatus::Connected || st.input.is_none() {
+            return Err(NOT_CONNECTED.into());
+        }
+        if !st.takes_text {
+            return Err("This PC only takes single keys, and a different keyboard layout there could change the password. Type it by hand.".into());
+        }
+        Ok(Target { link: st.link, way: Way::Characters, asks: true })
+    }
+
+    fn type_login(&mut self, fill: Fill, link: u64) -> Result<(), String> {
+        let t = self.fill_target()?;
+        if t.link != link {
+            return Err(LINK_CHANGED.into());
+        }
+        fill.check(t.way)?;
+        if !self.unsent.is_empty() {
+            return Err("The connection is too slow right now, so nothing was typed. Try again.".into());
+        }
+        self.keys.release_all();
+        // Caps Lock off, as at the start of a connection.
+        self.keys.out.push(ironrdp::input::synchronize_event(false, true, false, false));
+        for p in fill.presses() {
+            match p {
+                Press::Char(c) => self.keys.unicode(c.encode_utf8(&mut [0; 4])),
+                Press::Tab => self.keys.tap((false, 0x0f)),
+                Press::Enter => self.keys.tap((false, 0x1c)),
+            }
+        }
+        self.flush();
+        self.focus_requested = false; // focus the screen again
+        Ok(())
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, host: &TabHost) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);

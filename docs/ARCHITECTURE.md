@@ -51,6 +51,8 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `store` | Saved sessions, shared logins, settings; the data folder. |
 | `vault`, `vault_ui` | The encrypted file, and its screens and auto-lock. |
 | `secrets` | Where each password is kept. |
+| `pw_ui`, `app/logins` | Password managers on screen; "Fill login" and connecting with linked logins. |
+| `fill_keys` | Which keys make a text, for the Windows RDP control. |
 | `passkey`, `enclave.swift` | Windows Hello and security keys; Mac Secure Enclave. |
 | `transfer` | Export and import. |
 | `audit` | The security log. |
@@ -60,7 +62,7 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `mac_app`, `macwindow` | The Mac menu and window behaviour. |
 | `wintitle`, `wincursor`, `winsec` | Tabs in the Windows title bar; the remote pointer as a real cursor; permissions and system paths. |
 
-`vendor/ironrdp-rdpsnd-native` is the published crate with Opus off by default.
+`vendor/ironrdp-rdpsnd-native` is the published crate with Opus off by default. `vendor/keepass` is the published crate with limits against hostile files.
 
 ## From click to picture
 

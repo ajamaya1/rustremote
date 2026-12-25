@@ -1,5 +1,5 @@
 //! What the pages of a Windows 365 tab may do, and the small sign-in windows
-//! they open. The same rules as on the Mac (cloudpc_mac.rs).
+//! they open.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -62,11 +62,13 @@ pub(super) unsafe fn set_rules(sh: &Rc<Shared>, c: &ICoreWebView2Controller, mai
     s.SetIsGeneralAutofillEnabled(OFF)?;
     // Edge's own keys (print, find, reload) belong to the Cloud PC.
     s.SetAreBrowserAcceleratorKeysEnabled(OFF)?;
-    // Files dropped on the page would be sent.
-    c.cast::<ICoreWebView2Controller4>()?.SetAllowExternalDrop(OFF)?;
     pages(sh, &v, main)?;
-    wishes(sh, &v)?;
-    files(sh, &v)?;
+    wishes(sh, &v, main)?;
+    if !main {
+        // Files dropped on the page would be sent.
+        c.cast::<ICoreWebView2Controller4>()?.SetAllowExternalDrop(OFF)?;
+        files(sh, &v)?;
+    }
     windows(sh, &v, main)?;
     Ok(v)
 }
@@ -164,7 +166,7 @@ unsafe fn pages(sh: &Rc<Shared>, v: &ICoreWebView2, main: bool) -> Result<()> {
 }
 
 /// Camera, microphone, location and so on.
-unsafe fn wishes(sh: &Rc<Shared>, v: &ICoreWebView2) -> Result<()> {
+unsafe fn wishes(sh: &Rc<Shared>, v: &ICoreWebView2, main: bool) -> Result<()> {
     let mut token = EventRegistrationToken::default();
     let w = Rc::downgrade(sh);
     v.add_PermissionRequested(
@@ -172,7 +174,7 @@ unsafe fn wishes(sh: &Rc<Shared>, v: &ICoreWebView2) -> Result<()> {
             let Some(a) = args else { return Ok(()) };
             let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
             a.PermissionKind(&mut kind)?;
-            let Answer::No(news) = answer(wish(kind)) else { return Ok(()) };
+            let Answer::No(news) = answer(wish(kind), main) else { return Ok(()) };
             a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
             if let Ok(a) = a.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
                 a.SetSavesInProfile(OFF)?; // it is asked again each time, and told again
@@ -200,7 +202,7 @@ unsafe fn wishes(sh: &Rc<Shared>, v: &ICoreWebView2) -> Result<()> {
                 let one = list.GetValueAtIndex(i)?;
                 let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
                 one.PermissionKind(&mut kind)?;
-                if answer(wish(kind)) != Answer::Usual {
+                if answer(wish(kind), true) != Answer::Usual {
                     let from = HSTRING::from(take(|p| one.PermissionOrigin(p)));
                     p2.SetPermissionState(kind, &from, COREWEBVIEW2_PERMISSION_STATE_DEFAULT, &SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(()))))?;
                 }
@@ -211,7 +213,8 @@ unsafe fn wishes(sh: &Rc<Shared>, v: &ICoreWebView2) -> Result<()> {
     Ok(())
 }
 
-/// Nothing is saved from the tab or sent from this computer's files.
+/// Nothing is saved from a sign-in window or sent to it from this computer's
+/// files.
 unsafe fn files(sh: &Rc<Shared>, v: &ICoreWebView2) -> Result<()> {
     let mut token = EventRegistrationToken::default();
     let w = Rc::downgrade(sh);

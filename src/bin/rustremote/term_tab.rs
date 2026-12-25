@@ -15,7 +15,8 @@ use crate::theme;
 use crate::conpty::{self, Pty};
 use crate::launch::{self, ResolvedCreds};
 use crate::store::Session;
-use crate::tabs::{behind_dialog, TabHost, TabSession, TabStatus, Wake};
+use crate::tabs::{behind_dialog, TabHost, TabSession, TabStatus, Wake, LINK_CHANGED, NOT_CONNECTED};
+use rustremote::fill::{Fill, Press, Target, Way};
 use rustremote::{osc_cap::OscCap, NAME};
 
 const SCROLLBACK: usize = 5000;
@@ -135,6 +136,13 @@ pub fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
 pub fn is_password_prompt(line: &str) -> bool {
     let t = line.trim_end().to_lowercase();
     t.ends_with(':') && t.contains("password") && !t.starts_with("debug") && !t.contains("(yes/no")
+}
+
+/// Does the line before the cursor ask for something a login has? Otherwise
+/// what is typed shows on the screen and may stay in the shell's history.
+fn asks_for_login(line: &str) -> bool {
+    let t = line.trim_end().to_lowercase();
+    t.ends_with(':') && ["password", "passphrase", "passcode", "pin", "code", "username", "login", "user"].iter().any(|w| t.contains(w))
 }
 
 /// Bytes for pasting `text` (bracketed if the application enabled it).
@@ -324,6 +332,8 @@ struct Shared {
     stop: AtomicBool,
     /// A line shown above the terminal.
     notice: Mutex<Option<&'static str>>,
+    /// Counts connections, so a login picked for one isn't typed into the next.
+    link: AtomicU64,
     /// Another tab is in front, or the window is minimised.
     hidden: AtomicBool,
     /// When the last redraw for new output is or was due.
@@ -342,6 +352,7 @@ fn shared(cols: u16, rows: u16) -> Arc<Shared> {
         notice: Mutex::new(None),
         hidden: AtomicBool::new(false),
         redraw: Mutex::new(None),
+        link: AtomicU64::new(0),
     })
 }
 
@@ -520,6 +531,7 @@ fn supervise(sh: Arc<Shared>, ctx: Wake, mut cfg: Launch) {
                 return;
             }
         };
+        sh.link.fetch_add(1, Ordering::SeqCst);
         *lock(&sh.pty) = Some(pty.clone());
         if sh.stop.load(Ordering::SeqCst) {
             sh.kill();
@@ -970,7 +982,43 @@ impl Drop for SshTab {
     }
 }
 
+/// What a login is in a terminal: the text itself. `Fill::check` has refused
+/// line breaks and control codes, so nothing in it can act as a command.
+fn login_text(fill: &Fill) -> Vec<u8> {
+    let mut out = String::with_capacity(4 * (rustremote::fill::MAX + 1));
+    for p in fill.presses() {
+        match p {
+            Press::Char(c) => out.push(c),
+            Press::Tab => {} // two values are refused for a terminal
+            Press::Enter => out.push('\r'),
+        }
+    }
+    out.into_bytes()
+}
+
 impl TabSession for SshTab {
+    fn fill_target(&mut self) -> Result<Target, String> {
+        if self.status() != TabStatus::Connected {
+            return Err(NOT_CONNECTED.into());
+        }
+        let p = lock(&self.sh.parser);
+        let (row, col) = p.screen().cursor_position();
+        // Scrolled back, the rows on screen aren't the ones being typed in.
+        let asks = p.screen().scrollback() == 0 && asks_for_login(&p.screen().contents_between(row, 0, row, col));
+        Ok(Target { link: self.sh.link.load(Ordering::SeqCst), way: Way::Terminal, asks })
+    }
+
+    fn type_login(&mut self, fill: Fill, link: u64) -> Result<(), String> {
+        let t = self.fill_target()?;
+        if t.link != link {
+            return Err(LINK_CHANGED.into());
+        }
+        fill.check(t.way)?;
+        self.user_input(login_text(&fill));
+        self.focused_once = false; // focus the terminal again
+        Ok(())
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, host: &TabHost) {
         self.sh.hidden.store(ui.input(|i| i.viewport().minimized) == Some(true), Ordering::SeqCst);
         let font = FontId::monospace(FONT_SIZE);
@@ -1395,6 +1443,49 @@ mod tests {
         tab.send(b"\r".to_vec()); // the link "drops"
         wait_for(&tab, "reconnecting", |s| matches!(s, TabStatus::Reconnecting(_)));
         shows(&tab, "reconnecting in 3 s (attempt 1)");
+    }
+
+    #[test]
+    fn a_login_is_typed_into_a_terminal() {
+        let ctx = egui::Context::default();
+        let one = |t: &str, enter| Fill::one(t.to_string().into(), enter);
+        // Not logged in yet: whose question it is isn't known.
+        let mut tab = fake_ssh("Warning: something", true, &ctx);
+        shows(&tab, "ready");
+        assert_eq!(tab.fill_target(), Err(NOT_CONNECTED.to_string()));
+        assert!(tab.type_login(one("ab", true), 1).is_err());
+        tab.disconnect();
+
+        let mut tab = fake_ssh("Authenticated to h.", true, &ctx);
+        wait_for(&tab, "the login", |s| *s == TabStatus::Connected);
+        shows(&tab, "ready");
+        let t = tab.fill_target().unwrap();
+        assert_eq!((t.way, t.asks), (Way::Terminal, false));
+        for bad in ["a\nb", "a\rb", "\u{1b}[A", "a\u{3}"] {
+            assert!(tab.type_login(one(bad, false), t.link).is_err());
+        }
+        assert_eq!(tab.type_login(one("ab", false), t.link + 1), Err(LINK_CHANGED.to_string()));
+        tab.type_login(one("s3cr\u{e9}t;x", false), t.link).unwrap();
+        shows(&tab, "ready s3cr\u{e9}t;x"); // whole, and Enter wasn't pressed
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(tab.status(), TabStatus::Connected);
+        assert!(!tab.log().join("\n").contains("s3cr"));
+        tab.type_login(one("y", true), t.link).unwrap(); // Enter: the stand-in ends, the link "drops"
+        wait_for(&tab, "reconnecting", |s| matches!(s, TabStatus::Reconnecting(_)));
+        assert_eq!(tab.type_login(one("ab", false), t.link), Err(NOT_CONNECTED.to_string()));
+        wait_for(&tab, "the next connection", |s| *s == TabStatus::Connected);
+        assert_eq!(tab.type_login(one("ab", false), t.link), Err(LINK_CHANGED.to_string()));
+        tab.disconnect();
+    }
+
+    #[test]
+    fn questions_for_a_login() {
+        for yes in ["Password:", "[sudo] password for me: ", "Username: ", "login:", "Enter passphrase for key 'k':", "Verification code: "] {
+            assert!(asks_for_login(yes), "{yes}");
+        }
+        for no in ["", "me@host:~$ ", "PS C:\\> ", "me@host password$", "x:"] {
+            assert!(!asks_for_login(no), "{no}");
+        }
     }
 
     #[test]

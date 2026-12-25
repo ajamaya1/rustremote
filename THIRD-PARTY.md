@@ -36,6 +36,7 @@ SOFTWARE.
 | Package | Licence | Change |
 |---|---|---|
 | `ironrdp-rdpsnd-native` 0.10 (Devolutions, IronRDP) | MIT or Apache-2.0 | Opus is off by default. Licence files are in the folder. |
+| `keepass` 0.18.9 | MIT | Limits on unpacked size and nesting; command-line tools, merging and YubiKey support removed. The licence file is in the folder. |
 
 The `ipad` branch also has a changed `ironrdp-tls` 0.3.2 (MIT or Apache-2.0), so that iOS checks certificates.
 
@@ -52,6 +53,7 @@ Versions are in `Cargo.lock`.
 | `ed25519-dalek`, `x25519-dalek` | Release signature, vault passkeys | BSD-3-Clause |
 | `anyhow`, `serde`, `serde_json`, `flate2`, `socket2`, `libc` | General | MIT or Apache-2.0 |
 | `vt100` | SSH terminal | MIT |
+| `keepass` | Reading KeePass files | MIT |
 | `keyring`, `rfd` | Credential store, file dialogs | MIT or Apache-2.0; `rfd`: MIT |
 | `windows`, `windows-core`, `windows-sys`, `webview2-com` | Windows interfaces, Windows 365 | MIT or Apache-2.0; `webview2-com`: MIT |
 | `ironrdp`, `ironrdp-tls`, `ironrdp-egfx`, `ironrdp-cliprdr-native`, `tokio` | Remote Desktop outside Windows | MIT or Apache-2.0; `tokio`: MIT |

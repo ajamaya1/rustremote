@@ -107,7 +107,7 @@ fn start_with(mac: bool, password: &str, passkey: bool) -> Studio {
     *v.store_mut() = sample();
     v.save().unwrap();
     vault::install(v);
-    let mut s = Studio::new(mac, false, 1.0, vec2(1180.0, 1000.0));
+    let mut s = Studio::new(mac, false, 1.0, vec2(1180.0, 1400.0));
     s.app.shown_tailscale = Some(Net::Absent);
     s.step = 0.02;
     s.wait(0.1);

@@ -7,6 +7,13 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{Context, Rect, Sense, Ui, Vec2, ViewportId};
 
+use rustremote::fill::{Fill, Target};
+
+/// Why nothing is typed into a session that isn't up.
+pub const NOT_CONNECTED: &str = "This session isn't connected.";
+/// The session isn't the one the login was picked for.
+pub const LINK_CHANGED: &str = "The connection dropped in the meantime, so nothing was typed. Try again.";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabStatus {
     Connecting,
@@ -160,6 +167,16 @@ pub trait TabSession {
     fn status(&self) -> TabStatus;
     /// Ends the connection. The tab may still be shown afterwards with Closed status.
     fn disconnect(&mut self);
+    /// Whether a login can be typed into this session right now, and how. The
+    /// error says why not, in the user's words.
+    fn fill_target(&mut self) -> Result<Target, String> {
+        Err("This kind of session can't be filled in from here.".into())
+    }
+    /// Types a login into this session: all of it, or nothing and an error.
+    /// Refuses unless `fill_target` still gives this `link`.
+    fn type_login(&mut self, _: Fill, _link: u64) -> Result<(), String> {
+        self.fill_target().map(|_| ())
+    }
     /// A word about the connection to show beside its state, e.g. "Live video".
     fn note(&self) -> Option<&'static str> {
         None

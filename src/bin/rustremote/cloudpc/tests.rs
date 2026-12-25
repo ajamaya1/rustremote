@@ -61,10 +61,6 @@ fn pump(what: &str, mut done: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
-fn settle() {
-    let t = Instant::now();
-    pump("", || t.elapsed() > Duration::from_millis(400));
-}
 
 /// Runs a script as if the user had clicked; its result must be a text.
 fn js(v: &ICoreWebView2, code: &str) -> String {
@@ -82,16 +78,6 @@ fn js(v: &ICoreWebView2, code: &str) -> String {
     r["result"]["value"].as_str().map_or(r.to_string(), String::from)
 }
 
-/// A real click, as far as the page can tell.
-fn click(v: &ICoreWebView2, x: i32, y: i32) {
-    for kind in ["mousePressed", "mouseReleased"] {
-        let how = serde_json::json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 });
-        let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
-        // SAFETY: a live view on its own thread.
-        unsafe { v.CallDevToolsProtocolMethod(w!("Input.dispatchMouseEvent"), &HSTRING::from(how.to_string()), &done) }.unwrap();
-    }
-}
-
 /// A key press for whoever has the keyboard.
 fn key(k: u16) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, MapVirtualKeyW};
@@ -106,8 +92,7 @@ fn key(k: u16) {
 
 /// A web server without a network: a folder for each address.
 fn sites(v: &ICoreWebView2) {
-    let page = "<a id=h href='http://plain.rustremote.test/'>x</a><a id=d download='x.txt' href='data:text/plain,x'>x</a>\
-                <a id=b href='https://two.rustremote.test/' target=_blank>x</a><input id=f type=file><p>hello</p><input id=t><script>addEventListener('keydown', e => { if (e.key == 'F11') window.f11 = 1 })</script>";
+    let page = "<a id=h href='http://plain.rustremote.test/'>x</a><a id=b href='https://two.rustremote.test/' target=_blank>x</a><input id=f type=file><p>hello</p><input id=t><script>addEventListener('keydown', e => { if (e.key == 'F11') window.f11 = 1 })</script>";
     for (host, html) in [("one", page), ("two", "<p style='margin:300px 0 0'>two</p><input id=f type=file style='position:fixed;left:0;top:0;width:300px;height:100px'>")] {
         let dir = store::data_dir().join(host);
         std::fs::create_dir_all(&dir).unwrap();
@@ -212,15 +197,9 @@ fn rules_for_pages() {
         println!("the keyboard was checked");
     }
 
-    // Unencrypted pages, files and other programs don't open.
+    // Unencrypted pages and other programs don't open.
     js(&v, "document.getElementById('h').click(); ''");
     pump("http is blocked", || notice() == rules::NOT_ENCRYPTED);
-    clear();
-    js(&v, "document.getElementById('d').click(); ''");
-    pump("a download is blocked", || notice() == rules::NO_DOWNLOADS);
-    clear();
-    js(&v, "location.href = 'https://one.rustremote.test/file.zip'; ''");
-    pump("a file is blocked", || notice() == rules::NO_DOWNLOADS);
     clear();
     js(&v, "location.href = 'ms-settings:'; ''");
     pump("another program is blocked", || notice() == rules::NOT_ENCRYPTED);
@@ -228,21 +207,11 @@ fn rules_for_pages() {
     js(&v, "f = document.createElement('iframe'); f.src = 'ms-settings:'; document.body.append(f); ''");
     pump("also from a frame", || notice() == rules::NOT_ENCRYPTED);
 
-    // Camera, microphone, location, notifications.
-    for (what, code, news) in [
-        ("camera", "navigator.mediaDevices.getUserMedia({video:true}).then(() => 'yes', e => e.name)", rules::NO_CAMERA),
-        ("microphone", "navigator.mediaDevices.getUserMedia({audio:true}).then(() => 'yes', e => e.name)", rules::NO_CAMERA),
-        ("location", "new Promise(r => navigator.geolocation.getCurrentPosition(() => r('yes'), e => r('NotAllowedError ' + e.code)))", "Your location can't be used in this tab."),
-    ] {
-        clear();
-        let r = js(&v, code);
-        println!("{what}: {r}");
-        if r == "NotFoundError" {
-            continue; // this computer has none, so nothing is asked
-        }
-        assert!(r.starts_with("NotAllowedError"), "{what}: {r}");
-        assert_eq!(notice(), news);
-    }
+    // Location, notifications and so on.
+    clear();
+    let r = js(&v, "new Promise(r => navigator.geolocation.getCurrentPosition(() => r('yes'), e => r('NotAllowedError ' + e.code)))");
+    assert!(r.starts_with("NotAllowedError"), "location: {r}");
+    assert_eq!(notice(), "Your location can't be used in this tab.");
     type_x();
     clear();
     let r = js(&v, "Notification.requestPermission()");
@@ -255,28 +224,6 @@ fn rules_for_pages() {
     }
     assert_eq!(notice(), "", "nobody asked for these");
 
-    // Choosing a file, also in a frame from another site.
-    for (what, code) in [
-        ("a file box", "document.getElementById('f').click(); ''"),
-        ("a file box of a script", "i = document.createElement('input'); i.type = 'file'; i.click(); ''"),
-    ] {
-        clear();
-        js(&v, code);
-        pump(what, || notice() == rules::NO_UPLOADS);
-    }
-    for how in ["showOpenFilePicker", "showSaveFilePicker", "showDirectoryPicker"] {
-        clear();
-        let r = js(&v, &format!("Promise.race([window.{how}().then(() => 'yes', e => e.name + e.message), new Promise(r => setTimeout(() => r('a window?'), 2000))])"));
-        assert!(r.starts_with("AbortError") && notice() == rules::NO_UPLOADS, "{how}: {r}");
-    }
-    clear();
-    js(&v, "new Promise(r => { f = document.createElement('iframe'); f.src = 'https://two.rustremote.test/index.html'; f.style = 'position:fixed;left:0;top:0;width:500px;height:300px'; f.onload = () => r(''); document.body.append(f) })");
-    settle();
-    click(&v, 40, 20);
-    pump("a file box of another site inside the page", || notice() == rules::NO_UPLOADS);
-    js(&v, "f.remove(); ''");
-    settle();
-    type_x();
     assert_eq!(js(&v, "document.querySelector('p').textContent"), "hello", "still the same page");
     assert_eq!(*tab.sh.url.borrow(), A);
 

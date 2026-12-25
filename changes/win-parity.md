@@ -1,0 +1,4 @@
+- **Windows, full screen:** F11 fills the screen with any session, also Remote Desktop and Windows 365. The bar hides, and comes back when the mouse touches the top edge. Ctrl+Alt+Home goes back to the list.
+- **Windows:** new switch in Settings: Hide from screenshots and screen sharing.
+- **Windows:** the taskbar preview shows nothing of your sessions while the vault is locked.
+- **Windows 365 on Windows:** links to other programs, your location and notifications are blocked. Sign-in windows can't save or send files. Calls and files in the Cloud PC work as before.

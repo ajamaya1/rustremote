@@ -45,6 +45,9 @@
 			<!-- Do not save passwords. -->
 			<key>DisablePasswordSaving</key>
 			<false/>
+			<!-- Turn off password managers and "Fill login". -->
+			<key>DisablePasswordManagers</key>
+			<false/>
 			<!-- Require a valid certificate for RDP. -->
 			<key>RequireValidRdpCertificate</key>
 			<false/>

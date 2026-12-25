@@ -3,7 +3,7 @@
 //! windows has it:
 //!
 //! F11 fills the screen with the session, or goes back; Ctrl+Alt+Home goes to
-//! the Home screen.
+//! the Home screen; Ctrl+Shift+L opens Fill login.
 //!
 //! egui reads the keyboard on the app's own thread, Remote Desktop on one it
 //! makes for each connection: message hooks see their keys first. Edge has processes of its own and asks before it
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F11, VK_HOME, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F11, VK_HOME, VK_L, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, EnumChildWindows, GetAncestor, GetWindowThreadProcessId, IsWindow, SetForegroundWindow, SetWindowTextW, SetWindowsHookExW, UnhookWindowsHookEx, GA_ROOT,
     HC_ACTION, HHOOK, MSG, PM_REMOVE, WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP,
@@ -28,6 +28,8 @@ pub enum AppKey {
     FullScreen,
     /// To the Home screen.
     Home,
+    /// Fill login.
+    Fill,
     /// Not a key: the page in this window filled itself with something, or stopped.
     Full(bool),
 }
@@ -45,6 +47,7 @@ fn which(key: u16, h: Held) -> Option<AppKey> {
     match (key, h.ctrl, h.alt, h.shift, h.win) {
         (VK_F11, false, false, false, false) => Some(AppKey::FullScreen),
         (VK_HOME, true, true, false, false) => Some(AppKey::Home),
+        (VK_L, true, false, true, false) => Some(AppKey::Fill),
         _ => None,
     }
 }
@@ -161,7 +164,7 @@ unsafe extern "system" fn on_key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let m = &mut *(lp as *mut MSG);
         let key = m.wParam as u16;
         match m.message {
-            WM_KEYDOWN | WM_SYSKEYDOWN if key == VK_F11 || key == VK_HOME => {
+            WM_KEYDOWN | WM_SYSKEYDOWN if [VK_F11, VK_HOME, VK_L].contains(&key) => {
                 let window = GetAncestor(m.hwnd, GA_ROOT);
                 let ours = state().windows.contains(&window);
                 if ours && offer(window, key, m.lParam >> 30 & 1 != 0) {
@@ -200,6 +203,8 @@ mod tests {
         let (none, both) = (Held::default(), Held { ctrl: true, alt: true, ..Held::default() });
         assert_eq!(which(VK_F11, none), Some(AppKey::FullScreen));
         assert_eq!(which(VK_HOME, both), Some(AppKey::Home));
+        let fill = Held { ctrl: true, shift: true, ..Held::default() };
+        assert_eq!((which(VK_L, fill), which(VK_L, none), which(VK_L, both)), (Some(AppKey::Fill), None, None));
         for (k, h) in [(VK_F11, both), (VK_F11, Held { shift: true, ..none }), (VK_HOME, none), (VK_HOME, Held { ctrl: true, ..none }), (VK_HOME, Held { shift: true, ..both }), (0x7b, none)] {
             assert_eq!(which(k, h), None, "{k}");
         }

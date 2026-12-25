@@ -78,9 +78,12 @@ pub enum Answer {
     No(Option<&'static str>),
 }
 
+/// `tab`: the Cloud PC itself, not a small sign-in window. It may do what it
+/// may in a browser: calls, and files in and out. Edge asks the user first.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn answer(w: Wish) -> Answer {
+pub fn answer(w: Wish, tab: bool) -> Answer {
     match w {
+        Wish::Camera | Wish::Downloads if tab => Answer::Usual,
         Wish::Camera => Answer::No(Some(NO_CAMERA)),
         Wish::Downloads => Answer::No(Some(NO_DOWNLOADS)),
         Wish::Location => Answer::No(Some("Your location can't be used in this tab.")),
@@ -279,9 +282,10 @@ mod tests {
     #[test]
     fn what_pages_may_use() {
         for (w, news) in [(Wish::Camera, true), (Wish::Location, true), (Wish::Downloads, true), (Wish::Notifications, false), (Wish::Other, false)] {
-            assert!(matches!(answer(w), Answer::No(n) if n.is_some() == news), "{w:?}");
+            assert!(matches!(answer(w, false), Answer::No(n) if n.is_some() == news), "{w:?}");
+            assert_eq!(answer(w, true) == Answer::Usual, matches!(w, Wish::Camera | Wish::Downloads), "{w:?}");
         }
-        assert!([Wish::Clipboard, Wish::Sound].into_iter().all(|w| answer(w) == Answer::Usual));
+        assert!([Wish::Clipboard, Wish::Sound].into_iter().all(|w| answer(w, true) == Answer::Usual && answer(w, false) == Answer::Usual));
     }
 
     #[test]

@@ -164,6 +164,11 @@ impl App {
                 AppKey::FullScreen if self.focus_mode || ready => self.set_focus_mode(!self.focus_mode),
                 AppKey::Full(on) if on != self.focus_mode && (!on || ready) => self.set_focus_mode(on),
                 AppKey::Home if ready => self.go_home(ctx),
+                AppKey::Fill => {
+                    if let Some(i) = self.active_tab {
+                        self.toggle_fill(i);
+                    }
+                }
                 _ => {}
             }
         }
