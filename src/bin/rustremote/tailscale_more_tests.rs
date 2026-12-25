@@ -2,7 +2,6 @@ use super::*;
 
 /// Several computers often share a name ("ubuntu", "localhost").
 #[test]
-#[ignore = "defect: computers with the same name change places at every refresh (tailscale.rs reads peers into a HashMap, tailnet::computers only sorts by online and name)"]
 fn computers_with_the_same_name_keep_their_order_between_refreshes() {
     let peers: serde_json::Map<_, _> = (1..=8)
         .map(|n| (format!("k{n}"), serde_json::json!({"HostName": "ubuntu", "OS": "linux", "Online": true, "TailscaleIPs": [format!("100.64.0.{n}")]})))

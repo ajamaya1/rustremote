@@ -50,10 +50,11 @@ pub struct Facts {
     pub mine: bool,
 }
 
-/// The computers that can be connected to, those online first.
+/// The computers that can be connected to, those online first, then by name and
+/// address: the same order every time, however they arrive.
 pub fn computers(all: impl IntoIterator<Item = Facts>) -> Vec<Computer> {
     let mut v: Vec<Computer> = all.into_iter().filter_map(computer).collect();
-    v.sort_by_cached_key(|c| (!c.online, c.name.to_lowercase()));
+    v.sort_by_cached_key(|c| (!c.online, c.name.to_lowercase(), c.ip.parse::<IpAddr>().ok()));
     v
 }
 
@@ -447,6 +448,21 @@ mod tests {
         assert_eq!(web.seen[0].1, format!("grant_type=client_credentials&scope=devices%3Acore%3Aread&client_id=kFAKECNTRL&client_secret={KEY}"));
         assert_eq!(web.seen[1], (DEVICES_URL.to_string(), String::new(), "tskey-api-fake".to_string()));
         assert!([TOKEN_URL, DEVICES_URL].iter().all(|u| u.starts_with("https://api.tailscale.com/")));
+    }
+
+    #[test]
+    fn the_order_does_not_depend_on_how_they_arrive() {
+        let facts = |ip: &str, name: &str, online| Facts { host_name: name.into(), os: "linux".into(), ips: vec![ip.parse().unwrap()], online, ..Facts::default() };
+        let all = [("100.64.0.10", "ubuntu", true), ("100.64.0.9", "Ubuntu", true), ("100.64.0.2", "ubuntu", false), ("100.64.0.30", "alpha", true)];
+        let want = ["100.64.0.30", "100.64.0.9", "100.64.0.10", "100.64.0.2"];
+        for first in 0..all.len() {
+            let mut turned = all.to_vec();
+            turned.rotate_left(first);
+            for list in [turned.clone(), turned.into_iter().rev().collect()] {
+                let got: Vec<_> = computers(list.into_iter().map(|(ip, n, on)| facts(ip, n, on))).into_iter().map(|c| c.ip).collect();
+                assert_eq!(got, want);
+            }
+        }
     }
 
     #[test]
