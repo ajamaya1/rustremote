@@ -47,7 +47,7 @@ struct Mac {
 /// ports. A Mac has only 127.0.0.1; see `serve` for what happens then.
 fn mac(video: bool) -> Mac {
     let own = TcpListener::bind("127.0.0.2:0").map(|l| ("127.0.0.2", l));
-    let (host, l) = own.unwrap_or_else(|_| ("127.0.0.1", TcpListener::bind("127.0.0.1:0").unwrap()));
+    let (host, l) = own.unwrap_or_else(|_| ("127.0.0.1", TcpListener::bind(std::env::var("RR_STAND_IN").unwrap_or("127.0.0.1:0".into())).unwrap()));
     let port = l.local_addr().unwrap().port();
     let (tx, seen) = channel();
     let lose = Arc::new(AtomicBool::new(false));
@@ -237,7 +237,8 @@ fn stream(socket: UdpSocket, port: u16, theirs: [u8; srtp::KEY], ours: [u8; srtp
 fn stand_in() {
     let mac = mac(true);
     println!("host={} port={}", mac.host, mac.port);
-    std::thread::sleep(Duration::from_secs(60));
+    // RR_STAY: for trying the iPad app in the simulator, until it is stopped.
+    std::thread::sleep(Duration::from_secs(if std::env::var_os("RR_STAY").is_some() { 86_400 } else { 60 }));
 }
 
 /// Grey pictures, where there is no real decoder.

@@ -1,0 +1,48 @@
+#!/bin/sh
+# Walks through the app in the simulator and takes pictures.
+#   run.sh <device id> <RustRemote.app> <script> <folder for pictures>
+# Commands in the script: see walk.m; and here: shot|name, dark, light, away,
+# pick|name (that file, given in $FILE), turn|side or turn|up,
+# finger (a match on the simulated Touch ID), enroll (turn that on).
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+device=$1 app=$2 script=$3 pictures=$4
+id=com.ajamaya.rustremote
+sim() { xcrun simctl "$@" 2>&1 | grep -v "^Install " || true; }
+export WALK_DIR=${TMPDIR:-/tmp}/rustremote-walk-$device
+rm -rf "$WALK_DIR"; mkdir -p "$WALK_DIR" "$pictures"
+cp "$script" "$WALK_DIR/script"; cp "$here/devices.json" "$WALK_DIR/"; [ -z "${FILE:-}" ] || cp "$FILE" "$WALK_DIR/";  : > "$WALK_DIR/walk.log"
+xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.5 -fobjc-arc -dynamiclib -w \
+    -framework UIKit -framework Foundation -framework CoreGraphics -o "$WALK_DIR/walk.dylib" "$here/walk.m"
+sim terminate "$device" $id >/dev/null
+[ -n "${KEEP:-}" ] || sim uninstall "$device" $id
+sim install "$device" "$app"
+# In brackets, so that no other app gets the helper too.
+(
+    export SIMCTL_CHILD_WALK_DIR="$WALK_DIR" SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$WALK_DIR/walk.dylib"
+    sim launch "$device" $id
+)
+n=0
+while [ $n -lt ${LIMIT:-1800} ]; do
+    if [ -f "$WALK_DIR/ask" ]; then
+        ask=$(cat "$WALK_DIR/ask")
+        case "$ask" in
+            shot\|*) sim io "$device" screenshot "$pictures/${ask#shot|}.png" >/dev/null ;;
+            dark|light) sim ui "$device" appearance "$ask" ;;
+            away) # to another app and back; and what the app switcher showed meanwhile
+                sim launch "$device" com.apple.Preferences >/dev/null; sleep 3
+                snap=$(ls -t "$(xcrun simctl get_app_container "$device" $id data 2>/dev/null)"/Library/SplashBoard/Snapshots/*/*.ktx 2>/dev/null | head -1)
+                [ -z "$snap" ] || sips -s format png "$snap" --out "$pictures/app-switcher.png" >/dev/null 2>&1 || true
+                sim launch "$device" $id >/dev/null ;;
+            enroll) sim spawn "$device" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 >/dev/null
+                sim spawn "$device" notifyutil -p com.apple.BiometricKit.enrollmentChanged >/dev/null ;;
+            finger) sim spawn "$device" notifyutil -p com.apple.BiometricKit_Sim.fingerTouch.match ;;
+            *) echo "unknown: $ask" ;;
+        esac
+        rm -f "$WALK_DIR/ask"
+    fi
+    if grep -qE "^(DONE|FAILED)" "$WALK_DIR/walk.log"; then break; fi
+    sleep 0.1; n=$((n + 1))
+done
+cat "$WALK_DIR/walk.log"
+grep -q "^DONE" "$WALK_DIR/walk.log"

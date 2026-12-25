@@ -43,18 +43,18 @@ The bar at the bottom has extra keys and shortcuts. **Trackpad mode** makes your
 
 ## Lists
 
-- **Nearby** shows computers on your Wi-Fi. Windows PCs don't announce themselves.
+- **Nearby** shows computers on your Wi-Fi by itself. Macs show with Screen Sharing or Remote Login on. Windows PCs don't announce themselves.
+- A computer from Nearby never gets a saved password by itself. **Save in my list** keeps it for next time.
 - **Shared logins** (gear): one name and password for several sessions.
 - Hold a session to **Connect**, **Duplicate** or **Delete**.
 
 ## Tailscale
 
-1. Choose **Link Tailscale…**.
-2. **Open the page** and sign in.
-3. Choose **Credential**, then **OAuth**. Under **Devices**, tick **Read** for **Core**, nothing else. Choose **Generate credential**.
-4. Copy the client secret, come back and paste it.
+The list always has a **Tailscale** section. Signing in from the app is being added; until then the section can't show your computers.
 
-The secret can only read your computer list. It stays in your vault. To connect, Tailscale must be on, on the iPad. **Unlink** is under Settings → **Tailscale**.
+Once it works: online and offline computers are listed, one tap connects, and pulling the list down looks again.
+
+A computer you saved with its Tailscale address works today, with the Tailscale app on.
 
 ## SSH keys
 
@@ -67,7 +67,6 @@ Windows 365, export, separate windows, company rules, and quick connect.
 ## If it doesn't work
 
 - **Nothing nearby:** tap **Allow Local Network in Settings to see computers nearby**.
-- **Tailscale is off on this iPad:** turn it on in the Tailscale app.
-- **This isn't a Tailscale client secret:** copy the one that starts with `tskey-client-`.
+- **Tailscale is off on this iPad:** turn it on in the Tailscale app. **Hide** removes the line.
 - **No live video: this iPad can't show it:** the normal mode is used.
 - **That was wrong. Try again.:** check the name and password.

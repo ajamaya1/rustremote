@@ -268,7 +268,7 @@ fn receive(c: &Control, mut srtp: srtp::Receiver, out: std::sync::mpsc::SyncSend
         }
         if now - measured >= Duration::from_secs(1) {
             measured = now;
-            if let Some(rtt) = crate::viewer::link_rtt(&c.tcp) {
+            if let Some(rtt) = crate::connect::link_rtt(&c.tcp) {
                 c.shared.rtt_us.store(rtt.as_micros() as u64, Ordering::Relaxed);
             }
         }
