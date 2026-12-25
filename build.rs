@@ -13,9 +13,10 @@ fn main() {
     }
 }
 
-/// Compiles the small Swift file that talks to the Secure Enclave.
+/// Compiles the small Swift file that talks to the Secure Enclave. (Xcode does
+/// that for the iPad app, which it is part of.)
 fn enclave() {
-    let src = "src/bin/rustremote/enclave.swift";
+    let src = "src/enclave.swift";
     println!("cargo:rerun-if-changed={src}");
     let out = std::env::var("OUT_DIR").unwrap();
     let arch = if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") { "x86_64" } else { "arm64" };
@@ -31,7 +32,9 @@ fn enclave() {
     };
     let sdk = ask(&["--show-sdk-path"]).join("usr/lib/swift");
     let toolchain = ask(&["--find", "swiftc"]).join("../../lib/swift/macosx");
-    println!("cargo:rustc-link-arg-bin=rustremote={out}/librrenclave.a");
-    println!("cargo:rustc-link-arg-bin=rustremote=-L{}", sdk.display());
-    println!("cargo:rustc-link-arg-bin=rustremote=-L{}", toolchain.display());
+    println!("cargo:rustc-link-search=native={out}");
+    println!("cargo:rustc-link-lib=static=rrenclave");
+    // Swift's own libraries, which that one asks for.
+    println!("cargo:rustc-link-search=native={}", sdk.display());
+    println!("cargo:rustc-link-search=native={}", toolchain.display());
 }

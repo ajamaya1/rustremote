@@ -1,0 +1,97 @@
+wait|Make your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Make vault
+wait|Not now
+tap|Not now
+wait|No sessions yet
+tap|New session
+wait|Cancel
+tap|Mac mini
+type|Office PC
+tap|Name or address
+type|127.0.0.1
+hide
+sleep|0.6
+tap|Type
+sleep|1
+tap|Windows (RDP)
+sleep|1
+tap|Folder
+sleep|1
+tap|New folder
+sleep|1
+type|Work
+tap|Add
+sleep|1
+tap|More
+sleep|0.6
+tap|Port
+sleep|0.4
+delete|4
+type|3399
+hide
+sleep|0.5
+shot|import-01-new
+tap|Save
+sleep|1.5
+tap|Duplicate
+sleep|1.5
+shot|import-02-copy
+tap|Search
+sleep|1
+type|copy
+sleep|1
+shot|import-04-search
+tap|Delete
+sleep|1
+shot|import-05-delete
+tap|Delete
+sleep|1.5
+shot|import-06-deleted
+tap|Close
+sleep|1
+tap|Close
+sleep|1.5
+tap|Settings
+sleep|1.5
+shot|import-07-settings
+tap|New login
+sleep|1
+shot|import-08-new-login
+tap|Cancel
+sleep|1
+tap|Tailscale
+sleep|1.5
+shot|import-09-tailscale
+tap|Settings
+sleep|1.5
+tap|Import from your computer
+pick|walk.rrexport
+wait|Password of the file
+tap|Password of the file
+type|purple ladder seventeen
+hide
+sleep|0.5
+shot|import-10-import
+tap|Open
+wait|Add
+sleep|1
+shot|import-11-found
+tap|Add
+sleep|1.5
+tap|Done
+sleep|1.5
+shot|import-12-imported
+turn|side
+sleep|2
+shot|import-13-side
+narrow
+sleep|2
+shot|import-14-narrow
+narrow|off
+sleep|1
+turn|up
+sleep|2

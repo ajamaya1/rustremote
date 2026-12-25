@@ -42,17 +42,16 @@ fn server(key: PublicKey) -> u16 {
     l.set_nonblocking(true).unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        let config = Arc::new(server::Config {
-            keys: vec![PrivateKey::random(&mut safe_rng(), Algorithm::Ed25519).unwrap()],
-            auth_rejection_time: Duration::ZERO,
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![PrivateKey::random(&mut safe_rng(), Algorithm::Ed25519).unwrap()];
+        config.auth_rejection_time = Duration::ZERO;
+        let config = Arc::new(config);
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let l = tokio::net::TcpListener::from_std(l).unwrap();
             while let Ok((s, _)) = l.accept().await {
                 let (config, door) = (config.clone(), Door(key.clone()));
                 tokio::spawn(async move {
-                    if let Ok(s) = server::start_stream(config, s, door).await {
+                    if let Ok((_, s)) = server::start_stream(config, s, door).await {
                         let _ = s.await;
                     }
                 });
@@ -67,7 +66,9 @@ fn ssh(s: &Session, user: &str, agent: &Agent) -> (String, String) {
     let c = ResolvedCreds { username: user.into(), domain: String::new(), password: String::new() };
     let mut args = launch::ssh_args(s, &c);
     agent.fit(&mut args);
-    let out = Command::new(launch::find_ssh().unwrap()).args(&args).stdin(Stdio::null()).output().unwrap();
+    let mut run = Command::new(launch::find_ssh().unwrap());
+    launch::no_console(&mut run);
+    let out = run.args(&args).stdin(Stdio::null()).output().unwrap();
     (String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into())
 }
 

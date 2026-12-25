@@ -1,0 +1,4 @@
+module RustRemoteCore {
+    header "rustremote.h"
+    export *
+}

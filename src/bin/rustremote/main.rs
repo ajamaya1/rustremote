@@ -4,7 +4,6 @@
 
 mod announce;
 mod app;
-mod audit;
 #[cfg(any(windows, target_os = "macos"))]
 mod cloud_rules;
 #[cfg(any(windows, target_os = "macos"))]
@@ -14,28 +13,22 @@ mod cloudpc;
 mod conpty;
 mod fonts;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod known_server;
 mod launch;
 #[cfg(target_os = "macos")]
 mod macwindow;
 mod nearby;
-mod passkey;
 #[cfg(any(windows, target_os = "macos"))]
 mod place;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
-mod secrets;
 mod ssh_agent;
 mod ssh_key_ui;
-mod store;
 mod sync_ui;
-mod sync_vault;
 mod tabs;
 mod tailscale;
 mod theme;
 mod transfer;
 mod update;
-mod vault;
 mod vault_ui;
 mod term_tab;
 mod vnc_tab;
@@ -45,13 +38,14 @@ mod winrdp;
 mod wincursor;
 #[cfg(windows)]
 mod wintitle;
-mod winsec;
 
 use anyhow::{bail, Context, Result};
 use eframe::egui;
 use rustremote::rfb::{self, FixedCredentials};
 use rustremote::tuning::Quality;
 use rustremote::{session, viewer};
+// Shared with the iPad app; here so that `crate::vault` and the like still work.
+use rustremote::{audit, passkey, secrets, store, sync_vault, vault, winsec};
 
 fn main() {
     winsec::harden_process();

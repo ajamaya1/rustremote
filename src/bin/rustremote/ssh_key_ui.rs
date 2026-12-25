@@ -14,18 +14,12 @@ pub struct KeyBox {
     of: String,
     /// A file that needs its passphrase first.
     locked: Option<Zeroizing<String>>,
-    passphrase: String,
+    passphrase: Zeroizing<String>,
     show_passphrase: bool,
     removing: bool,
     message: Option<(String, bool)>,
     /// Read again after each change of the vault.
     seen: Option<(u64, Option<Result<Shown, Refused>>)>,
-}
-
-impl Drop for KeyBox {
-    fn drop(&mut self) {
-        self.passphrase.zeroize();
-    }
 }
 
 impl KeyBox {
@@ -180,10 +174,10 @@ mod tests {
         b.add("not a key");
         assert!(b.message.as_ref().unwrap().1 && b.locked.is_none());
         b.locked = Some(Zeroizing::new("x".into()));
-        b.passphrase = "typed".into();
+        *b.passphrase = "typed".into();
         b.keep(Err(Refused::WrongPassphrase), "");
         assert!(b.locked.is_some() && b.passphrase.is_empty(), "it can be typed again");
-        b.passphrase = "typed".into();
+        *b.passphrase = "typed".into();
         b.keep(Err(Refused::NotAKey), "");
         assert!(b.locked.is_none() && b.passphrase.is_empty());
     }

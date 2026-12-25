@@ -216,7 +216,10 @@ mod tests {
             std::fs::create_dir(&dir).unwrap();
             let make = |name: &str, args: &[&str]| {
                 let file = dir.join(name);
-                assert!(std::process::Command::new(keygen).args(["-q", "-C", "test-only", "-f"]).arg(&file).args(args).status().unwrap().success());
+                let mut run = std::process::Command::new(keygen);
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(&mut run, 0x0800_0000); // no console window
+                assert!(run.args(["-q", "-C", "test-only", "-f"]).arg(&file).args(args).status().unwrap().success());
                 std::fs::read_to_string(file).unwrap()
             };
             let m = Made {

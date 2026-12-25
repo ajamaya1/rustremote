@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use rustremote::sync::service::Around;
-use rustremote::tailnet::{self, Computer, Facts, Kind};
+use rustremote::tailnet::{self, Computer, Facts};
 use serde::Deserialize;
 
 use crate::store::{Protocol, Session};
@@ -110,16 +110,6 @@ impl Peer {
 impl From<Computer> for Device {
     fn from(c: Computer) -> Self {
         Device { name: c.name, known_as: c.known_as, ip: c.ip, protocol: c.kind.into(), online: c.online, mine: c.mine }
-    }
-}
-
-impl From<Kind> for Protocol {
-    fn from(k: Kind) -> Self {
-        match k {
-            Kind::Vnc => Protocol::Vnc,
-            Kind::Rdp => Protocol::Rdp,
-            Kind::Ssh => Protocol::Ssh,
-        }
     }
 }
 

@@ -26,6 +26,10 @@ Needs macOS 12 or newer, on **Apple silicon** (M1 and later). There is no ready-
 
 When macOS asks whether the app may find devices on your local network, choose **Allow**.
 
+## iPad
+
+The iPad app is still being tested, so there is nothing to download yet. See [iPad app](iPad).
+
 ## Uninstall
 
 - **Windows:** Settings → Apps → Installed apps → uninstall it.
