@@ -8,8 +8,11 @@ mod audit;
 mod cloudpc;
 #[cfg_attr(not(windows), path = "pty_unix.rs")]
 mod conpty;
+mod fonts;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
+#[cfg(target_os = "macos")]
+mod macwindow;
 mod passkey;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
@@ -17,6 +20,7 @@ mod secrets;
 mod store;
 mod tabs;
 mod tailscale;
+mod theme;
 mod transfer;
 mod update;
 mod vault;
@@ -27,6 +31,8 @@ mod vnc_tab;
 mod winrdp;
 #[cfg(windows)]
 mod wincursor;
+#[cfg(windows)]
+mod wintitle;
 mod winsec;
 
 use anyhow::{bail, Context, Result};
@@ -84,9 +90,10 @@ fn main() {
         Ok(icon) => eframe::NativeOptions { viewport: options.viewport.with_icon(icon), ..options },
         Err(_) => options,
     };
-    // Keep the app's own icon in the Dock instead of the toolkit's.
+    // Keep the app's own icon in the Dock instead of the toolkit's. The session
+    // list goes up to the top of the window, around its three buttons.
     #[cfg(target_os = "macos")]
-    let options = eframe::NativeOptions { viewport: options.viewport.with_icon(egui::IconData::default()), ..options };
+    let options = eframe::NativeOptions { viewport: options.viewport.with_icon(egui::IconData::default()).with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false), ..options };
     if let Err(e) = eframe::run_native("RustRemote", options, Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
         eprintln!("RustRemote failed to start: {e}");
     }

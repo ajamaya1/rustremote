@@ -11,6 +11,7 @@ use anyhow::{anyhow, Result};
 use eframe::egui::{self, vec2, Color32, Event, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Stroke};
 use zeroize::Zeroizing;
 
+use crate::theme;
 use crate::conpty::{self, Pty};
 use crate::launch::{self, ResolvedCreds};
 use crate::store::Session;
@@ -25,8 +26,7 @@ const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
 const MAX_LOG: usize = 200;
 const PAD: f32 = 4.0;
 const FONT_SIZE: f32 = 14.0;
-const DEF_FG: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xcc);
-const DEF_BG: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1c);
+use crate::theme::term::{BACK as DEF_BG, TEXT as DEF_FG};
 const INITIAL_SIZE: (u16, u16) = (120, 30);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -281,29 +281,8 @@ fn sel_order(a: (u16, u16), b: (u16, u16)) -> ((u16, u16), (u16, u16)) {
 }
 
 fn idx_color(i: u8) -> Color32 {
-    const BASE: [(u8, u8, u8); 16] = [
-        (0x1c, 0x1c, 0x1c),
-        (0xcd, 0x31, 0x31),
-        (0x0d, 0xbc, 0x79),
-        (0xe5, 0xe5, 0x10),
-        (0x24, 0x72, 0xc8),
-        (0xbc, 0x3f, 0xbc),
-        (0x11, 0xa8, 0xcd),
-        (0xe5, 0xe5, 0xe5),
-        (0x66, 0x66, 0x66),
-        (0xf1, 0x4c, 0x4c),
-        (0x23, 0xd1, 0x8b),
-        (0xf5, 0xf5, 0x43),
-        (0x3b, 0x8e, 0xea),
-        (0xd6, 0x70, 0xd6),
-        (0x29, 0xb8, 0xdb),
-        (0xff, 0xff, 0xff),
-    ];
     match i {
-        0..=15 => {
-            let (r, g, b) = BASE[i as usize];
-            Color32::from_rgb(r, g, b)
-        }
+        0..=15 => theme::term::NAMED[i as usize],
         16..=231 => {
             let v = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
             let n = i - 16;
@@ -895,7 +874,7 @@ impl SshTab {
                     painter.rect_filled(
                         Rect::from_min_size(Pos2::new(x, y), vec2((e - s + 1) as f32 * cw, ch)),
                         0.0,
-                        Color32::from_rgba_unmultiplied(80, 140, 255, 90),
+                        theme::term::selection(),
                     );
                 }
             }
@@ -905,7 +884,7 @@ impl SshTab {
             let (cr, cc) = screen.cursor_position();
             let r = Rect::from_min_size(Pos2::new(origin.x + cc as f32 * cw, origin.y + cr as f32 * ch), vec2(cw, ch));
             if focused {
-                painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(230, 230, 230, 170));
+                painter.rect_filled(r, 0.0, theme::term::cursor());
             } else {
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, DEF_FG), egui::StrokeKind::Inside);
             }
@@ -918,7 +897,7 @@ impl SshTab {
             let total = (len + srows as usize) as f32;
             let h = (rect.height() * srows as f32 / total).max(16.0);
             let top = rect.top() + (rect.height() - h) * (1.0 - off as f32 / len as f32);
-            painter.rect_filled(Rect::from_min_size(Pos2::new(rect.right() - 6.0, top), vec2(4.0, h)), 2.0, Color32::from_white_alpha(70));
+            painter.rect_filled(Rect::from_min_size(Pos2::new(rect.right() - 6.0, top), vec2(4.0, h)), 2.0, theme::term::SCROLL);
         }
     }
 }
@@ -935,7 +914,7 @@ impl TabSession for SshTab {
         let font = FontId::monospace(FONT_SIZE);
         let (cw, ch) = ui.fonts(|f| (f.glyph_width(&font, 'M').max(1.0), f.row_height(&font).max(1.0)));
         if let Some(n) = *lock(&self.sh.notice) {
-            ui.label(egui::RichText::new(n).color(ui.visuals().warn_fg_color));
+            theme::bar(ui, |ui| theme::warn(ui, n));
         }
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());

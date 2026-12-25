@@ -22,6 +22,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN};
 
+use crate::theme;
 use crate::store::{self, Session};
 use crate::tabs::{TabHost, TabSession, TabStatus};
 
@@ -171,28 +172,28 @@ impl CloudTab {
     }
 
     fn toolbar(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        theme::tool_row(ui, |ui| {
             let view = self.sh.view();
             ui.add_enabled_ui(view.is_some(), |ui| {
                 // SAFETY: plain calls on a live object, on its own thread.
                 unsafe {
-                    if ui.small_button("← Back").clicked() {
+                    if theme::icon_button(ui, theme::Icon::Back, "Back", false).clicked() {
                         let _ = view.as_ref().map(|v| v.GoBack());
                     }
-                    if ui.small_button("⟳ Reload").clicked() {
+                    if theme::icon_button(ui, theme::Icon::Sync, "Load the page again", false).clicked() {
                         let _ = view.as_ref().map(|v| v.Reload());
                     }
-                    if ui.small_button("My Cloud PCs").clicked() {
+                    if theme::tool(ui, false, "My Cloud PCs").clicked() {
                         let _ = view.as_ref().map(|v| v.Navigate(&HSTRING::from(HOME)));
                     }
                 }
             });
-            ui.separator();
+            theme::tool_gap(ui);
             // Shown so that nobody types a password into the wrong site.
-            ui.label(egui::RichText::new(format!("🔒 {}", host_of(&self.sh.url.borrow()))).strong());
+            theme::icon(ui, theme::Icon::Lock);
+            ui.label(host_of(&self.sh.url.borrow())).on_hover_text("The site you are on");
             if self.private {
-                ui.weak("Private: you sign in each time");
+                theme::small(ui, "Private: you sign in each time");
             }
         });
     }
@@ -380,7 +381,7 @@ impl TabSession for CloudTab {
             ui.centered_and_justified(|ui| ui.label(msg));
             return;
         }
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| self.toolbar(ui));
+        self.toolbar(ui);
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, egui::Sense::hover());
         let px = |v: f32| (v * host.pixels_per_point).round() as i32;
@@ -407,7 +408,7 @@ impl TabSession for CloudTab {
                 self.set_visible(true);
             }
             None => {
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Opening Windows 365 ...", egui::FontId::proportional(16.0), ui.visuals().text_color());
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Opening Windows 365…", egui::FontId::proportional(16.0), ui.visuals().text_color());
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
         }

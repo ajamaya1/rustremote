@@ -4,6 +4,7 @@
 //! A background thread owns the connection and keeps a copy of the remote
 //! screen; the tab draws it and sends input.
 
+use crate::theme;
 use crate::audit;
 use crate::launch::{split_user, ResolvedCreds};
 use crate::store::{RdpNetwork, RdpOptions, Session};
@@ -1109,35 +1110,28 @@ impl RdpTab {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, status: &TabStatus) {
-        ui.horizontal(|ui| {
-            if *status == TabStatus::Connected {
-                ui.menu_button("Send keys", |ui| {
-                    const DEL: (bool, u8) = (true, 0x53);
-                    let list: [(&str, &[(bool, u8)]); 8] = [
-                        ("Ctrl+Alt+Del", &[CTRL, ALT, DEL]),
-                        ("Windows key", &[WIN]),
-                        ("Switch window (Alt+Tab)", &[ALT, (false, 0x0f)]),
-                        ("Close window (Alt+F4)", &[ALT, (false, 0x3e)]),
-                        ("Show desktop (Win+D)", &[WIN, (false, 0x20)]),
-                        ("Lock (Win+L)", &[WIN, (false, 0x26)]),
-                        ("Task Manager (Ctrl+Shift+Esc)", &[CTRL, SHIFT, (false, 0x01)]),
-                        ("Screenshot (Win+Shift+S)", &[WIN, SHIFT, (false, 0x1f)]),
-                    ];
-                    for (label, keys) in list {
-                        if ui.button(label).clicked() {
-                            self.keys.combo(keys);
-                            self.focus_requested = false; // back to the session
-                            ui.close_menu();
-                        }
+        if *status != TabStatus::Connected {
+            return;
+        }
+        theme::tool_row(ui, |ui| {
+            ui.menu_button("Send keys", |ui| {
+                const DEL: (bool, u8) = (true, 0x53);
+                let list: [(&str, &[(bool, u8)]); 8] = [
+                    ("Ctrl+Alt+Del", &[CTRL, ALT, DEL]),
+                    ("Windows key", &[WIN]),
+                    ("Switch window (Alt+Tab)", &[ALT, (false, 0x0f)]),
+                    ("Close window (Alt+F4)", &[ALT, (false, 0x3e)]),
+                    ("Show desktop (Win+D)", &[WIN, (false, 0x20)]),
+                    ("Lock (Win+L)", &[WIN, (false, 0x26)]),
+                    ("Task Manager (Ctrl+Shift+Esc)", &[CTRL, SHIFT, (false, 0x01)]),
+                    ("Screenshot (Win+Shift+S)", &[WIN, SHIFT, (false, 0x1f)]),
+                ];
+                for (label, keys) in list {
+                    if theme::menu_item(ui, label) {
+                        self.keys.combo(keys);
+                        self.focus_requested = false; // back to the session
                     }
-                });
-                ui.separator();
-            }
-            ui.weak(match status {
-                TabStatus::Connecting => "Connecting...".to_string(),
-                TabStatus::Connected => format!("Connected - {}", self.name),
-                TabStatus::Reconnecting(_) => "Reconnecting...".to_string(),
-                TabStatus::Closed(_) => "Disconnected".to_string(),
+                }
             });
         });
     }
@@ -1150,7 +1144,7 @@ impl RdpTab {
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area), |ui| {
             egui::Frame::popup(ui.style()).inner_margin(16.0).show(ui, |ui| {
                 if ask.changed {
-                    ui.label(RichText::new("⚠ This PC's certificate has CHANGED").color(Color32::from_rgb(255, 120, 110)).strong().size(17.0));
+                    ui.label(RichText::new("This PC's certificate has CHANGED").color(theme::of(ui.ctx()).bad).font(theme::strong_font(ui.ctx(), 17.0)));
                     ui.add_space(6.0);
                     ui.label(format!(
                         "{} showed a different certificate than the one you trusted. Windows renews it every few months, but this can \
@@ -1158,7 +1152,7 @@ impl RdpTab {
                         ask.endpoint
                     ));
                 } else {
-                    ui.label(RichText::new("Do you trust this PC?").strong().size(17.0));
+                    ui.label(RichText::new("Do you trust this PC?").font(theme::strong_font(ui.ctx(), 17.0)));
                     ui.add_space(6.0);
                     ui.label(format!(
                         "The identity of {} can't be verified, which is normal for a PC that isn't managed by a company. \
@@ -1167,18 +1161,18 @@ impl RdpTab {
                     ));
                 }
                 ui.add_space(6.0);
-                ui.weak("Certificate fingerprint (SHA-256):");
+                theme::quiet(ui, "Certificate fingerprint (SHA-256):");
                 ui.add(egui::Label::new(RichText::new(&ask.fingerprint).monospace().size(11.0)).wrap());
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if theme::button(ui, theme::Kind::Normal, "Cancel").clicked() {
                         let _ = ask.reply.send(Answer::No);
                     }
-                    if ui.button("Connect once").clicked() {
+                    if theme::button(ui, theme::Kind::Normal, "Connect once").clicked() {
                         let _ = ask.reply.send(Answer::Once);
                     }
                     let always = if ask.changed { "Trust the new certificate" } else { "Connect and remember" };
-                    if ui.button(always).clicked() {
+                    if theme::button(ui, theme::Kind::Normal, always).clicked() {
                         let _ = ask.reply.send(Answer::Always);
                     }
                 });
@@ -1189,10 +1183,10 @@ impl RdpTab {
 
     fn message(ui: &egui::Ui, rect: Rect, text: &str, sub: Option<&str>) {
         let p = ui.painter_at(rect);
-        let r = p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(18.0), Color32::WHITE);
+        let r = p.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(18.0), theme::REMOTE_TEXT);
         if let Some(sub) = sub {
-            let g = p.layout(sub.to_string(), FontId::proportional(14.0), Color32::LIGHT_GRAY, (rect.width() - 40.0).clamp(100.0, 700.0));
-            p.galley(Pos2::new(rect.center().x - g.size().x / 2.0, r.bottom() + 8.0), g, Color32::LIGHT_GRAY);
+            let g = p.layout(sub.to_string(), FontId::proportional(14.0), theme::REMOTE_TEXT2, (rect.width() - 40.0).clamp(100.0, 700.0));
+            p.galley(Pos2::new(rect.center().x - g.size().x / 2.0, r.bottom() + 8.0), g, theme::REMOTE_TEXT2);
         }
     }
 
@@ -1274,7 +1268,7 @@ impl TabSession for RdpTab {
         let status = self.status();
         self.toolbar(ui, &status);
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        ui.painter_at(rect).rect_filled(rect, 0.0, Color32::BLACK);
+        ui.painter_at(rect).rect_filled(rect, 0.0, theme::REMOTE);
 
         let mut want = remote_size(rect.size(), host.pixels_per_point, self.slow);
         if let Some((w, h)) = self.fixed {
@@ -1302,10 +1296,10 @@ impl TabSession for RdpTab {
         let (mut img, scale) = fit_rect(rect, fb.0, fb.1, ppp, self.slow || self.fixed.is_some());
         img = img.translate((img.min.to_vec2() * ppp).round() / ppp - img.min.to_vec2());
         let full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        ui.painter_at(rect).image(tex.id(), img, full, Color32::WHITE);
+        ui.painter_at(rect).image(tex.id(), img, full, theme::AS_IS);
 
         if status != TabStatus::Connected {
-            ui.painter_at(rect).rect_filled(rect, 0.0, Color32::from_black_alpha(170));
+            ui.painter_at(rect).rect_filled(rect, 0.0, theme::REMOTE_SHADE);
             match &status {
                 TabStatus::Closed(e) => Self::message(ui, rect, "Disconnected", e.as_deref()),
                 TabStatus::Reconnecting(why) => Self::message(ui, rect, "Reconnecting…", Some(why)),
@@ -1345,7 +1339,7 @@ impl TabSession for RdpTab {
         if hovered {
             if let (Some(c), Some(pos)) = (&self.cursor, ui.input(|i| i.pointer.latest_pos())) {
                 ctx.set_cursor_icon(CursorIcon::None);
-                ui.painter_at(rect).image(c.tex.id(), Rect::from_min_size(pos - c.hot * scale, c.size * scale), full, Color32::WHITE);
+                ui.painter_at(rect).image(c.tex.id(), Rect::from_min_size(pos - c.hot * scale, c.size * scale), full, theme::AS_IS);
             } else if self.hide_cursor {
                 ctx.set_cursor_icon(CursorIcon::None);
             }

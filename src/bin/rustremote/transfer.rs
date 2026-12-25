@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use anyhow::{bail, Context as _, Result};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui;
 use zeroize::Zeroizing;
 
 use crate::vault::{self, Import, KdfParams, MIN_PASSWORD_LEN};
+use crate::theme::{self, Button, Kind};
 use crate::vault_ui::as_code;
 use crate::{audit, store};
 
@@ -51,6 +52,8 @@ pub struct Transfer {
     error: Option<String>,
     /// Where the running export goes, and whether it includes passwords.
     saved: Option<(PathBuf, bool)>,
+    /// Show the passwords being typed.
+    shown: bool,
 }
 
 /// Checks the master password, then writes the encrypted file.
@@ -127,8 +130,9 @@ fn poll<T>(rx: &Receiver<Result<T, String>>) -> Option<Result<T, String>> {
     }
 }
 
-fn secret_field(ui: &mut egui::Ui, text: &mut Secret, hint: &str) -> egui::Response {
-    ui.add(egui::TextEdit::singleline(&mut **text).password(true).hint_text(hint).desired_width(320.0))
+fn secret_field(ui: &mut egui::Ui, text: &mut Secret, name: &str, shown: &mut bool) -> egui::Response {
+    theme::above(ui, name);
+    theme::password(ui, text, name, "", f32::INFINITY, shown)
 }
 
 impl Transfer {
@@ -136,27 +140,33 @@ impl Transfer {
         self.step.is_some()
     }
 
-    /// The two buttons on the settings page.
+    #[cfg(test)]
+    pub fn pretend_export(&mut self) {
+        self.step = Some(Step::Export(ExportForm { with_passwords: true, ..Default::default() }));
+    }
+
+    /// The two rows on the settings page.
     pub fn buttons(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(12.0);
-        ui.strong("Back up or move to another computer");
-        ui.separator();
-        ui.label("Saves your sessions, credentials and passwords to one encrypted file that also opens on a Mac or another PC.");
+        theme::section(ui, "Back up or move to another computer");
         let blocked = rustremote::policy::get().no_export;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!blocked, egui::Button::new("Export...")).on_disabled_hover_text("Turned off by your organization.").clicked() {
-                self.error = None;
+        theme::row(ui, "Export", "Saves your sessions, credentials and passwords to one encrypted file that also opens on a Mac or another PC.", 110.0, |ui| {
+            if ui.add_enabled(!blocked, Button::new(Kind::Normal, "Export…")).on_disabled_hover_text("Turned off by your organization.").clicked() {
+                (self.error, self.shown) = (None, false);
                 self.step = Some(Step::Export(ExportForm { with_passwords: true, ..Default::default() }));
             }
-            if ui.button("Import...").clicked() {
-                self.error = None;
+        });
+        theme::line(ui);
+        theme::row(ui, "Import", "From an export, or a copy of another vault.", 110.0, |ui| {
+            if theme::button(ui, Kind::Normal, "Import…").clicked() {
+                (self.error, self.shown) = (None, false);
                 self.pick = Some(Pick::Open);
             }
         });
+        theme::line(ui);
     }
 
     /// Draws the dialogs. Returns a message once an import has changed the vault.
-    pub fn show(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> Option<String> {
+    pub fn show(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) -> Option<String> {
         if let Some(p) = self.pick.take() {
             self.file_dialog(p, ctx, frame);
         }
@@ -164,76 +174,64 @@ impl Transfer {
         let mut step = self.step.take()?;
         let (mut close, mut next, mut done) = (false, None, None);
         let title = if matches!(step, Step::Export(_) | Step::Exporting(..) | Step::Exported(..)) { "Export" } else { "Import" };
-        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(430.0);
+        theme::dialog(ctx, title, 430.0, |ui| {
             let busy = matches!(step, Step::Exporting(..) | Step::Opening(..));
             match &mut step {
                 Step::Export(f) | Step::Exporting(f, _) => {
                     ui.add_enabled_ui(!busy, |ui| {
-                        ui.checkbox(&mut f.with_passwords, "Include saved passwords");
-                        ui.add_space(6.0);
-                        ui.label("Confirm it's you:");
-                        secret_field(ui, &mut f.master, "Master password");
-                        ui.add_space(6.0);
+                        theme::check(ui, &mut f.with_passwords, "Include saved passwords");
+                        secret_field(ui, &mut f.master, "Your master password, to confirm it's you", &mut self.shown);
+                        ui.add_space(8.0);
                         ui.label("Choose a password for the export file. You'll need it when you import.");
-                        secret_field(ui, &mut f.pw, &format!("Export password (min {MIN_PASSWORD_LEN} characters)"));
-                        secret_field(ui, &mut f.pw2, "Confirm export password");
+                        secret_field(ui, &mut f.pw, &format!("Export password (at least {MIN_PASSWORD_LEN} characters)"), &mut self.shown);
+                        secret_field(ui, &mut f.pw2, "Confirm export password", &mut self.shown);
                     });
-                    ui.weak("It can be the same as your master password. Nobody can recover it.");
+                    theme::small(ui, "It can be the same as your master password. Nobody can recover it.");
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(!busy, egui::Button::new("Choose file and export...")).clicked() {
+                    if busy {
+                        theme::working(ui, "Encrypting…");
+                    } else {
+                        let (go, cancel) = theme::answers(ui, "Choose file and export…", true);
+                        close = cancel;
+                        if go {
                             self.error = check_form(f).err().map(|e| e.to_string());
                             if self.error.is_none() {
                                 self.pick = Some(Pick::Save);
                             }
                         }
-                        close = ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked();
-                        if busy {
-                            ui.spinner();
-                            ui.label("Encrypting...");
-                        }
-                    });
+                    }
                 }
                 Step::Exported(path, passwords) => {
-                    ui.label(RichText::new("Export saved").strong());
-                    ui.label(path.display().to_string());
-                    ui.add_space(6.0);
+                    theme::announce(&ui.label("Export saved."));
+                    theme::quiet(ui, path.display().to_string());
                     ui.label("On the other computer: install RustRemote, create a vault, then choose Settings, Import.");
                     if *passwords {
-                        ui.weak("The file contains your passwords, encrypted. Delete it once you no longer need it.");
+                        theme::small(ui, "The file contains your passwords, encrypted. Delete it once you no longer need it.");
                     }
                     ui.add_space(8.0);
-                    close = ui.button("Done").clicked();
+                    close = theme::button(ui, Kind::Main, "Done").clicked();
                 }
                 Step::ImportPassword(path, pw, code) => {
-                    ui.label(path.display().to_string());
-                    ui.add_space(6.0);
-                    let r = secret_field(ui, pw, "Export password (or the master password of a copied vault)");
+                    theme::quiet(ui, path.display().to_string());
+                    let r = secret_field(ui, pw, "Export password (or the master password of a copied vault)", &mut self.shown);
                     let mut enter = r.lost_focus();
                     if let Some(code) = code {
-                        enter |= secret_field(ui, code, "\"Require the passkey\" recovery code").lost_focus();
+                        enter |= secret_field(ui, code, "\"Require the passkey\" recovery code", &mut self.shown).lost_focus();
                     }
                     let enter = enter && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if pw.is_empty() && self.error.is_none() {
+                    if pw.is_empty() && self.error.is_none() && ui.memory(|m| m.focused().is_none()) {
                         r.request_focus();
                     }
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if (ui.button("Open").clicked() || enter) && !pw.is_empty() {
-                            self.error = None;
-                            let (p, pw, code) = (path.clone(), pw.clone(), code.clone());
-                            next = Some(Step::Opening(path.clone(), code.is_some(), run(ctx, move || read_export(&p, &pw, code.as_ref().map(|c| c.as_str())))));
-                        }
-                        close = ui.button("Cancel").clicked();
-                    });
+                    let (go, cancel) = theme::answers(ui, "Open", true);
+                    if (go || enter) && !pw.is_empty() {
+                        self.error = None;
+                        let (p, pw, code) = (path.clone(), pw.clone(), code.clone());
+                        next = Some(Step::Opening(path.clone(), code.is_some(), run(ctx, move || read_export(&p, &pw, code.as_ref().map(|c| c.as_str())))));
+                    }
+                    close = cancel;
                 }
-                Step::Opening(..) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Decrypting...");
-                    });
-                }
+                Step::Opening(..) => theme::working(ui, "Decrypting…"),
                 Step::Review(import, replace) => {
                     let Some(c) = vault::with(|v| v.compare(import)) else {
                         close = true;
@@ -246,36 +244,32 @@ impl Transfer {
                     if c.existing > 0 {
                         ui.add_space(6.0);
                         ui.label(format!("{} already in this vault:", if c.existing == 1 { "1 item is".into() } else { format!("{} items are", c.existing) }));
-                        ui.radio_value(replace, false, "Keep what's in this vault");
-                        ui.radio_value(replace, true, "Replace it with what's in the file");
+                        theme::radio(ui, replace, false, "Keep what's in this vault");
+                        theme::radio(ui, replace, true, "Replace it with what's in the file");
                     }
                     if c.extra_args > 0 {
                         ui.add_space(6.0);
-                        ui.colored_label(
-                            Color32::from_rgb(230, 170, 60),
-                            format!("{} extra command-line arguments, which can run programs on this computer. Only import a file you trust.", if c.extra_args == 1 { "1 session has".into() } else { format!("{} sessions have", c.extra_args) }),
-                        );
+                        theme::warn(ui, format!("{} extra command-line arguments, which can run programs on this computer. Only import a file you trust.", if c.extra_args == 1 { "1 session has".into() } else { format!("{} sessions have", c.extra_args) }));
                     }
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Import").strong()).clicked() {
-                            match vault::with(|v| v.merge(import, *replace)) {
-                                Some(Ok(m)) => {
-                                    audit::log("vault.imported", &format!("sessions={} credentials={} passwords={}", m.sessions, m.credentials, m.passwords));
-                                    done = Some(format!("Imported {}, {} and {}.", count(m.sessions, "session"), count(m.credentials, "credential"), count(m.passwords, "password")));
-                                    close = true;
-                                }
-                                Some(Err(e)) => self.error = Some(format!("{e:#}")),
-                                None => close = true,
+                    let (go, cancel) = theme::answers(ui, "Import", true);
+                    close = cancel;
+                    if go {
+                        match vault::with(|v| v.merge(import, *replace)) {
+                            Some(Ok(m)) => {
+                                audit::log("vault.imported", &format!("sessions={} credentials={} passwords={}", m.sessions, m.credentials, m.passwords));
+                                done = Some(format!("Imported {}, {} and {}.", count(m.sessions, "session"), count(m.credentials, "credential"), count(m.passwords, "password")));
+                                close = true;
                             }
+                            Some(Err(e)) => self.error = Some(format!("{e:#}")),
+                            None => close = true,
                         }
-                        close |= ui.button("Cancel").clicked();
-                    });
+                    }
                 }
             }
             if let Some(e) = &self.error {
                 ui.add_space(6.0);
-                ui.colored_label(Color32::from_rgb(235, 90, 90), e);
+                theme::result(ui, e, true);
             }
         });
         if !close {
@@ -311,8 +305,9 @@ impl Transfer {
         };
     }
 
-    fn file_dialog(&mut self, what: Pick, ctx: &egui::Context, frame: &eframe::Frame) {
-        let d = rfd::FileDialog::new().set_parent(frame);
+    fn file_dialog(&mut self, what: Pick, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
+        let d = rfd::FileDialog::new();
+        let d = if let Some(f) = frame { d.set_parent(f) } else { d };
         match what {
             Pick::Open => {
                 let picked = d.set_title("Import from").add_filter("RustRemote export or vault", &[EXT, "rrv", "bak"]).add_filter("All files", &["*"]).pick_file();

@@ -31,6 +31,10 @@ pub trait TabSession {
     fn status(&self) -> TabStatus;
     /// Ends the connection. The tab may still be shown afterwards with Closed status.
     fn disconnect(&mut self);
+    /// A word about the connection to show beside its state, e.g. "Live video".
+    fn note(&self) -> Option<&'static str> {
+        None
+    }
     /// Recent log lines for the log window.
     fn log(&self) -> Vec<String> {
         Vec::new()
