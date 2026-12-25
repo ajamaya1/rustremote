@@ -1,8 +1,8 @@
 #!/bin/sh
 # Walks through the app in the simulator and takes pictures.
 #   run.sh <device id> <RustRemote.app> <script> <folder for pictures>
-# Commands in the script: see walk.m; and here: shot|name, dark, light, home,
-# open, finger (a match on a simulated Touch ID).
+# Commands in the script: see walk.m; and here: shot|name, dark, light, away,
+# finger (a match on the simulated Touch ID), enroll (turn that on).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 device=$1 app=$2 script=$3 pictures=$4
@@ -24,7 +24,13 @@ while [ $n -lt ${LIMIT:-1800} ]; do
         case "$ask" in
             shot\|*) sim io "$device" screenshot "$pictures/${ask#shot|}.png" >/dev/null ;;
             dark|light) sim ui "$device" appearance "$ask" ;;
-            home) sim launch "$device" com.apple.Preferences >/dev/null ;;
+            away) # to another app and back; and what the app switcher showed meanwhile
+                sim launch "$device" com.apple.Preferences >/dev/null; sleep 3
+                snap=$(ls -t "$(xcrun simctl get_app_container "$device" $id data 2>/dev/null)"/Library/SplashBoard/Snapshots/*/*.ktx 2>/dev/null | head -1)
+                [ -z "$snap" ] || sips -s format png "$snap" --out "$pictures/app-switcher.png" >/dev/null 2>&1 || true
+                sim launch "$device" $id >/dev/null ;;
+            enroll) sim spawn "$device" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 >/dev/null
+                sim spawn "$device" notifyutil -p com.apple.BiometricKit.enrollmentChanged >/dev/null ;;
             finger) sim spawn "$device" notifyutil -p com.apple.BiometricKit_Sim.fingerTouch.match ;;
             *) echo "unknown: $ask" ;;
         esac

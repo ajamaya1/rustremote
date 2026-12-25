@@ -16,7 +16,6 @@ tap|Mac mini
 type|Test Mac
 tap|Name or address
 type|127.0.0.1
-shot|phone-04-new-session
 hide
 sleep|0.6
 tap|More
@@ -25,22 +24,55 @@ tap|Port
 sleep|0.4
 delete|4
 type|5999
+hide
 sleep|0.5
-shot|phone-05-port
+shot|phone-04-new-session
 tap|Save
-sleep|1
-names
-shot|phone-06-saved
+sleep|1.5
+shot|phone-05-saved
 tap|Connect
 wait|Remember
-sleep|0.6
-shot|phone-07-login
+sleep|0.8
 tap|User name
 type|someone
 tap|Password
 type|test-login
-shot|phone-08-login-filled
+shot|phone-06-login
 tap|Connect
-sleep|3
-names
-shot|phone-09-connected
+wait|Show keyboard
+sleep|2
+shot|phone-07-connected
+# one finger, two fingers, two fingers down the page, apart
+touch|0.05|0.5|0.45|0.5|0.45
+sleep|0.5
+touch|0.08|0.4|0.45|0.4|0.45|0.55|0.45|0.55|0.45
+sleep|0.5
+touch|0.4|0.4|0.5|0.4|0.4|0.55|0.5|0.55|0.4
+sleep|1
+shot|phone-08-touched
+touch|0.4|0.45|0.45|0.2|0.45|0.55|0.45|0.8|0.45
+sleep|1
+shot|phone-09-zoomed
+tap|Show keyboard
+sleep|1
+type|hi
+sleep|0.5
+shot|phone-10-keyboard
+tap|Command
+type|c
+sleep|0.5
+tap|Hide keyboard
+sleep|1
+away
+wait|Unlock your vault
+sleep|0.5
+shot|phone-11-locked
+tap|Master password
+type|walkthrough only
+tap|Unlock
+wait|Show keyboard
+sleep|2
+shot|phone-12-back
+dark
+sleep|1
+shot|phone-13-dark
