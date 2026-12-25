@@ -55,6 +55,8 @@ pub mod vault;
 pub mod winsec;
 
 #[cfg(test)]
+mod sample_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 
