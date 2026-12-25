@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The list on the left, the chosen session on the right. On a phone one after
-/// the other.
+/// The list on the left, the chosen session on the right. In a narrow
+/// window one after the other.
 struct Home: View {
     @Environment(Model.self) private var model
     @State private var columns = NavigationSplitViewVisibility.all
@@ -152,8 +152,8 @@ struct SessionList: View {
         .accessibilityElement(children: .combine)
         .accessibilityValue(connection.map { Optional($0.state.status).words } ?? "Not connected")
         .tag(s.id)
-        // Beside the list there is room to choose first. On a phone a tap
-        // opens the session at once, so there is nothing to tap twice.
+        // Beside the list there is room to choose first. In a narrow
+        // window a tap opens the session at once: nothing to tap twice.
         .modifier(DoubleTap(isOn: width == .regular) { model.toggle(s) })
         .contextMenu {
             Button(connection == nil ? "Connect" : "Disconnect", systemImage: connection == nil ? "play" : "stop") { model.toggle(s) }

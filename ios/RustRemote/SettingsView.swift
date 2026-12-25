@@ -44,7 +44,7 @@ struct SettingsView: View {
                 } footer: { Text("In the app on your computer, choose Export. Then save the file to iCloud Drive, or send it here with AirDrop.") }
                 Section {
                     LabeledContent("Version", value: "\(info("CFBundleShortVersionString")) (\(info("CFBundleVersion")))")
-                } footer: { Text("Not on \(Device.name) yet: Windows 365 and live video.") }
+                } footer: { Text("Not on iPad yet: Windows 365.") }
             }
             .scrollContentBackground(.hidden).background(Look.side)
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
@@ -117,7 +117,7 @@ private struct TailscaleSettings: View {
                     .foregroundStyle(Look.ink2)
                     SecureField("Client secret", text: $key).secret().softField().submitLabel(.done).onSubmit(save)
                     Button("Save", action: save).buttonStyle(MainButton()).disabled(key.trimmed.isEmpty)
-                    Text("Tailscale must also be on, on this \(Device.name), to connect to them.").font(.footnote).foregroundStyle(Look.ink2)
+                    Text("Tailscale must also be on, on this iPad, to connect to them.").font(.footnote).foregroundStyle(Look.ink2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(24)

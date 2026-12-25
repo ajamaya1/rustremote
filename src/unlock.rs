@@ -1,5 +1,5 @@
 //! Opening a vault or an export with what someone typed: recovery codes may be
-//! typed loosely, and wrong passwords have to wait. For the iPhone and iPad
+//! typed loosely, and wrong passwords have to wait. For the iPad
 //! app; the desktop's lock screen (vault_ui.rs) still has its own copy.
 
 use std::path::Path;

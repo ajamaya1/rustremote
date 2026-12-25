@@ -1,6 +1,6 @@
 # Import and export
 
-Back up, or move to another computer (Windows or Mac). Find both under **⚙ Settings → Back up or move to another computer**.
+Back up, or move to another computer (Windows or Mac). Find both under **Settings → Back up or move to another computer**.
 
 ## Export
 
@@ -15,7 +15,7 @@ Delete the file when you no longer need it.
 ## Import
 
 1. On the other computer, install RustRemote and create a vault.
-2. Go to **⚙ Settings** and click **Import...**.
+2. Go to **Settings** and click **Import...**.
 3. Choose the file and type its password.
 4. You see what's inside. If some items already exist, choose **Keep what's in this vault** or **Replace it with what's in the file**.
 5. Click **Import**.

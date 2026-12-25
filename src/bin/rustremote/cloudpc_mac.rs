@@ -410,8 +410,9 @@ define_class!(
     struct WebView;
 
     impl WebView {
-        /// The app has no Edit menu, which is what normally makes Cmd+C, Cmd+V
-        /// and so on work in a page. The page itself still gets the keys first.
+        /// The Edit menu's shortcuts are off while a session is in front (see
+        /// `rustremote::mac_menu`), and they normally make Cmd+C, Cmd+V and so on
+        /// work in a page. The page itself still gets the keys first.
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, event: &NSEvent) -> Bool {
             // SAFETY: NSView's own method, with the event it gave us.
@@ -595,12 +596,12 @@ impl TabSession for CloudTab {
             ui.centered_and_justified(|ui| ui.label(msg));
             return;
         }
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| self.toolbar(ui));
+        self.toolbar(ui);
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, egui::Sense::hover());
         if !self.started && !self.private && rules::is_wiping(&self.id) {
             finish_forgetting();
-            rules::waiting(ui, rect, "Removing the earlier sign-in ...");
+            rules::waiting(ui, rect, "Removing the earlier sign-in…");
             return;
         }
         // SAFETY: the main window's own view, which outlives its tabs; egui

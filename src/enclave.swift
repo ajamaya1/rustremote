@@ -1,5 +1,5 @@
 // Secure Enclave keys for passkey.rs (CryptoKit has no C interface). Built by
-// build.rs for the Mac, and by Xcode as part of the iPhone and iPad app.
+// build.rs for the Mac, and by Xcode as part of the iPad app.
 // An id is: length of the enclave's key blob (2 bytes), the blob, and a public
 // key, and a checksum. The blob only works in the Secure Enclave that made it.
 import CryptoKit

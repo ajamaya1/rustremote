@@ -191,9 +191,12 @@ struct Fields: View {
                     .onChange(of: session.port) { _, p in session.port = min(max(p, 1), 65535) }
             }
             if session.protocol == .vnc {
+                option("Live video", "For Macs with Apple silicon. Needs your Mac user name. Off: the standard mode.", $session.vnc.live)
                 option("Only watch", "Your touches and keys are not sent.", $session.vnc.viewOnly)
                 option("Share the clipboard", nil, $session.vnc.clipboard)
-                option("Allow the old login", "For older Macs. It can't check that it really is your Mac.", $session.vnc.allowOldLogin)
+                if !session.vnc.live {
+                    option("Allow the old login", "For older Macs. It can't check that it really is your Mac.", $session.vnc.allowOldLogin)
+                }
                 option("Allow addresses on the internet", "Without a VPN others could read along.", $session.vnc.allowPublic)
             }
             if session.protocol == .rdp {

@@ -1,4 +1,4 @@
-//! What a connection offers the iPhone and iPad app, whatever its protocol.
+//! What a connection offers the iPad app, whatever its protocol.
 //! `ffi.rs` calls it; `rdp.rs` and `ssh.rs` fit the two engines to it. (VNC is
 //! older and is in `ffi.rs` itself.)
 

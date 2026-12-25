@@ -47,10 +47,13 @@ pub struct Session {
     pub events: Receiver<Event>,
 }
 
-/// How long to keep retrying after a drop before giving up.
 /// Live video logs in with a Mac account.
 pub const NEEDS_USER: &str = "live video needs your Mac user name: add it to the session (Edit), or untick Live video";
 
+/// Trying again won't change that.
+const CANT_RUN: &str = "can't run on this computer";
+
+/// How long to keep retrying after a drop before giving up.
 pub const RETRY_FOR: Duration = Duration::from_secs(600);
 
 /// A connector that reconnects with fixed credentials. `live`: only live
@@ -71,7 +74,7 @@ pub fn connector_with(host: String, port: u16, username: String, password: Strin
         connect::check_peer(&s, allow_public)?;
         if live {
             anyhow::ensure!(!username.is_empty(), "{NEEDS_USER}");
-            let make = hp::usable().map_err(|why| anyhow::anyhow!("live video can't run on this PC: {why}"))?;
+            let make = hp::usable().map_err(|why| anyhow::anyhow!("live video {CANT_RUN}: {why}"))?;
             let c = hp::connect_within(s, &username, &password, format!("{host}:{port}"), make, &limit)?;
             let (quality, tuning) = Quality::Lan.resolve(c.rtt);
             let info = ServerInfo { width: c.size.0, height: c.size.1, name: c.name.clone(), rtt: c.rtt, quality, tuning, live: true, note: None };
@@ -189,7 +192,7 @@ fn retry(conn: &Connector, shared: &Shared) -> Result<(Link, ServerInfo)> {
             Err(e) => {
                 let msg = format!("{e:#}");
                 // A rejected password won't fix itself.
-                if msg.contains("authentication") || msg.contains("security check") || msg.contains(hp::REJECTED) || msg.contains(NEEDS_USER) || msg.contains("can't run on this PC") || start.elapsed() > RETRY_FOR {
+                if msg.contains("authentication") || msg.contains("security check") || msg.contains(hp::REJECTED) || msg.contains(NEEDS_USER) || msg.contains(CANT_RUN) || start.elapsed() > RETRY_FOR {
                     return Err(e);
                 }
                 eprintln!("Reconnect attempt failed: {msg}");

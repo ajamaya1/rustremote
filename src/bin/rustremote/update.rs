@@ -280,7 +280,7 @@ pub fn signed_hash(sums: &[u8], sig: &[u8], key: &[u8; 32], name: &str) -> Resul
     let key = VerifyingKey::from_bytes(key).context("bad release key")?;
     key.verify_strict(sums, &Signature::from_bytes(&sig))
         .ok()
-        .context("the release signature is not valid: this download didn't come from RustRemote's release key, so it was not installed")?;
+        .with_context(|| format!("the release signature is not valid: this download didn't come from {}'s release key, so it was not installed", rustremote::NAME))?;
     let text = std::str::from_utf8(sums).context("SHA256SUMS.txt is damaged")?;
     for line in text.lines() {
         let Some((hex, file)) = line.trim().split_once(char::is_whitespace) else { continue };

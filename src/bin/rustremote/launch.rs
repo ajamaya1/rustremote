@@ -15,7 +15,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::store::{Protocol, RdpEngine, RdpNetwork, Session, Settings, SshOptions};
 use crate::winrdp;
-use rustremote::policy::Policies;
+use rustremote::{policy::Policies, NAME};
 
 const MAX_LOG_LINES: usize = 500;
 
@@ -226,7 +226,7 @@ fn spawn(mut cmd: Command, stdin_data: Zeroizing<String>, s: &Session) -> Result
 pub fn launch_vnc(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
     // The separate window only has the standard mode, which doesn't encrypt the
     // screen. Never use it instead of the one asked for.
-    if cfg!(windows) && s.vnc.live {
+    if s.vnc.live {
         bail!("Live video only works in tabs, so nothing was sent. Turn on opening sessions in tabs (Settings), or turn Live video off for this session.");
     }
     let exe = std::env::current_exe().context("locating rustremote.exe")?;
@@ -234,7 +234,7 @@ pub fn launch_vnc(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
     cmd.arg("--vnc-viewer")
         .args(["--host", &s.host])
         .args(["--port", &s.port.to_string()])
-        .args(["--title", &format!("{} - RustRemote", s.name)]);
+        .args(["--title", &format!("{} - {NAME}", s.name)]);
     if !c.username.is_empty() {
         cmd.args(["--user", &c.username]);
     }
@@ -894,7 +894,7 @@ fn window_script(title: &str, line: &str, auto: &str, stop: &str, log: &str, sta
     // Full paths: cmd would take a program from the current folder or PATH first.
     let tool = |n: &str| batch_quote(&crate::winsec::system32().join(n).to_string_lossy());
     let (timeout, findstr) = (tool("timeout.exe")?, tool("findstr.exe")?);
-    let notice = notice.map_or(String::new(), |n| format!("echo [RustRemote] {n}\r\n"));
+    let notice = notice.map_or(String::new(), |n| format!("echo [{NAME}] {n}\r\n"));
     // Only a session that was working reconnects; if ssh can't tell, any may.
     let up = u8::from(!login_known);
     Ok(format!(
@@ -923,23 +923,23 @@ fn window_script(title: &str, line: &str, auto: &str, stop: &str, log: &str, sta
          set /a w=n*3\r\n\
          if %w% gtr 30 set w=30\r\n\
          echo.\r\n\
-         echo [RustRemote] Connection failed or lost. Reconnecting in %w% seconds (attempt %n%, Ctrl+C to stop)...\r\n\
+         echo [{NAME}] Connection failed or lost. Reconnecting in %w% seconds (attempt %n%, Ctrl+C to stop)...\r\n\
          {timeout} /t %w% /nobreak >nul\r\n\
          goto loop\r\n\
          :never\r\n\
          echo.\r\n\
-         echo [RustRemote] Never got connected, so not trying again.\r\n\
+         echo [{NAME}] Never got connected, so not trying again.\r\n\
          goto done\r\n\
          :hostkey\r\n\
          echo.\r\n\
-         echo [RustRemote] This server's host key has changed or was not accepted. Not reconnecting.\r\n\
+         echo [{NAME}] This server's host key has changed or was not accepted. Not reconnecting.\r\n\
          goto done\r\n\
          :refused\r\n\
          echo.\r\n\
-         echo [RustRemote] Login refused: check the username, password or key. Not trying again, so the account isn't locked.\r\n\
+         echo [{NAME}] Login refused: check the username, password or key. Not trying again, so the account isn't locked.\r\n\
          :done\r\n\
          echo.\r\n\
-         echo [RustRemote] SSH ended (exit code %rc%).\r\n\
+         echo [{NAME}] SSH ended (exit code %rc%).\r\n\
          pause\r\n"
     ))
 }
@@ -960,7 +960,7 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
         r if r.proxied => (None, Some(PROXY_NOTICE)),
         r => (Some(r), None),
     };
-    let title = format!("{} - RustRemote SSH", s.name).replace(['&', '|', '<', '>', '^', '%', '"'], " ");
+    let title = format!("{} - {NAME} SSH", s.name).replace(['&', '|', '<', '>', '^', '%', '"'], " ");
     let auto = if s.ssh.auto_reconnect { "1" } else { "0" };
     let dir = ssh_temp_dir();
     std::fs::create_dir_all(&dir)?;
@@ -1222,12 +1222,10 @@ mod security_tests {
 
     #[test]
     fn live_video_never_falls_back_to_a_separate_window() {
-        if cfg!(windows) {
-            let mut s = Session { host: "mac.invalid".into(), ..Session::default() };
-            s.vnc.live = true;
-            let e = launch_vnc(&s, &creds("me", "x")).err().expect("refused").to_string();
-            assert!(e.contains("nothing was sent"), "{e}");
-        }
+        let mut s = Session { host: "mac.invalid".into(), ..Session::default() };
+        s.vnc.live = true;
+        let e = launch_vnc(&s, &creds("me", "x")).err().expect("refused").to_string();
+        assert!(e.contains("nothing was sent"), "{e}");
     }
 
     #[test]

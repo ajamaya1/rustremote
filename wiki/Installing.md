@@ -28,6 +28,10 @@ The extra steps are needed because the app is only signed "ad hoc", not with an 
 
 The first time you connect to a computer on your own network, macOS asks whether RustRemote may find devices on your local network. Choose **Allow**.
 
+## iPad
+
+The iPad app is called **LabCommander** and is still being tested, so there is nothing to download yet. It is for iPad only, with iPadOS 17.5 or newer. There is no iPhone app.
+
 ## Uninstalling
 
 **Windows:** Settings → Apps → Installed apps → RustRemote → Uninstall.

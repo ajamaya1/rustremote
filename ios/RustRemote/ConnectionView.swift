@@ -49,7 +49,7 @@ struct ConnectionView: View {
     }
 
     private var details: String {
-        [state.name, state.liveMissing == nil ? "" : "Live video is not on \(Device.name) yet"].filter { !$0.isEmpty }.joined(separator: "\n")
+        [state.name, state.liveMissing == nil ? "" : "No live video: this iPad can't show it"].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     @ViewBuilder private var waiting: some View {

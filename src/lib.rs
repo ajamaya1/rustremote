@@ -4,6 +4,10 @@
 // So that code reads the same here as in the programs.
 extern crate self as rustremote;
 
+/// The app's name wherever people see it. Folders, the keychain, the registry
+/// and file formats keep the name they were made with.
+pub const NAME: &str = "RustRemote";
+
 pub mod audit;
 pub mod connect;
 pub mod decode;
@@ -12,6 +16,8 @@ pub mod harden;
 pub mod hp;
 pub mod keys;
 pub mod login;
+#[cfg(target_os = "macos")]
+pub mod mac_menu;
 pub mod nearby;
 pub mod net;
 pub mod osc_cap;

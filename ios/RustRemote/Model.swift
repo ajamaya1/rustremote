@@ -39,7 +39,7 @@ enum Kind: String, Codable, CaseIterable {
         }
     }
     var works: Bool { self != .cloud }
-    @MainActor var missing: String { "\(name) is not on \(Device.name) yet." }
+    @MainActor var missing: String { "\(name) is not on iPad yet." }
 }
 
 /// The parts of a saved session the app shows. The core keeps the rest.
@@ -149,8 +149,6 @@ extension String {
 
 @MainActor
 enum Device {
-    static var name: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
-
     /// "Face ID", "Touch ID", or the passcode if neither is set up.
     static let unlock: String = {
         let context = LAContext()

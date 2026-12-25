@@ -1,4 +1,4 @@
-//! The C interface of the iPhone and iPad app (ios/Core/rustremote.h).
+//! The C interface of the iPad app (ios/Core/rustremote.h).
 //!
 //! Rules, so that neither side can harm the other:
 //! - What the app passes in is only read during the call. What it gets back is
@@ -1135,8 +1135,8 @@ fn start_remote(s: &Session, domain: &str, login: Login, view: View, news: Arc<d
     }
 }
 
-/// Live video needs a decoder for this device. This is the only place that
-/// asks: once `hp::decoder` has one for iOS, sessions use it by themselves.
+/// Live video needs an iPad whose chip can decode it. Without one the session
+/// uses the standard mode, and says so.
 fn live_video(s: &Session) -> Result<bool, String> {
     if !s.vnc.live {
         return Ok(false);

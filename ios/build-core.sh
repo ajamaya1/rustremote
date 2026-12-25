@@ -5,12 +5,12 @@ set -eu
 case "$PLATFORM_NAME" in
     iphoneos) target=aarch64-apple-ios ;;
     iphonesimulator) target=aarch64-apple-ios-sim ;;
-    *) echo "error: RustRemote builds for iPhone and iPad only"; exit 1 ;;
+    *) echo "error: this builds the iPad app only"; exit 1 ;;
 esac
 repo=$(cd "$SRCROOT/.." && pwd)
 out=${CARGO_TARGET_DIR:-$repo/target}
 # A clean environment: Xcode's own settings point build scripts, which run on
-# this Mac, at the iPhone's SDK.
+# this Mac, at the iPad's SDK.
 env -i HOME="$HOME" USER="${USER:-}" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 \
     PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
     DEVELOPER_DIR="$DEVELOPER_DIR" CARGO_TARGET_DIR="$out" \

@@ -357,14 +357,14 @@ impl TabSession for CloudTab {
             ui.centered_and_justified(|ui| ui.label(msg));
             return;
         }
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| self.toolbar(ui));
+        self.toolbar(ui);
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, egui::Sense::hover());
         let px = |v: f32| (v * host.pixels_per_point).round() as i32;
         let bounds = RECT { left: px(rect.min.x), top: px(rect.min.y), right: px(rect.max.x), bottom: px(rect.max.y) };
         if !self.started && rules::is_wiping(&self.id) {
             finish_forgetting();
-            rules::waiting(ui, rect, "Removing the earlier sign-in ...");
+            rules::waiting(ui, rect, "Removing the earlier sign-in…");
             return;
         }
         if !self.started {
@@ -388,7 +388,7 @@ impl TabSession for CloudTab {
                 }
                 self.set_visible(true);
             }
-            None => rules::waiting(ui, rect, "Opening Windows 365 ..."),
+            None => rules::waiting(ui, rect, "Opening Windows 365…"),
         }
     }
 

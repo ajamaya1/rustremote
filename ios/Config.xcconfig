@@ -1,7 +1,7 @@
 // The version and build number can also be given on the command line:
 //   xcodebuild ... MARKETING_VERSION=0.6.9 CURRENT_PROJECT_VERSION=12 DEVELOPMENT_TEAM=...
 MARKETING_VERSION = 0.6.9
-CURRENT_PROJECT_VERSION = 1
+CURRENT_PROJECT_VERSION = 2
 
 // Not in the repo. Put your team there: DEVELOPMENT_TEAM = ...
 #include? "Local.xcconfig"

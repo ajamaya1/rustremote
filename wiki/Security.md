@@ -8,7 +8,7 @@ The short version. Full details, including known gaps, are in [SECURITY.md](http
 - The vault locks when you're away.
 - Optional two-step protection with a passkey.
 - RDP and SSH are encrypted. Standard VNC encrypts only the login; live video encrypts everything.
-- A security log records unlocks, setting changes and connections, without passwords, host names or user names. See it under **⚙ Settings → Security log**.
+- A security log records unlocks, setting changes and connections, without passwords, host names or user names. See it under **Settings → Security log**.
 - Updates are checked against a signature before installing.
 
 ## Good habits
