@@ -12,12 +12,15 @@ mod cloudpc;
 #[cfg_attr(not(windows), path = "pty_unix.rs")]
 mod conpty;
 mod fonts;
+mod known;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
 #[cfg(target_os = "macos")]
 mod macwindow;
 mod nearby;
 mod passkey;
+#[cfg(any(windows, target_os = "macos"))]
+mod place;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
 mod secrets;
@@ -250,3 +253,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod more_tests;

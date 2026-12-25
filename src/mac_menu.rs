@@ -203,14 +203,14 @@ pub fn take_edits() -> Vec<Edit> {
 const CMD: NSEventModifierFlags = NSEventModifierFlags::Command;
 const SHIFT: NSEventModifierFlags = NSEventModifierFlags::Shift;
 
-/// AppKit adds items of its own to an Edit menu (dictation, emoji), with
-/// shortcuts that would no longer reach a connected computer. It decides that
+/// AppKit adds items of its own to the menus (dictation, emoji, a second full
+/// screen), with shortcuts that would no longer reach a connected computer. It decides that
 /// while the app starts, so this must be called before that.
 pub fn before_start() {
-    let yes = NSNumber::new_bool(true);
-    let off = ["NSDisabledDictationMenuItem", "NSDisabledCharacterPaletteMenuItem"].map(NSString::from_str);
+    let (yes, no) = (NSNumber::new_bool(true), NSNumber::new_bool(false));
+    let off = ["NSDisabledDictationMenuItem", "NSDisabledCharacterPaletteMenuItem", "NSFullScreenMenuItemEverywhere"].map(NSString::from_str);
     // SAFETY: plain settings with a yes/no value, for this run only.
-    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&NSDictionary::from_slices(&[&*off[0], &*off[1]], &[yes.as_ref(), yes.as_ref()])) };
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&NSDictionary::from_slices(&[&*off[0], &*off[1], &*off[2]], &[yes.as_ref(), yes.as_ref(), no.as_ref()])) };
 }
 
 /// Puts the menu bar in place. `wake` must make the app draw a frame.
@@ -246,7 +246,7 @@ pub fn install(mtm: MainThreadMarker, view: &NSView, wake: impl Fn() + 'static) 
 
     let m = b.menu(&bar, "File");
     b.command(&m, "New Session", Command::NewSession, "n", CMD);
-    b.command(&m, "New Credential", Command::NewCredential, "n", CMD | SHIFT);
+    b.command(&m, "New Login", Command::NewCredential, "n", CMD | SHIFT);
     b.line(&m);
     b.command(&m, "Import…", Command::Import, "", CMD);
     b.command(&m, "Export…", Command::Export, "", CMD);
@@ -424,22 +424,13 @@ fn add_app_methods(app: &NSApplication) {
     app.setDelegate(Some(&d));
 }
 
-/// The question before open sessions are cut off. None: just quit.
-fn quit_question(open: usize) -> Option<String> {
-    match open {
-        0 => None,
-        1 => Some("1 session is open. Quitting ends it.".into()),
-        n => Some(format!("{n} sessions are open. Quitting ends them.")),
-    }
-}
-
 fn ask_to_quit(mtm: MainThreadMarker) -> bool {
-    let Some(text) = quit_question(STATE.get().open_sessions) else { return true };
+    let Some((title, text)) = crate::quit_question(STATE.get().open_sessions) else { return true };
     if ASKING.replace(true) {
         return false; // the question is already on screen
     }
     let a = NSAlert::new(mtm);
-    a.setMessageText(&NSString::from_str(&format!("Quit {NAME}?")));
+    a.setMessageText(&NSString::from_str(&title));
     a.setInformativeText(&NSString::from_str(&text));
     a.addButtonWithTitle(&NSString::from_str("Quit"));
     a.addButtonWithTitle(&NSString::from_str("Cancel"));
@@ -510,12 +501,5 @@ mod tests {
         }
         assert!(!State { can_export: false, ..home }.allows(Command::Export), "the company turned it off");
         assert!(!State { busy: true, ..home }.allows(Command::NewSession));
-    }
-
-    #[test]
-    fn quitting_asks_only_with_open_sessions() {
-        assert_eq!(quit_question(0), None);
-        assert!(quit_question(1).unwrap().starts_with("1 session is"));
-        assert!(quit_question(3).unwrap().starts_with("3 sessions are"));
     }
 }

@@ -444,6 +444,25 @@ fn logins(mut s: Studio) {
     s.app.again(0);
     assert!(s.app.prompt.is_none() && s.app.status.0.contains("Not connected"));
 
+    // A changed key is asked about, with the way on beside it.
+    s.app.tabs.clear();
+    s.open("Build box", TabStatus::Closed(Some(crate::term_tab::Problem::HostKeyChanged.message().into())), None);
+    s.app.again(0);
+    s.wait(0.1);
+    assert!(s.sees("This computer's key has changed") && s.app.prompt.is_none());
+    s.key(Key::Enter, NONE);
+    assert!(s.app.list.ask.is_some(), "Enter alone doesn't throw a key away");
+    s.key(Key::Escape, NONE);
+    assert!(s.app.list.ask.is_none() && s.app.tabs.len() == 1);
+    s.app.tabs.clear();
+    s.menu("Build box");
+    s.tap("Forget this computer's key…");
+    assert!(s.sees("Your password stays saved."));
+    s.key(Key::Escape, NONE);
+    s.menu("Mac mini");
+    assert!(!s.sees("Forget this computer's key…"), "VNC remembers none");
+    s.key(Key::Escape, NONE);
+
     // "Connect with" uses another login this time only.
     let (work, home) = (s.app.store.credentials[0].id.clone(), s.app.store.credentials[1].id.clone());
     s.app.store.credentials[1].username = "home".into();

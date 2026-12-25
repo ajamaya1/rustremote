@@ -248,7 +248,7 @@ impl Default for Session {
     }
 }
 
-/// A reusable username/password (like a Royal TSX "Credential" object).
+/// A reusable username/password (like a Royal TSX "Login" object).
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Credential {
@@ -260,7 +260,7 @@ pub struct Credential {
 
 impl Default for Credential {
     fn default() -> Self {
-        Self { id: new_id(), name: "New credential".into(), username: String::new(), domain: String::new() }
+        Self { id: new_id(), name: "New login".into(), username: String::new(), domain: String::new() }
     }
 }
 

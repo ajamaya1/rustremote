@@ -52,12 +52,12 @@ pub(super) enum Row {
 }
 
 pub(super) struct Rename {
-    row: Row,
-    old: String,
-    text: String,
-    ready: bool,
+    pub(super) row: Row,
+    pub(super) old: String,
+    pub(super) text: String,
+    pub(super) ready: bool,
     /// Ended with a key: the keyboard goes back to the row.
-    by_key: bool,
+    pub(super) by_key: bool,
 }
 
 /// What the button beside a message brings back.
@@ -95,6 +95,8 @@ pub(super) enum Ask {
     /// Some of these are connected.
     Delete(Vec<String>),
     Connect(Vec<String>),
+    /// Forget the key of this session's computer, and then connect?
+    Forget(String, bool),
 }
 
 /// What a double-click on a session does.
@@ -321,7 +323,7 @@ impl App {
             if now.is_some() && list.iter().any(|s| !s.folder_login && s.protocol != Protocol::CloudPc) && theme::menu_item(ui, "Use it for all sessions here") {
                 actions.push(Action::FolderLoginAll(name.into()));
             }
-            if theme::menu_item(ui, "New credential") {
+            if theme::menu_item(ui, "New login") {
                 actions.push(Action::NewCredential);
             }
         });
@@ -448,6 +450,9 @@ impl App {
         if item(ui, if s.favorite { "Remove from favorites" } else { "Add to favorites" }, "") {
             actions.push(Action::Favorite(ids(), !s.favorite));
         }
+        if crate::known::can_forget(s, &self.store.settings) && item(ui, "Forget this computer's key…", "") {
+            actions.push(Action::ForgetKey(s.id.clone()));
+        }
         theme::menu_line(ui);
         if item(ui, "New session in this folder", "") {
             actions.push(Action::NewSession(Some(s.group.clone())));
@@ -542,9 +547,9 @@ impl App {
     fn credential_list(&self, ui: &mut egui::Ui, d: &mut Drawn) {
         let on = |c: &Credential| self.active_tab.is_none() && self.selection == Selection::Credential(c.id.clone());
         let any = self.store.credentials.iter().any(on);
-        let (head, unfolded) = theme::folder_row(ui, "credentials", "Credentials", any.then_some(true), false);
+        let (head, unfolded) = theme::folder_row(ui, "credentials", "Logins", any.then_some(true), false);
         d.menus |= theme::menu(&head, |ui| {
-            if theme::menu_item(ui, "New credential") {
+            if theme::menu_item(ui, "New login") {
                 d.actions.push(Action::NewCredential);
             }
         });
@@ -554,7 +559,7 @@ impl App {
         if self.store.credentials.is_empty() {
             theme::note(ui, |ui| {
                 theme::small(ui, "Shared logins you can reuse across many sessions.");
-                if theme::button(ui, Kind::Normal, "New credential").clicked() {
+                if theme::button(ui, Kind::Normal, "New login").clicked() {
                     d.actions.push(Action::NewCredential);
                 }
             });
@@ -1156,6 +1161,22 @@ impl App {
         }
     }
 
+    /// Forgets the key a session's computer is known by.
+    fn forget_key(&mut self, id: &str, connect: bool) {
+        let open = self.tab_of(id);
+        let Some(s) = self.store.session(id).or_else(|| open.map(|i| &self.tabs[i].session)).cloned() else { return };
+        match crate::known::forget(&s) {
+            Err(e) => self.error(format!("The key of \"{}\" is still remembered: {e:#}", s.name)),
+            Ok(_) if connect => {
+                if let Some(i) = open {
+                    self.reconnect_tab(i, false);
+                }
+            }
+            Ok(true) => self.info(format!("Forgot the key of \"{}\". You are asked the next time you connect.", s.name)),
+            Ok(false) => self.info(format!("No key of \"{}\" is remembered. You are asked the next time you connect.", s.name)),
+        }
+    }
+
     pub(super) fn ask_window(&mut self, ctx: &egui::Context) {
         let Some(ask) = &self.list.ask else { return };
         let running = |ids: &[String]| ids.iter().filter(|id| self.is_live(id)).count();
@@ -1163,6 +1184,16 @@ impl App {
             Ask::End(id) => (format!("Disconnect {}?", named(&self.store, std::slice::from_ref(id))), "Programs that still run in this terminal stop. A tmux session in its options keeps them running.".to_string(), "Disconnect"),
             Ask::Delete(ids) if ids.len() == 1 => (format!("Delete {}?", named(&self.store, ids)), "It is connected now, and will be disconnected.".into(), "Delete"),
             Ask::Delete(ids) => (format!("Delete {}?", named(&self.store, ids)), format!("{} of them are connected now, and will be disconnected.", running(ids)), "Delete"),
+            Ask::Forget(id, changed) => {
+                let name = named(&self.store, std::slice::from_ref(id));
+                let next = "it is asked whether you trust this computer. Compare the fingerprint if you can.";
+                if *changed {
+                    let text = format!("{name} showed another key than last time. That is normal after a reinstall. It can also mean that someone answers in its place, who could then get your password. Go on only if you know why it changed. Then {next}");
+                    ("This computer's key has changed".to_string(), text, "Forget the old key and connect")
+                } else {
+                    (format!("Forget the key of {name}?"), format!("The next time you connect, {next} Your password stays saved."), "Forget")
+                }
+            }
             Ask::Connect(ids) => (format!("Connect {} sessions?", ids.len()), "They open one after the other.".into(), "Connect"),
         };
         let (ok, cancel) = theme::dialog(ctx, &title, 360.0, |ui| {
@@ -1170,7 +1201,8 @@ impl App {
             theme::quiet(ui, text);
             ui.add_space(10.0);
             let (ok, cancel) = theme::answers(ui, yes, true);
-            (ok || ui.input(|i| i.key_pressed(Key::Enter)), cancel)
+            // Not by Enter alone where it could give a password away.
+            (ok || (!matches!(ask, Ask::Forget(..)) && ui.input(|i| i.key_pressed(Key::Enter))), cancel)
         });
         if !ok && !cancel {
             return;
@@ -1183,6 +1215,7 @@ impl App {
             Some(Ask::End(id)) => self.disconnect_all(&[id]),
             Some(Ask::Delete(ids)) => self.delete_sessions(ids, true),
             Some(Ask::Connect(ids)) => self.connect_many(ids, true),
+            Some(Ask::Forget(id, connect)) => self.forget_key(&id, connect),
             None => {}
         }
     }

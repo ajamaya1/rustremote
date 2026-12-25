@@ -80,10 +80,10 @@ impl Credentials for ConsoleCredentials {
             return Ok(Some(u));
         }
         if vnc_offered {
-            let u = prompt::line("Mac username (leave blank to use the VNC password instead): ")?;
+            let u = prompt::line("Mac user name (leave blank to use the VNC password instead): ")?;
             Ok((!u.is_empty()).then_some(u))
         } else {
-            Ok(Some(prompt::line_nonempty("Mac username: ")?))
+            Ok(Some(prompt::line_nonempty("Mac user name: ")?))
         }
     }
     fn password(&mut self, msg: &str) -> Result<String> {
@@ -112,7 +112,7 @@ impl Credentials for FixedCredentials {
         } else if vnc_offered {
             Ok(None)
         } else {
-            bail!("this Mac requires a username (it doesn't accept a VNC-only password)")
+            bail!("this Mac needs a user name (it doesn't accept a VNC-only password)")
         }
     }
     fn password(&mut self, _msg: &str) -> Result<String> {
@@ -290,7 +290,7 @@ pub fn handshake_io<S: Read + Write>(s: &mut S, creds: &mut dyn Credentials, qua
                 String::new()
             };
             if reason.is_empty() {
-                bail!("authentication failed (check the username/password)");
+                bail!("authentication failed (check the user name and password)");
             }
             bail!("authentication failed: {reason}");
         }

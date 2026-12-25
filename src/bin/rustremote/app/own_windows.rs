@@ -307,7 +307,7 @@ impl Own {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
             }
             if ended {
-                if theme::button(ui, Kind::Quiet, "Reconnect as…").on_hover_text("Type the username/password again").clicked() {
+                if theme::button(ui, Kind::Quiet, "Reconnect as…").on_hover_text("Type the user name and password again").clicked() {
                     self.ask = Some(Ask::ReconnectAs);
                 }
                 if ui.add(Button::new(Kind::Quiet, "Reconnect").icon(Icon::Sync)).clicked() {
@@ -479,7 +479,7 @@ impl App {
         self.ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
     }
 
-    fn raise_main(&self) {
+    pub(super) fn raise_main(&self) {
         // Closed, not minimised: egui can't bring it back.
         #[cfg(target_os = "macos")]
         rustremote::mac_menu::show_window();

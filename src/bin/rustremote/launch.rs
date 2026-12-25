@@ -49,18 +49,18 @@ pub fn validate(s: &Session, c: &ResolvedCreds) -> Result<()> {
         Ok(())
     };
     name("The host name", &s.host)?;
-    one_line("The username", &c.username)?;
+    one_line("The user name", &c.username)?;
     one_line("The domain", &c.domain)?;
     one_line("The password", &c.password)?;
     one_line("The session name", &s.name)?;
     match s.protocol {
         Protocol::Ssh => {
             if c.username.starts_with('-') {
-                bail!("The username can't start with a dash");
+                bail!("The user name can't start with a dash");
             }
             // A ProxyCommand in ~/.ssh/config may put the username into a shell (%r).
             if c.username.contains(|c: char| "\"'`;|&<>(){}".contains(c)) {
-                bail!("The username contains characters that aren't allowed there");
+                bail!("The user name contains characters that aren't allowed there");
             }
             if s.port == 0 {
                 bail!("The port can't be 0");
@@ -187,13 +187,13 @@ fn capture<R: Read + Send + 'static>(r: R, log: Arc<Mutex<Vec<String>>>) {
 }
 
 #[cfg(windows)]
-fn no_console(cmd: &mut Command) {
+pub fn no_console(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 #[cfg(not(windows))]
-fn no_console(_: &mut Command) {}
+pub fn no_console(_: &mut Command) {}
 
 fn spawn(mut cmd: Command, stdin_data: Zeroizing<String>, s: &Session) -> Result<Connection> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -555,7 +555,7 @@ fn jump_config(o: &SshOptions, own: Option<String>) -> String {
 }
 
 /// Takes the user's own "-F file" (from "Extra ssh args") out of `args`.
-fn take_config(args: &mut Vec<String>, at: usize) -> Option<String> {
+pub fn take_config(args: &mut Vec<String>, at: usize) -> Option<String> {
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let i = (at..end).rev().find(|&i| args[i].starts_with("-F"))?;
     let flag = args.remove(i);
@@ -936,7 +936,7 @@ fn window_script(title: &str, line: &str, auto: &str, stop: &str, log: &str, sta
          goto done\r\n\
          :refused\r\n\
          echo.\r\n\
-         echo [{NAME}] Login refused: check the username, password or key. Not trying again, so the account isn't locked.\r\n\
+         echo [{NAME}] Login refused: check the user name, password or key. Not trying again, so the account isn't locked.\r\n\
          :done\r\n\
          echo.\r\n\
          echo [{NAME}] SSH ended (exit code %rc%).\r\n\

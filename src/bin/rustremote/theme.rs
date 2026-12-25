@@ -1604,17 +1604,23 @@ pub fn dialog<R>(ctx: &egui::Context, name: &str, width: f32, add: impl FnOnce(&
 /// The two buttons at the end of a dialog: `yes` and Cancel, which Escape
 /// presses too. Returns which one was pressed.
 pub fn answers(ui: &mut Ui, yes: &str, on: bool) -> (bool, bool) {
-    let mut picked = (false, ui.input(|i| i.key_pressed(Key::Escape)));
+    let escape = ui.input(|i| i.key_pressed(Key::Escape));
+    let (yes, cancel) = answer_buttons(ui, yes, on);
+    (yes.clicked(), cancel.clicked() || escape)
+}
+
+/// Only the buttons: `yes`, then Cancel.
+pub fn answer_buttons(ui: &mut Ui, yes: &str, on: bool) -> (Response, Response) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if mac_skin() {
-            picked.0 = button_if(ui, on, Kind::Main, yes).clicked();
-            picked.1 |= button(ui, Kind::Normal, "Cancel").clicked();
+            let yes = button_if(ui, on, Kind::Main, yes);
+            (yes, button(ui, Kind::Normal, "Cancel"))
         } else {
-            picked.1 |= button(ui, Kind::Normal, "Cancel").clicked();
-            picked.0 = button_if(ui, on, Kind::Main, yes).clicked();
+            let cancel = button(ui, Kind::Normal, "Cancel");
+            (button_if(ui, on, Kind::Main, yes), cancel)
         }
-    });
-    picked
+    })
+    .inner
 }
 
 // ---------------------------------------------------------------- lock screen

@@ -3,6 +3,7 @@
 mod list;
 mod overview;
 mod own_windows;
+mod quit;
 
 use list::{List, Rename, Row, Typed, Undo};
 use std::collections::HashMap;
@@ -121,6 +122,8 @@ enum Action {
     /// Every session in the folder uses its login.
     FolderLoginAll(String),
     Favorite(Vec<String>, bool),
+    /// Forget the key this session's computer is known by. Asks first.
+    ForgetKey(String),
     /// What the button beside the message brings back.
     Undo,
 }
@@ -154,6 +157,8 @@ pub struct App {
     active_tab: Option<usize>,
     /// Hide the manager panels and go full screen around the active tab.
     focus_mode: bool,
+    /// "Quit?" is on screen, because sessions are open.
+    asks_to_quit: bool,
     show_tree: bool,
     parent_hwnd: isize,
     tab_log: Option<usize>,
@@ -303,7 +308,7 @@ fn mod_key() -> &'static str {
 }
 
 const ONLY_WINDOWS: &str = "Windows only for now.";
-const MANAGED: &str = "Your organization's policy doesn't allow this.";
+use rustremote::policy::MANAGED;
 /// How much of a status fits beside the tabs, in characters.
 const SHORT: usize = 24;
 /// How long news stays on screen, and with something to take back.
@@ -365,6 +370,7 @@ impl App {
         #[cfg(windows)]
         {
             app.own_title = crate::wintitle::install(app.parent_hwnd, &app.ctx);
+            crate::place::start(app.parent_hwnd);
         }
         #[cfg(target_os = "macos")]
         mac_app::start(cc);
@@ -402,6 +408,7 @@ impl App {
             tabs: Vec::new(),
             active_tab: None,
             focus_mode: false,
+            asks_to_quit: false,
             show_tree: true,
             parent_hwnd,
             tab_log: None,
@@ -655,7 +662,16 @@ impl App {
     /// Reconnects. A login that was refused is asked for again instead of sent
     /// again: many computers lock an account after a few wrong ones.
     fn again(&mut self, i: usize) {
-        let refused = matches!(self.tabs.get(i).map(|t| t.inner.status()), Some(TabStatus::Closed(Some(why))) if login_refused(&why));
+        let why = match self.tabs.get(i).map(|t| t.inner.status()) {
+            Some(TabStatus::Closed(why)) => why.unwrap_or_default(),
+            _ => String::new(),
+        };
+        if crate::term_tab::Problem::HostKeyChanged.is(&why) {
+            self.list.ask = Some(list::Ask::Forget(self.tabs[i].session.id.clone(), true));
+            self.raise_main();
+            return;
+        }
+        let refused = login_refused(&why);
         self.reconnect_tab(i, refused);
         if let Some(p) = self.prompt.as_mut().filter(|_| refused) {
             p.refused = true;
@@ -1025,7 +1041,7 @@ impl App {
             let mac = theme::mac_skin();
             let kind = Kind::Quiet;
             if matches!(st, TabStatus::Closed(_)) {
-                again = theme::button(ui, kind, "Reconnect as…").on_hover_text("Type the username/password again").clicked().then_some(true);
+                again = theme::button(ui, kind, "Reconnect as…").on_hover_text("Type the user name and password again").clicked().then_some(true);
                 if ui.add(Button::new(kind, "Reconnect").icon(Icon::Sync)).clicked() {
                     again = Some(false);
                 }
@@ -1153,8 +1169,7 @@ impl App {
         }
         match self.updater.install() {
             Ok(()) => {
-                #[cfg(target_os = "macos")]
-                mac_app::closing_quits();
+                quit::for_sure();
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close)
             }
             Err(e) => self.error(format!("Update failed: {e:#}")),
@@ -1221,7 +1236,7 @@ impl App {
                     }
                 }
                 1 => {
-                    if theme::icon_button(ui, Icon::Key, "New credential", false).clicked() {
+                    if theme::icon_button(ui, Icon::Key, "New login", false).clicked() {
                         actions.push(Action::NewCredential);
                     }
                 }
@@ -1586,7 +1601,7 @@ impl App {
 
     /// Is a question on screen that has to be answered first?
     fn asking(&self) -> bool {
-        self.prompt.is_some() || self.list.ask.is_some() || self.transfer.is_open()
+        self.asks_to_quit || self.prompt.is_some() || self.list.ask.is_some() || self.transfer.is_open()
     }
 
     fn home(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -1833,6 +1848,13 @@ impl App {
                 Protocol::Ssh => ssh_options(ui, s),
                 Protocol::Rdp => self.rdp_options(ui, s),
             }
+            if is_saved && crate::known::can_forget(s, &self.store.settings) {
+                theme::row(ui, "This computer's key", "How the app knows it is the right one.", 110.0, |ui| {
+                    if theme::button(ui, Kind::Normal, "Forget…").on_hover_text("Forget this computer's key").clicked() {
+                        self.list.ask = Some(list::Ask::Forget(s.id.clone(), false));
+                    }
+                });
+            }
             ui.add_space(12.0);
         }
         ui.add_space(4.0);
@@ -1850,8 +1872,8 @@ impl App {
             Some(same) if from_folder => same.clone(),
             _ => s.credential_id.as_deref().and_then(|id| self.store.credential(id)).map_or(HERE.to_string(), |c| c.name.clone()),
         };
-        f.field(ui, "Credential", true, |ui, w| {
-            theme::pick_box(ui, "Credential", &current, w, |ui| {
+        f.field(ui, "Login", true, |ui, w| {
+            theme::pick_box(ui, "Login", &current, w, |ui| {
                 if let Some(same) = &same {
                     if theme::item(ui, from_folder, same).clicked() {
                         (s.folder_login, s.credential_id) = (true, None);
@@ -1871,7 +1893,7 @@ impl App {
             return;
         }
         let hint = if s.protocol == Protocol::Vnc { "Mac account (blank = VNC password)" } else { "user" };
-        f.field(ui, "Username", false, |ui, w| theme::Field::new(&mut s.username, "Username").hint(hint).width(w).show(ui));
+        f.field(ui, "User name", false, |ui, w| theme::Field::new(&mut s.username, "User name").hint(hint).width(w).show(ui));
         if s.protocol == Protocol::Rdp && theme::mac_skin() {
             domain_field(ui, f, &mut s.domain);
         }
@@ -2048,14 +2070,14 @@ impl App {
         if self.save_store() {
             match failed {
                 Some(e) => self.error(e),
-                None => self.info(format!("Saved credential \"{}\"", c.name)),
+                None => self.info(format!("Saved login \"{}\"", c.name)),
             }
         }
     }
 
     fn credential_editor(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let Some(mut c) = self.edit_cred.take() else {
-            page(ui, |ui| theme::quiet(ui, "Credential not found."));
+            page(ui, |ui| theme::quiet(ui, "That login is gone."));
             return;
         };
         let old = self.store.credential(&c.id);
@@ -2074,7 +2096,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt(("credential", &c.id)).auto_shrink(false).show(ui, |ui| {
             page(ui, |ui| {
                 ui.add_space(if theme::mac_skin() { 6.0 } else { 22.0 });
-                theme::title(ui, if !is_saved { "New credential" } else if c.name.trim().is_empty() { "Credential without a name" } else { c.name.trim() });
+                theme::title(ui, if !is_saved { "New login" } else if c.name.trim().is_empty() { "Login without a name" } else { c.name.trim() });
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     theme::quiet(ui, "A saved login you can use for many sessions.");
@@ -2092,7 +2114,7 @@ impl App {
                 let has_pw = is_saved && self.has_password(&key);
                 let mut f = Form::new(ui);
                 f.field(ui, "Name", false, |ui, w| theme::Field::new(&mut c.name, "Name").width(w).show(ui));
-                f.field(ui, "Username", false, |ui, w| theme::Field::new(&mut c.username, "Username").width(w).show(ui));
+                f.field(ui, "User name", false, |ui, w| theme::Field::new(&mut c.username, "User name").width(w).show(ui));
                 self.password_field(ui, &mut f, has_pw, &key);
                 f.field(ui, "Domain", false, |ui, w| theme::Field::new(&mut c.domain, "Domain").hint("optional (RDP)").width(w).show(ui));
                 f.end(ui);
@@ -2167,7 +2189,7 @@ impl App {
             }
         }
         if self.save_store() {
-            self.info(format!("Deleted credential \"{}\"", c.name));
+            self.info(format!("Deleted login \"{}\"", c.name));
         }
         actions.push(Action::Select(Selection::None));
         (true, false)
@@ -2295,8 +2317,8 @@ impl App {
                 Protocol::Vnc => "Mac account (blank = VNC password)",
                 _ => "",
             };
-            theme::above(ui, "Username");
-            let user = theme::Field::new(&mut p.username, "Username").hint(hint).show(ui);
+            theme::above(ui, "User name");
+            let user = theme::Field::new(&mut p.username, "User name").hint(hint).show(ui);
             // The first thing that is missing.
             let user_first = p.username.is_empty() && !p.focus_requested && (p.session.protocol != Protocol::Vnc || (p.session.vnc.live && hp::SUPPORTED));
             if user_first {
@@ -2453,6 +2475,7 @@ impl App {
             Action::Fold(name, closed) => self.fold(&name, closed),
             Action::FolderLogin(name, credential) => self.folder_login(&name, credential, false),
             Action::FolderLoginAll(name) => self.folder_login(&name, None, true),
+            Action::ForgetKey(id) => self.list.ask = Some(list::Ask::Forget(id, false)),
             Action::Favorite(ids, on) => self.favorite(&ids, on),
             Action::Undo => self.undo(),
             Action::AskDeleteCredential(id) => {
@@ -2513,7 +2536,7 @@ impl App {
 
 /// Did it end because the user name or password was wrong?
 fn login_refused(why: &str) -> bool {
-    const SIGNS: [&str; 6] = ["did not accept the user name or password", "doesn't know this user name", "wants the password typed again", "did not accept the login", "authentication failed", "A username and password are needed"];
+    const SIGNS: [&str; 6] = ["did not accept the user name or password", "doesn't know this user name", "wants the password typed again", "did not accept the login", "authentication failed", "A user name and password are needed"];
     why.contains(hp::REJECTED) || SIGNS.iter().any(|s| why.contains(s))
 }
 
@@ -2555,6 +2578,8 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(target_os = "macos")]
         mac_app::remember_window();
+        #[cfg(windows)]
+        crate::place::remember();
         if self.gate.is_unlocked() {
             self.autosave();
         }
@@ -2571,6 +2596,10 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         if !self.focus_mode {
             crate::macwindow::place_buttons(frame);
+        }
+        #[cfg(windows)]
+        if crate::place::follow(self.parent_hwnd, ctx.input(|i| i.viewport().fullscreen) == Some(true)) {
+            ctx.request_repaint();
         }
         self.draw(ctx, Some(frame));
     }
@@ -2621,6 +2650,8 @@ impl App {
         self.own_windows(ctx);
         #[cfg(target_os = "macos")]
         self.mac_frame(ctx);
+        #[cfg(not(target_os = "macos"))]
+        self.quit_asked(ctx);
         if !self.gate.is_unlocked() {
             // Keep native session windows (RDP) from covering the lock screen.
             for t in &mut self.tabs {
@@ -2634,7 +2665,9 @@ impl App {
             }
             self.gate.draw(ctx, !self.tabs.is_empty());
             #[cfg(windows)]
-            self.place_title(ctx, false);
+            self.place_title(ctx, self.asks_to_quit);
+            #[cfg(not(target_os = "macos"))]
+            self.quit_question(ctx);
             return;
         }
         let mut actions = Vec::new();
@@ -2714,6 +2747,8 @@ impl App {
         if self.list.undo.is_some() && self.status_at.elapsed() > NEWS_UNDO {
             self.list.undo = None;
         }
+        #[cfg(not(target_os = "macos"))]
+        self.quit_question(ctx);
         #[cfg(target_os = "macos")]
         self.mac_menu_state(ctx); // a session may have come to the front
         // The vault can lock while the window isn't being drawn.
@@ -2847,7 +2882,7 @@ mod tests {
         app.select(Selection::None);
         assert_eq!(saved(&app, &id).username, "carol");
 
-        // "New credential" keeps unsaved session edits.
+        // "New login" keeps unsaved session edits.
         edit(&mut app, &|e| e.notes = "kept".into());
         app.apply(Action::NewCredential);
         assert_eq!(saved(&app, &id).notes, "kept");

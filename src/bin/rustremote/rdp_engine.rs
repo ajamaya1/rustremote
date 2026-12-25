@@ -92,6 +92,19 @@ pub fn remember_fingerprint(file: &Path, endpoint: &str, fp: &str) -> Result<()>
     Ok(())
 }
 
+/// Forgets the certificate of a PC. False: none was remembered.
+pub fn forget_fingerprint(file: &Path, endpoint: &str) -> Result<bool> {
+    let old = std::fs::read_to_string(file).unwrap_or_default();
+    let text: String = old.lines().filter(|l| line_for(l, endpoint).is_none()).map(|l| format!("{l}\n")).collect();
+    if text.lines().count() == old.lines().count() {
+        return Ok(false);
+    }
+    let tmp = file.with_extension("tmp");
+    crate::winsec::write_private(&tmp, text.as_bytes())?;
+    std::fs::rename(&tmp, file)?;
+    Ok(true)
+}
+
 fn fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
