@@ -100,7 +100,7 @@ private struct SignInWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Site(host: popup.host)
+                if !popup.host.isEmpty { Site(host: popup.host) }
                 Spacer(minLength: 12)
                 Button("Close", systemImage: "xmark") { page.close(popup) }.labelStyle(.iconOnly).foregroundStyle(Look.ink2).frame(width: 44, height: 44)
             }

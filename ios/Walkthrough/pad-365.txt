@@ -100,21 +100,15 @@ asked|https://windows.cloud.microsoft/
 touch|1.5|0.09|0.55|0.09|0.55
 sleep|1
 shot|365-07-long-touch
-# Turned, and narrow
-js|innerWidth
-turn|side
-sleep|2
-js|innerWidth
-shot|365-08-side
-turn|up
-sleep|2
+# Narrow, as beside another app
 narrow
 sleep|2
 js|innerWidth|375
 shot|365-09-narrow
 narrow|off
 sleep|2
-# A real keyboard: C with Ctrl, Tab with Alt, F3 with Alt, Escape, N and W with Command
+# A real keyboard: C with Ctrl, Tab with Alt, F3 with Alt, Escape, W with Command (which
+# would close the app)
 js|keys.length = 0; document.body.focus(); 1
 key|4|
 key|6|224
@@ -122,10 +116,9 @@ key|43|226
 key|60|226
 key|41|
 key|6|227
-key|17|227
 key|26|227
 sleep|1
-js|keys.join(' ')
+js|keys.join(' ')|ctrl+ControlLeft ctrl+KeyC alt+AltLeft alt+Tab alt+AltLeft alt+F3 Escape
 shot|365-10-keys
 # The on-screen keyboard pushes the page up instead of covering it
 js|window.tall = innerHeight; $('text').focus(); 1

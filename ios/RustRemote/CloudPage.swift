@@ -281,6 +281,16 @@ final class WebView: WKWebView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("not used from a storyboard") }
 
+    /// iPadOS closes the app's window with Command+W, which ends the app and
+    /// every session in it. In a web page that key is pressed out of habit.
+    override var keyCommands: [UIKeyCommand]? {
+        let close = UIKeyCommand(input: "w", modifierFlags: .command, action: #selector(stayOpen))
+        close.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [close]
+    }
+
+    @objc private func stayOpen() {}
+
     fileprivate func end() {
         (navigationDelegate, uiDelegate) = (nil, nil)
         stopLoading()
