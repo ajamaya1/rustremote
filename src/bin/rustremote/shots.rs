@@ -218,7 +218,12 @@ struct Studio {
     time: f64,
     /// Draw this session's own window instead of the main one.
     own: Option<egui::ViewportId>,
+    /// How much time passes between two frames.
+    step: f64,
 }
+
+#[path = "app/flows_tests.rs"]
+mod flows;
 
 impl Studio {
     fn new(mac: bool, dark: bool, scale: f32, size: egui::Vec2) -> Self {
@@ -232,12 +237,16 @@ impl Studio {
         app.store = vault::with(|v| v.store().clone()).unwrap();
         app.edit_settings = app.store.settings.clone();
         app.shown_tailscale = Some(devices());
-        Self { app, ctx, screen: Screen::default(), size, scale, time: 0.0, own: None }
+        Self { app, ctx, screen: Screen::default(), size, scale, time: 0.0, own: None, step: 0.5 }
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
-        self.time += 0.5;
-        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), events, focused: true, ..Default::default() };
+        self.time += self.step;
+        let modifiers = events.iter().find_map(|e| match e {
+            egui::Event::PointerButton { modifiers, .. } | egui::Event::Key { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        });
+        let mut input = egui::RawInput { modifiers: modifiers.unwrap_or_default(), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), events, focused: true, ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.scale);
         let (app, own) = (&mut self.app, self.own);
         let out = self.ctx.run(input, |ctx| match own {
@@ -374,7 +383,7 @@ const SCENES: &[Scene] = &[
         s.app.select(Selection::Settings);
         theme::set_fold(&s.ctx, "Security log", true);
     }),
-    ("welcome", 760.0, |s| s.app.error("Enter a host name or IP address first.")),
+    ("welcome", 760.0, |s| s.app.error("Not connected: that didn't work.")),
     ("new-session", 760.0, |s| s.app.apply(Action::NewSession(None))),
     ("credential", 760.0, |s| {
         let id = s.app.store.credentials[0].id.clone();
@@ -385,6 +394,63 @@ const SCENES: &[Scene] = &[
         s.pick("Office PC");
         s.frame(vec![]);
         s.frame(vec![egui::Event::Key { key: egui::Key::K, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }]);
+    }),
+    ("overview", 760.0, |s| {
+        s.open("Mac mini", TabStatus::Connected, None);
+        s.open("Build box", TabStatus::Connecting, None);
+        s.app.store.sessions[1].favorite = true;
+        s.app.store.recent = ["Office PC", "Media PC"].map(|n| s.id(n)).to_vec();
+    }),
+    ("first-steps", 760.0, |s| (s.app.store.sessions, s.app.store.folders) = Default::default()),
+    ("several", 760.0, |s| {
+        s.open("Build box", TabStatus::Connected, None);
+        s.app.list.marked = ["Office PC", "File server", "Build box"].map(|n| s.id(n)).into();
+    }),
+    ("rename", 760.0, |s| {
+        s.pick("Office PC");
+        let id = s.id("File server");
+        s.app.start_rename(Row::Session(id));
+    }),
+    ("folder-menu", 760.0, |s| {
+        s.pick("Office PC");
+        let login = s.app.store.credentials[0].id.clone();
+        s.app.folder_login("Office", Some(login), false);
+        let at = s.find("Office");
+        s.click(at, egui::PointerButton::Secondary);
+        let at = s.find("Login for this folder");
+        s.frame(vec![egui::Event::PointerMoved(at)]);
+        s.frame(vec![egui::Event::PointerMoved(at + vec2(1.0, 0.0))]);
+    }),
+    ("deleted", 760.0, |s| {
+        let id = s.id("File server");
+        s.app.apply(Action::Delete(vec![id]));
+    }),
+    ("states", 760.0, |s| {
+        s.open("Office PC", TabStatus::Connecting, None);
+        s.open("File server", TabStatus::Closed(Some("why".into())), None);
+        s.open("Mac mini", TabStatus::Reconnecting("attempt 2".into()), None);
+        s.open("Build box", TabStatus::Connected, None);
+        s.app.active_tab = Some(3);
+        let id = s.id("Mac mini");
+        s.app.offer("Disconnected \"Media PC\".", Undo::Connect(vec![]));
+        s.app.list.marked.remove(&id);
+    }),
+    ("end", 760.0, |s| {
+        s.open("Build box", TabStatus::Connected, None);
+        let id = s.id("Build box");
+        s.app.end(id);
+    }),
+    ("search", 760.0, |s| {
+        s.app.search = "me@files.example.com".into();
+    }),
+    ("bad-host", 760.0, |s| {
+        s.pick("Office PC");
+        s.app.edit_session.as_mut().unwrap().host = "office pc".into();
+    }),
+    ("refused", 760.0, |s| {
+        s.open("Media PC", TabStatus::Closed(Some("The PC did not accept the user name or password.".into())), None);
+        s.app.active_tab = Some(0);
+        s.app.again(0);
     }),
     ("menu", 760.0, |s| {
         s.pick("Office PC");

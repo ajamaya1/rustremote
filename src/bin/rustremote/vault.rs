@@ -902,6 +902,16 @@ impl Vault {
                 None => self.store.folders.push(f.clone()),
             }
         }
+        // A session from the file never gets a login that is only here, just
+        // because the names of the folders are the same.
+        for s in i.store.sessions.iter().filter(|s| s.folder_login && keys.contains(&session_key(&s.id))) {
+            let theirs = i.store.login_of(s).map(|c| c.id.clone());
+            if self.store.folder_credential(&s.group).map(|c| c.id.clone()) != theirs {
+                if let Some(mine) = self.store.sessions.iter_mut().find(|x| x.id == s.id) {
+                    (mine.folder_login, mine.credential_id) = (false, theirs);
+                }
+            }
+        }
         if !rustremote::policy::get().no_saved_passwords {
             for k in keys {
                 if let Some(p) = i.secrets.get(&k) {

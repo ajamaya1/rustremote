@@ -429,7 +429,11 @@ impl App {
                 Some(_) if !self.gate.is_unlocked() => {}
                 Some(Ask::BackToTab) => self.back_to_tab(i),
                 Some(a) => {
-                    self.reconnect_tab(i, a == Ask::ReconnectAs);
+                    if a == Ask::ReconnectAs {
+                        self.reconnect_tab(i, true);
+                    } else {
+                        self.again(i);
+                    }
                     if self.prompt.is_some() {
                         self.raise_main(); // that is where it asks
                     }

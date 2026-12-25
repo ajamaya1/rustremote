@@ -469,7 +469,7 @@ fn causes(e: &dyn std::error::Error) -> String {
     out
 }
 
-const LOGIN_TIP: &str = "Right-click the tab > \"Reconnect as…\" to retype the login. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.";
+const LOGIN_TIP: &str = "Click \"Reconnect\" to type the login again. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.";
 
 /// The server would not, or could not, do Network Level Authentication.
 fn wants_no_nla(e: &ConnectorError) -> bool {

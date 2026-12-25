@@ -431,7 +431,7 @@ impl RdpTab {
         self.wake = Some(wake);
         if p.user.is_empty() || p.password.is_empty() {
             sh.set(TabStatus::Closed(Some(
-                "A username and password are needed. Right-click the tab > \"Reconnect as…\" to enter them.".into(),
+                "A username and password are needed. Click \"Reconnect\" to enter them.".into(),
             )));
             return;
         }
