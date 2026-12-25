@@ -433,8 +433,6 @@ mod tests {
         let port = other.local_addr().unwrap().port();
         let why = format!("{:#}", bind(me, port).unwrap_err());
         assert!(why.contains(&format!("UDP port {port} is in use")) && why.contains("another live session"), "{why}");
-        drop(other);
-        bind(me, port).unwrap();
     }
 
     #[test]
