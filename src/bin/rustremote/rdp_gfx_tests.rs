@@ -219,9 +219,11 @@ fn gfx_speed() {
             let t = Instant::now();
             let before = r.tab.sh.as_ref().map_or(0, |s| lock(&s.screen).pictures);
             frame(&r.ctx, &mut r.tab, events);
-            if before > 0 {
+            let sh = r.tab.sh.as_ref().unwrap();
+            if lock(&sh.screen).pictures > before {
                 drawing.push(ms(t.elapsed()));
             }
+            assert!(!r.tab.log().iter().any(|l| l.contains("simpler")), "{:#?}", r.tab.log());
             std::thread::sleep(Duration::from_millis(1));
         }
         let (sent, shown) = (lock(&pc.sent).clone(), lock(&pc.shown).clone());

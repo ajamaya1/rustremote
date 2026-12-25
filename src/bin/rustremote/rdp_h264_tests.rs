@@ -42,8 +42,8 @@ extern "C" {
 pub struct Encoder {
     session: Owned,
     kind: u32,
-    /// Whether the parameter sets were sent.
-    begun: bool,
+    /// The parameter sets sent last.
+    sets: Vec<u8>,
     n: i64,
 }
 // SAFETY: as for the decoder.
@@ -78,7 +78,7 @@ impl Encoder {
             let every = Owned(CFNumberCreate(null(), SINT32, (&100_000i32 as *const i32).cast()));
             set(kVTCompressionPropertyKey_MaxKeyFrameInterval, every.0);
         }
-        Self { session: Owned(session), kind: if full_range { FULL_RANGE } else { VIDEO_RANGE }, begun: false, n: 0 }
+        Self { session: Owned(session), kind: if full_range { FULL_RANGE } else { VIDEO_RANGE }, sets: Vec::new(), n: 0 }
     }
 
     /// One picture, with start codes as a PC sends it.
@@ -115,17 +115,20 @@ impl Encoder {
             assert_eq!(r, 0);
             assert_eq!(VTCompressionSessionCompleteFrames(self.session.0, never), 0);
             let sample = sample.expect("a picture");
-            if !self.begun {
-                self.begun = true;
-                let format = CMSampleBufferGetFormatDescription(sample.0);
-                let (mut i, mut count) = (0, 1);
-                while i < count {
-                    let (mut set, mut size) = (null(), 0);
-                    assert_eq!(CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, i, &mut set, &mut size, &mut count, null_mut()), 0);
-                    out.extend(START);
-                    out.extend(std::slice::from_raw_parts(set, size));
-                    i += 1;
-                }
+            let format = CMSampleBufferGetFormatDescription(sample.0);
+            let (mut i, mut count) = (0, 1);
+            while i < count {
+                let (mut set, mut size) = (null(), 0);
+                assert_eq!(CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, i, &mut set, &mut size, &mut count, null_mut()), 0);
+                out.extend(START);
+                out.extend(std::slice::from_raw_parts(set, size));
+                i += 1;
+            }
+            // Again only when the encoder changed them.
+            if out == self.sets {
+                out.clear();
+            } else {
+                self.sets = out.clone();
             }
             let data = CMSampleBufferGetDataBuffer(sample.0);
             let mut bytes = vec![0u8; CMBlockBufferGetDataLength(data)];
@@ -247,7 +250,9 @@ fn decoder_speed() {
         dec.decode_yuv420_into(&pictures[0], &mut out).unwrap();
         let t = std::time::Instant::now();
         for p in &pictures[1..] {
-            dec.decode_yuv420_into(p, &mut out).unwrap();
+            if let Err(e) = dec.decode_yuv420_into(p, &mut out) {
+                panic!("{w}x{h}: {e} {:x?} {:?}", &p[..40], units(p).iter().map(|u| (u[0], u.len())).collect::<Vec<_>>());
+            }
         }
         let ms = |t: std::time::Instant, n: f64| t.elapsed().as_secs_f64() * 1000.0 / n;
         let decode = ms(t, 19.0);
