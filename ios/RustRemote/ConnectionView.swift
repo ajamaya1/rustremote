@@ -12,7 +12,7 @@ struct ConnectionView: View {
     var body: some View {
         ZStack {
             Color(SessionStyle.page).ignoresSafeArea()
-            if state.pictures > 0, state.status != .closed {
+            if connection.hasPicture, state.status != .closed {
                 PictureSession(controller: connection.controller, picture: connection.picture, bar: state.viewOnly ? nil : .mac(Self.combinations))
                     .overlay(alignment: .top) { if state.status == .reconnecting { pill("Connection lost. Reconnecting") } }
             } else {

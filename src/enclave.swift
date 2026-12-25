@@ -1,5 +1,5 @@
 // Secure Enclave keys for passkey.rs (CryptoKit has no C interface). Built by
-// build.rs for the Mac, and by Xcode as part of the iPad app.
+// build.rs for the Mac, and by Xcode as part of the iPhone and iPad app.
 // An id is: length of the enclave's key blob (2 bytes), the blob, and a public
 // key, and a checksum. The blob only works in the Secure Enclave that made it.
 import CryptoKit
@@ -7,8 +7,8 @@ import Foundation
 import LocalAuthentication
 
 #if os(iOS)
-/// A random number that stays in this iPad's keychain: apps can't ask for the
-/// device's own id, and a backup restored on another iPad must not bring it along.
+/// A random number that stays in this device's keychain: apps can't ask for the
+/// device's own id, and a backup restored on another one must not bring it along.
 private func deviceID() -> Data? {
     let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "RustRemote", kSecAttrAccount: "device-id"]
     var found: CFTypeRef?
@@ -63,7 +63,11 @@ public func rrEnclaveOpen(_ idPtr: UnsafePointer<UInt8>, _ len: Int, _ salt: Uns
     let n = Int(id[0]) << 8 | Int(id[1])
     guard id.count == 2 + n + 64 else { return 2 }
     let context = LAContext()
+    #if os(iOS)
+    context.localizedReason = "Unlock your vault"
+    #else
     context.localizedReason = "unlock your RustRemote vault"
+    #endif
     guard let key = try? SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: Data(id[2..<2 + n]), authenticationContext: context),
           let other = try? P256.KeyAgreement.PublicKey(rawRepresentation: Data(id[(2 + n)...]))
     else { return 2 }

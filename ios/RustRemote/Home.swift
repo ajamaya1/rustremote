@@ -27,7 +27,7 @@ struct Home: View {
             withAnimation { columns = shown ? .detailOnly : .automatic }
         }
         .sheet(item: $model.question) { LoginSheet(question: $0) }
-        .alert("RustRemote", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+        .alert("LabCommander", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? "") }
         .alert("Unlock with \(Device.unlock)?", isPresented: $model.offersPasskey) {

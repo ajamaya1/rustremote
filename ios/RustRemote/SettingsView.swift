@@ -41,7 +41,7 @@ struct SettingsView: View {
                 } footer: { Text(model.tailnet.hasKey ? "Your Tailscale computers show in the list." : "Shows the computers on your Tailscale network in the list.") }
                 Section {
                     Button("Import from your computer") { isPicking = true }
-                } footer: { Text("On your computer, choose Export in RustRemote, and save the file to iCloud Drive or send it here with AirDrop.") }
+                } footer: { Text("In the app on your computer, choose Export. Then save the file to iCloud Drive, or send it here with AirDrop.") }
                 Section {
                     LabeledContent("Version", value: "\(info("CFBundleShortVersionString")) (\(info("CFBundleVersion")))")
                 } footer: { Text("Not on \(Device.name) yet: RDP, SSH, Windows 365, live video.") }
@@ -52,7 +52,7 @@ struct SettingsView: View {
             .sheet(item: $editing) { LoginEditor(login: $0) }
             .sheet(item: $file) { ImportView(file: $0) }
             .fileImporter(isPresented: $isPicking, allowedContentTypes: [.data], onCompletion: read)
-            .alert("RustRemote", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+            .alert("LabCommander", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
                 Button("OK") {}
             } message: { Text(model.message ?? "") }
         }
@@ -77,7 +77,7 @@ struct SettingsView: View {
             defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= 64 << 20 else {
-                model.message = "That file is too large to be a RustRemote export."
+                model.message = "That file is too large to be an export of your sessions."
                 return
             }
             file = ImportFile(name: url.lastPathComponent, data: try Data(contentsOf: url))

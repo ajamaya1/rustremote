@@ -107,7 +107,7 @@ fn reply(f: impl FnOnce() -> Answer) -> RrReply {
         Ok(Ok(Value::Null)) => (RR_OK, Vec::new()),
         Ok(Ok(v)) => (RR_OK, v.to_string().into_bytes()),
         Ok(Err(Fail(code, text))) => (code, text.into_bytes()),
-        Err(_) => (RR_PANIC, b"Something went wrong inside RustRemote. Try again.".to_vec()),
+        Err(_) => (RR_PANIC, b"Something went wrong inside the app. Try again.".to_vec()),
     };
     RrReply { status, body: body.into() }
 }
@@ -545,7 +545,7 @@ const MAX_FILE: usize = 64 << 20;
 pub unsafe extern "C" fn rr_import_open(file: RrStr, password: RrStr, code: RrStr) -> RrReply {
     reply(|| {
         if file.len > MAX_FILE {
-            return Err(Fail(RR_ERROR, "That file is too large to be a RustRemote export.".into()));
+            return Err(Fail(RR_ERROR, "That file is too large to be an export of your sessions.".into()));
         }
         let (password, code) = (text(password)?, text(code)?);
         let locks = LOCKS.load(Ordering::Acquire);
@@ -996,7 +996,7 @@ fn start(n: u64, s: Session, login: Login, wake: Wake) {
             if let Some(sh) = sc.shared() {
                 sh.close();
             }
-            sc.say(Some("closed"), Some("Something went wrong inside RustRemote.".into()), "Disconnected".into());
+            sc.say(Some("closed"), Some("Something went wrong inside the app.".into()), "Disconnected".into());
         }
     });
 }

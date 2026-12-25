@@ -16,12 +16,12 @@ final class Connection: SessionLink {
         var viewOnly = false
         var live = false
         var liveMissing: String?
-        var pictures = 0
         var hasClipboard = false
     }
 
     let session: Session
     private(set) var state = State()
+    private(set) var hasPicture = false
     let controller = SessionController()
     let picture = SessionPicture()
 
@@ -88,6 +88,7 @@ final class Connection: SessionLink {
         guard !isClosed, let new = try? Core.decode(State.self, Core.take(rr_screen_state(screen))) else { return }
         if new.status != .connected { held = [:] }
         state = new
+        hasPicture = picture.size.width > 0
         // Copies stay on this device: not on to others through iCloud.
         if new.hasClipboard, !controller.isSuspended {
             let text = String(decoding: Core.bytes(rr_screen_take_clipboard(screen)), as: UTF8.self)
@@ -142,7 +143,7 @@ final class Connection: SessionLink {
 /// Copies the picture on its own thread, at most one round at a time. The core
 /// calls `wake` from any thread.
 final class Feed: Sendable {
-    private struct State { var screen: UInt64 = 0; var queued = false; var changed: (@Sendable () -> Void)? }
+    private struct State { var screen: UInt64 = 0; var queued = false; var hasPicture = false; var changed: (@Sendable () -> Void)? }
     private let picture: SessionPicture
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let queue = DispatchQueue(label: "picture", qos: .userInteractive)
@@ -176,7 +177,7 @@ final class Feed: Sendable {
             guard screen != 0 else { return }
             // Valid during these calls only, which `self` outlives.
             let context = Unmanaged.passUnretained(picture).toOpaque()
-            _ = rr_screen_frame(screen, context, { context, width, height in
+            let isNew = rr_screen_frame(screen, context, { context, width, height in
                 Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue().resize(width: width, height: height)
             }, { context, x, y, width, height, pixels, stride in
                 guard let pixels else { return }
@@ -184,6 +185,13 @@ final class Feed: Sendable {
                 Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue()
                     .update(.init(x: x, y: y, width: width, height: height), bytes: bytes, bytesPerRow: stride * 4)
             })
+            if isNew {
+                // The view waits for the first one.
+                state.withLock { s in
+                    defer { s.hasPicture = true }
+                    return s.hasPicture ? nil : s.changed
+                }?()
+            }
             _ = rr_screen_cursor(screen, context) { context, width, height, hotX, hotY, pixels in
                 guard let pixels, let image = cursorImage(width, height, pixels) else { return }
                 Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue()
