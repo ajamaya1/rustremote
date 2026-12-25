@@ -174,10 +174,9 @@ pub fn check_new_password(pw: &str) -> Result<()> {
         c.len() > 1 && steps * 10 >= (c.len() - 1) * 7
     };
     const ROWS: &str = "qwertyuiopasdfghjklzxcvbnm";
-    let repeated = (1..=low.len() / 2).any(|n| low.is_char_boundary(n) && n <= 6 && low.len() > n && {
-        let unit = &low.as_bytes()[..n];
-        low.as_bytes().chunks(n).all(|c| unit.starts_with(c))
-    });
+    // By characters: a letter outside English is more than one byte.
+    let chars: Vec<char> = low.chars().collect();
+    let repeated = (1..=chars.len() / 2).any(|n| n <= 6 && chars.chunks(n).all(|c| chars[..n].starts_with(c)));
     let digits_and_symbols = low.chars().filter(|c| !c.is_alphabetic()).count();
     if distinct < 6 || repeated || run(&low) || ROWS.contains(&low) || (rest.chars().count() < 4 && digits_and_symbols < 12) {
         bail!("That master password is too easy to guess. Try four or more unrelated words.");

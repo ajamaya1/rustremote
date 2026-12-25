@@ -150,8 +150,10 @@ fn a_master_password_in_any_script_is_judged_by_its_characters() {
 }
 
 #[test]
-#[ignore = "defect: the \"short piece repeated\" rule counts bytes, not characters, so a 6-letter Cyrillic or Greek word typed three times is accepted while a Latin one is refused"]
 fn one_short_word_repeated_is_refused_in_every_script() {
     assert!(check_new_password("zeldaqzeldaqzeldaq").is_err());
     assert!(check_new_password("чайникчайникчайник").is_err());
+    assert!(check_new_password("λέξημαλέξημαλέξημα").is_err());
+    assert!(check_new_password("чайникЧайникЧАЙНИКчай").is_err(), "capitals, and cut off part way");
+    assert!(check_new_password("чайникворотаболото").is_ok(), "different words of the same length");
 }
