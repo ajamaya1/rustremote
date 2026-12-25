@@ -74,8 +74,18 @@ impl Edge {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Stands in for the mouse of the person at this computer.
+    pub(super) static MOUSE: std::cell::Cell<Option<Option<f32>>> = const { std::cell::Cell::new(None) };
+}
+
 /// How far the mouse is from the window's top, and whether a button is down.
 fn mouse(ctx: &egui::Context, window: isize) -> (Option<f32>, bool) {
+    #[cfg(test)]
+    if let Some(y) = MOUSE.get() {
+        return (y, false);
+    }
     #[cfg(windows)]
     if window != 0 {
         use windows_sys::Win32::Foundation::POINT;
@@ -92,6 +102,34 @@ fn mouse(ctx: &egui::Context, window: isize) -> (Option<f32>, bool) {
     }
     let _ = window;
     ctx.input(|i| (i.pointer.latest_pos().map(|p: Pos2| p.y), i.pointer.any_down()))
+}
+
+/// A maximized window that comes back from full screen keeps the size of the
+/// whole screen, taskbar included (winit 0.30): gives it its own again. Call it
+/// with every picture that isn't full screen.
+#[cfg(windows)]
+pub(super) fn refit(window: isize) {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SetWindowPos, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_NOACTIVATE, SWP_NOZORDER};
+    // SAFETY: questions into plain structs, and moving our own window.
+    unsafe {
+        if window == 0 || IsZoomed(window) == 0 {
+            return;
+        }
+        let (mut r, mut i): (_, MONITORINFO) = (std::mem::zeroed(), std::mem::zeroed());
+        i.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetWindowRect(window, &mut r) == 0 || GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut i) == 0 {
+            return;
+        }
+        let (all, work) = (i.rcMonitor, i.rcWork);
+        if (r.left, r.top, r.right, r.bottom) == (all.left, all.top, all.right, all.bottom) {
+            // Windows puts the frame of a maximized window just outside.
+            let dpi = GetDpiForWindow(window);
+            let f = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            SetWindowPos(window, 0, work.left - f, work.top - f, work.right - work.left + 2 * f, work.bottom - work.top + 2 * f, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
 }
 
 impl App {

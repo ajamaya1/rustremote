@@ -2660,6 +2660,9 @@ impl App {
         #[cfg(windows)]
         {
             self.app_keys(ctx);
+            if !self.focus_mode && ctx.input(|i| i.viewport().fullscreen) == Some(false) {
+                full_screen::refit(self.parent_hwnd);
+            }
             if self.gate.is_unlocked() {
                 crate::wincover::leave_out(self.store.settings.hide_from_capture);
             }

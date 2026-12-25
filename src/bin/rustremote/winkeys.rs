@@ -5,21 +5,21 @@
 //! F11 fills the screen with the session, or goes back; Ctrl+Alt+Home goes to
 //! the Home screen.
 //!
-//! Remote Desktop and egui read the keyboard on the app's own thread: a message
-//! hook sees their keys first. Edge has processes of its own and asks before it
+//! egui reads the keyboard on the app's own thread, Remote Desktop on one it
+//! makes for each connection: message hooks see their keys first. Edge has processes of its own and asks before it
 //! uses such a key (cloudpc/guard.rs).
 
-use std::cell::RefCell;
-use std::sync::OnceLock;
+use std::cell::Cell;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_F11, VK_HOME, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetAncestor, SetForegroundWindow, SetWindowTextW, SetWindowsHookExW, GA_ROOT, HC_ACTION, MSG, PM_REMOVE, WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP, WM_NULL,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, EnumChildWindows, GetAncestor, GetWindowThreadProcessId, IsWindow, SetForegroundWindow, SetWindowTextW, SetWindowsHookExW, UnhookWindowsHookEx, GA_ROOT,
+    HC_ACTION, HHOOK, MSG, PM_REMOVE, WH_GETMESSAGE, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -55,48 +55,83 @@ fn held() -> Held {
     Held { ctrl: on(VK_CONTROL), alt: on(VK_MENU), shift: on(VK_SHIFT), win: on(VK_LWIN) || on(VK_RWIN) }
 }
 
-/// Everything here is on the thread of the windows.
-#[derive(Default)]
 struct State {
     /// The app's windows with sessions: their keys are looked at.
     windows: Vec<HWND>,
     pressed: Vec<(HWND, AppKey, Instant)>,
-    /// Its release doesn't go to the session either.
-    down: Option<u16>,
+    /// A window of each thread that reads keys, that thread, and its hook.
+    hooks: Vec<(HWND, u32, HHOOK)>,
 }
 
-thread_local! {
-    static STATE: RefCell<State> = RefCell::default();
-}
+static STATE: Mutex<State> = Mutex::new(State { windows: Vec::new(), pressed: Vec::new(), hooks: Vec::new() });
 static CTX: OnceLock<egui::Context> = OnceLock::new();
+thread_local! {
+    /// Its release doesn't go to the session either.
+    static DOWN: Cell<Option<u16>> = const { Cell::new(None) };
+}
 
-/// Starts looking at the keys of this window of the current thread.
+fn state() -> MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts looking at the keys of this window.
 pub fn watch(window: HWND, ctx: &egui::Context) {
     if window == 0 {
         return;
     }
-    let first = STATE.with_borrow_mut(|s| {
-        if !s.windows.contains(&window) {
-            s.windows.push(window);
+    let _ = CTX.set(ctx.clone());
+    let mut s = state();
+    if !s.windows.contains(&window) {
+        s.windows.push(window);
+    }
+    s.hook(window);
+}
+
+/// Also looks at the keys of everything inside this window. Remote Desktop's
+/// part that reads them comes with the connection: call it again now and then.
+pub fn watch_inside(window: HWND) {
+    // SAFETY: only called below, with a list that outlives the call.
+    unsafe extern "system" fn add(w: HWND, all: LPARAM) -> i32 {
+        (*(all as *mut Vec<HWND>)).push(w);
+        1
+    }
+    let mut all = Vec::<HWND>::new();
+    // SAFETY: see `add`.
+    unsafe { EnumChildWindows(window, Some(add), std::ptr::addr_of_mut!(all) as LPARAM) };
+    let mut s = state();
+    for w in all {
+        s.hook(w);
+    }
+}
+
+impl State {
+    /// Hooks the thread of this window, once. Only threads of this program.
+    fn hook(&mut self, window: HWND) {
+        // SAFETY: questions about a window, and hooks of our own for one thread
+        // each. A window that is gone may have taken its thread with it.
+        unsafe {
+            self.hooks.retain(|(w, _, h)| IsWindow(*w) != 0 || (UnhookWindowsHookEx(*h), false).1);
+            let mut program = 0;
+            let thread = GetWindowThreadProcessId(window, &mut program);
+            if thread != 0 && program == GetCurrentProcessId() && !self.hooks.iter().any(|(_, t, _)| *t == thread) {
+                let h = SetWindowsHookExW(WH_GETMESSAGE, Some(on_key), 0, thread);
+                if h != 0 {
+                    self.hooks.push((window, thread, h));
+                }
+            }
         }
-        s.windows.len() == 1
-    });
-    if first && CTX.set(ctx.clone()).is_ok() {
-        // SAFETY: a hook for this thread only, which stays as long as the app.
-        unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(on_key), 0, GetCurrentThreadId()) };
     }
 }
 
 /// The window is gone.
 pub fn forget(window: HWND) {
-    STATE.with_borrow_mut(|s| {
-        s.windows.retain(|w| *w != window);
-        s.pressed.retain(|(w, ..)| *w != window);
-    });
+    let mut s = state();
+    s.windows.retain(|w| *w != window);
+    s.pressed.retain(|(w, ..)| *w != window);
 }
 
 pub fn press(window: HWND, key: AppKey) {
-    STATE.with_borrow_mut(|s| s.pressed.push((window, key, Instant::now())));
+    state().pressed.push((window, key, Instant::now()));
     if let Some(c) = CTX.get() {
         c.request_repaint_of(egui::ViewportId::ROOT);
     }
@@ -114,11 +149,10 @@ pub fn offer(window: HWND, key: u16, repeated: bool) -> bool {
 
 /// What was pressed in this window since the last call.
 pub fn take(window: HWND) -> Vec<AppKey> {
-    STATE.with_borrow_mut(|s| {
-        let mine = s.pressed.iter().filter(|(w, _, at)| *w == window && at.elapsed() < Duration::from_secs(2)).map(|(_, k, _)| *k).collect();
-        s.pressed.retain(|(w, ..)| *w != window);
-        mine
-    })
+    let mut s = state();
+    let mine = s.pressed.iter().filter(|(w, _, at)| *w == window && at.elapsed() < Duration::from_secs(2)).map(|(_, k, _)| *k).collect();
+    s.pressed.retain(|(w, ..)| *w != window);
+    mine
 }
 
 // SAFETY: only Windows calls this, with a message that is about to be handed out.
@@ -129,13 +163,14 @@ unsafe extern "system" fn on_key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match m.message {
             WM_KEYDOWN | WM_SYSKEYDOWN if key == VK_F11 || key == VK_HOME => {
                 let window = GetAncestor(m.hwnd, GA_ROOT);
-                if STATE.with_borrow(|s| s.windows.contains(&window)) && offer(window, key, m.lParam >> 30 & 1 != 0) {
-                    STATE.with_borrow_mut(|s| s.down = Some(key));
+                let ours = state().windows.contains(&window);
+                if ours && offer(window, key, m.lParam >> 30 & 1 != 0) {
+                    DOWN.set(Some(key));
                     m.message = WM_NULL;
                 }
             }
-            WM_KEYUP | WM_SYSKEYUP if STATE.with_borrow(|s| s.down == Some(key)) => {
-                STATE.with_borrow_mut(|s| s.down = None);
+            WM_KEYUP | WM_SYSKEYUP if DOWN.get() == Some(key) => {
+                DOWN.set(None);
                 m.message = WM_NULL;
             }
             _ => {}

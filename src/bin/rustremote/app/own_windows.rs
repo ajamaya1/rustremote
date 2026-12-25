@@ -383,7 +383,12 @@ pub(super) fn draw(ctx: &egui::Context, id: ViewportId) {
     let Some(mut inner) = own.inner.take() else { return };
     let (window, unlocked) = (own.handle(ctx, &info), crate::vault::is_unlocked());
     #[cfg(windows)]
-    crate::wincover::set(window, !unlocked, t.locked);
+    {
+        crate::wincover::set(window, !unlocked, t.locked);
+        if info.fullscreen == Some(false) {
+            super::full_screen::refit(window);
+        }
+    }
     if unlocked {
         let full = if info.fullscreen != Some(true) {
             own.edge.end();

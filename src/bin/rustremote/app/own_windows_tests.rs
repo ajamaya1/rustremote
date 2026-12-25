@@ -796,3 +796,8 @@ fn with_real_windows() {
     assert!(fast.lock().unwrap().iter().any(|n| n == "ended"), "quitting ends the sessions");
     println!("all steps done");
 }
+
+/// The whole app in a real window on Windows.
+#[cfg(windows)]
+#[path = "win_tests.rs"]
+mod on_windows;

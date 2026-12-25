@@ -15,7 +15,7 @@ use anyhow::{anyhow, bail, Result};
 use eframe::egui;
 use zeroize::Zeroize;
 use windows::core::{implement, w, IUnknown, Interface, BSTR, VARIANT, GUID, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, RECT};
+use windows::Win32::Foundation::{BOOL, HWND};
 use windows::Win32::System::Com::{
     IConnectionPoint, IConnectionPointContainer, IDispatch, IDispatch_Impl, IDispatch_Vtbl, ITypeInfo, DISPATCH_FLAGS, DISPATCH_METHOD,
     DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, EXCEPINFO,
@@ -24,7 +24,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD
 use windows::Win32::System::Ole::{OleInitialize, DISPID_PROPERTYPUT};
 use windows::Win32::System::Variant::{VT_BYREF, VT_I4};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, MoveWindow, SetWindowLongPtrW,
+    CreateWindowExW, DestroyWindow, GetWindowLongPtrW, MoveWindow, SetWindowLongPtrW,
     ShowWindow, GWL_STYLE, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
@@ -497,24 +497,38 @@ impl RdpTab {
         }
     }
 
-    /// Debug aid: where the native window is and whether it is visible.
-    #[allow(dead_code)]
-    pub fn debug_state(&self) -> String {
-        match &self.live {
-            None => "no window yet".into(),
-            Some(l) => unsafe {
-                let mut r = RECT::default();
-                let _ = GetWindowRect(l.hwnd, &mut r);
-                format!(
-                    "hwnd visible={} rect=({},{})-({},{})",
-                    IsWindowVisible(l.hwnd).as_bool(),
-                    r.left,
-                    r.top,
-                    r.right,
-                    r.bottom
-                )
-            },
+    /// For tests in a real window: the control's window, the one that reads
+    /// the keyboard, and the size asked for.
+    #[cfg(test)]
+    pub fn window(&self) -> Option<isize> {
+        self.live.as_ref().map(|l| l.hwnd.0 as isize)
+    }
+    #[cfg(test)]
+    pub fn keyboard_window(&self) -> Option<isize> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
+        // SAFETY: only called below, with a Vec that outlives the call.
+        unsafe extern "system" fn add(w: isize, all: isize) -> i32 {
+            (*(all as *mut Vec<isize>)).push(w);
+            1
         }
+        let (mut all, mut name) = (Vec::<isize>::new(), [0u16; 64]);
+        // SAFETY: see `add`; the rest are questions.
+        unsafe {
+            EnumChildWindows(self.window()?, Some(add), std::ptr::addr_of_mut!(all) as isize);
+            all.into_iter().find(|w| {
+                let n = GetClassNameW(*w, name.as_mut_ptr(), 64);
+                String::from_utf16_lossy(&name[..n as usize]) == "IHWindowClass"
+            })
+        }
+    }
+    /// As if the user had picked it from "Send keys".
+    #[cfg(test)]
+    pub fn pick(&mut self, label: &str) {
+        self.picked = SEND_KEYS.iter().find(|(l, _)| *l == label).map(|(_, keys)| (*keys, Instant::now()));
+    }
+    #[cfg(test)]
+    pub fn asked_size(&self) -> Option<(i32, i32, i32)> {
+        self.live.as_ref().map(|l| l.req_size)
     }
 
     /// Creates the ATL host window + control and configures it. `rect` is the
@@ -836,6 +850,7 @@ impl RdpTab {
     /// Who gets what is typed: the session, until the app around it is clicked
     /// or one of its text boxes is in use.
     fn keyboard(&self, live: &mut Live, ctx: &egui::Context) {
+        crate::winkeys::watch_inside(live.hwnd.0 as isize);
         let clicked = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. })));
         // Until the button is up, a text box may still be about to take over.
         let pressing = ctx.input(|i| i.pointer.any_down());
@@ -1388,8 +1403,8 @@ mod user_tests {
             unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_CHILD};
                 MoveWindow(live.hwnd, 0, 0, 640, 500, true).unwrap();
-                let mut r = RECT::default();
-                GetWindowRect(GetWindow(live.hwnd, GW_CHILD).unwrap(), &mut r).unwrap();
+                let mut r = windows::Win32::Foundation::RECT::default();
+                windows::Win32::UI::WindowsAndMessaging::GetWindowRect(GetWindow(live.hwnd, GW_CHILD).unwrap(), &mut r).unwrap();
                 assert_eq!((r.right - r.left, r.bottom - r.top), (640, 500));
             }
             live.destroy();
