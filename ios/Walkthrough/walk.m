@@ -302,8 +302,7 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
             return;
         }
         if ([what isEqualToString:@"wait"]) return next();
-        CGRect f = o.accessibilityFrame;
-        NSArray *p = @[ @(CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f))) ];
+        NSArray *p = @[ @(o.accessibilityActivationPoint) ]; // on a switch: not its text
         // SwiftUI's buttons ignore made-up touches; this is how VoiceOver presses them.
         if ([what isEqualToString:@"tap"] && ![o conformsToProtocol:@protocol(UITextInput)] && [o accessibilityActivate]) return next();
         if ([what isEqualToString:@"tap"]) return touch(p, p, 0.05, 1, next);
@@ -359,8 +358,10 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         UIResponder *r = nil;
         for (UIWindow *x in windows().reverseObjectEnumerator) if ((r = first(x))) break;
         if ([r isKindOfClass:UISearchBar.class]) r = ((UISearchBar *)r).searchTextField;
-        if (![r conformsToProtocol:@protocol(UIKeyInput)]) { // the first keyboard takes its time
-            if (tries < 50) return after(0.1, ^{ run(lines, at, tries + 1); });
+        if (![r conformsToProtocol:@protocol(UIKeyInput)]) { // the first keyboard takes its time, and may miss the tap
+            static int again = 0;
+            if (tries < 30) return after(0.1, ^{ run(lines, at, tries + 1); });
+            if (at && again++ < 3 && [lines[at - 1] hasPrefix:@"tap|"]) return run(lines, at - 1, 0);
             return say([NSString stringWithFormat:@"FAILED: nowhere to type (%@)", r]);
         }
         if ([what isEqualToString:@"delete"]) {
@@ -400,6 +401,15 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
     after(0.1, ^{ run(lines, at, tries + 1); });
 }
 
+/// Not before the app is in front: a new install takes its time.
+static void begin(void) {
+    after(1.5, ^{
+        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return begin();
+        NSString *s = [NSString stringWithContentsOfFile:[folder stringByAppendingPathComponent:@"script"] encoding:NSUTF8StringEncoding error:nil];
+        run([[s stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsSeparatedByString:@"\n"], 0, 0);
+    });
+}
+
 __attribute__((constructor)) static void start(void) {
     fakeWeb();
     folder = @(getenv("WALK_DIR") ?: "");
@@ -407,8 +417,5 @@ __attribute__((constructor)) static void start(void) {
     void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
     void (*automate)(int) = dlsym(ax, "_AXSSetAutomationEnabled");
     if (automate) automate(1);
-    after(1.5, ^{
-        NSString *s = [NSString stringWithContentsOfFile:[folder stringByAppendingPathComponent:@"script"] encoding:NSUTF8StringEncoding error:nil];
-        run([[s stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsSeparatedByString:@"\n"], 0, 0);
-    });
+    begin();
 }

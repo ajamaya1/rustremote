@@ -159,11 +159,10 @@ struct SessionList: View {
             }
         }
         .animation(.default, value: model.notice)
-        .onChange(of: model.offersPasskey, initial: true) { _, asks in
-            // The first search makes iPadOS ask about the local network: one
-            // question at a time.
-            if !asks { model.nearby.start() }
-        }
+        // The first search makes iPadOS ask about the local network: one question
+        // at a time.
+        .onChange(of: model.offersPasskey) { _, asks in if !asks { model.nearby.start() } }
+        .onAppear { if !model.offersPasskey { model.nearby.start() } }
         .onDisappear { model.nearby.stop() }
         .task {
             // The core decides whether it is time to.

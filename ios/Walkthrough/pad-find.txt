@@ -19,14 +19,6 @@ sleep|1.5
 shot|find-03-narrow
 narrow|off
 sleep|1.5
-tap|Search
-sleep|1
-type|garage
-sleep|1
-shot|find-04-search
-delete|6
-hide
-sleep|1
 tap|Settings
 sleep|1.5
 tap|Licences
@@ -35,6 +27,14 @@ shot|find-06-licences
 tap|Settings
 sleep|1
 tap|Done
+sleep|1
+tap|Search
+sleep|1
+type|garage
+sleep|1
+shot|find-04-search
+delete|6
+hide
 sleep|1
 tap|Den Mac
 wait|Save in my list

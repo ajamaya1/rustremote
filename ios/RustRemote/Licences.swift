@@ -33,7 +33,7 @@ struct Licences: View {
             if line.hasPrefix("## ") { part = String(line.dropFirst(3)) }
             guard line.hasPrefix("| "), !line.hasPrefix("| What"), !line.hasPrefix("| Package |") else { continue }
             let c = line.split(separator: "|").map { String($0).trimmed.replacingOccurrences(of: "`", with: "") }
-            if part.hasPrefix("Also"), c.count >= 3 {
+            if part.hasPrefix("Also"), c.count >= 3, c[1].hasPrefix("MIT") { // not our own part, nor Apple's
                 others.append(Item(id: n, name: c[0], licence: c[1]))
             } else if part == "Packages", c.count >= 5 {
                 packages.append(Item(id: n, name: "\(c[0]) \(c[1])", licence: c[2], source: URL(string: c[4]).flatMap { $0.scheme == "https" ? $0 : nil }))
