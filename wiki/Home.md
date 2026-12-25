@@ -38,7 +38,7 @@ Most things work the same. These are the differences today:
 | Live video from a Mac | Yes, with a suitable NVIDIA card | No |
 | Windows 365 | Yes | No |
 | Use all monitors, H.264 graphics, RDP "Full screen" option | Yes | No |
-| "Send keys" menu in RDP | No | Yes |
+| "Send keys" menu in RDP | Yes | Yes |
 | Phone or security key as a passkey | Yes | No |
 | Open sessions in separate windows | Yes | No, always tabs |
 | Company rules (Group Policy) | Yes | No |
