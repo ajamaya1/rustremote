@@ -663,6 +663,188 @@ mod limit_tests {
     }
 
     #[test]
+    fn fast_colours_match_the_general_conversion() {
+        for v in 0..=u16::MAX {
+            let b = v.to_le_bytes();
+            assert_eq!(from_565(b), PixelFormat::RGB565.decode(&b), "{v:04x}");
+        }
+        let bytes: Vec<u8> = (0..600u32).map(|i| ((i * 7919) >> 3) as u8).collect();
+        for pf in [PixelFormat::RGB888, PixelFormat::RGB565, PixelFormat::BGR233] {
+            let pix = Pix::new(pf);
+            for size in [pix.bpp, pix.cbpp] {
+                for n in 0..40 {
+                    let src = &bytes[..n * size];
+                    let mut out = vec![0; n];
+                    pix.row(src, size, &mut out);
+                    let want: Vec<u32> = src.chunks(size).map(|p| pf.decode(&[p, &[0; 4][..pix.bpp - size]].concat())).collect();
+                    assert_eq!(out, want, "{pf:?}, {size} bytes each");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn copies_within_the_screen_may_overlap() {
+        let (fw, fh) = (13, 11);
+        let screen = |sx, sy, x, y, w, h| {
+            let mut fb = Framebuffer::new(fw, fh);
+            fb.pixels.iter_mut().enumerate().for_each(|(i, p)| *p = i as u32);
+            let mut want = fb.pixels.clone();
+            for (r, c) in (0..h).flat_map(|r| (0..w).map(move |c| (r, c))) {
+                if sx + c < fw && sy + r < fh && x + c < fw && y + r < fh {
+                    want[(y + r) * fw + x + c] = ((sy + r) * fw + sx + c) as u32;
+                }
+            }
+            fb.copy_rect(sx, sy, x, y, w, h);
+            assert_eq!(fb.pixels, want, "{w}x{h} from {sx},{sy} to {x},{y}");
+        };
+        for at in 0..5usize.pow(4) {
+            let n = |i: u32| at / 5usize.pow(i) % 5 * 3;
+            for (w, h) in [(1, 1), (5, 4), (13, 11), (20, 2)] {
+                screen(n(0), n(1), n(2), n(3), w, h);
+            }
+        }
+    }
+
+    /// ZRLE tiles as the standard describes them, one pixel at a time.
+    fn plain_zrle(mut b: &[u8], w: usize, h: usize, pf: PixelFormat) -> Option<Vec<u32>> {
+        fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+            let (a, rest) = b.split_at_checked(n)?;
+            *b = rest;
+            Some(a)
+        }
+        fn run(b: &mut &[u8]) -> Option<usize> {
+            let mut n = 1;
+            loop {
+                let v = take(b, 1)?[0];
+                n += v as usize;
+                if v != 255 {
+                    return Some(n);
+                }
+            }
+        }
+        let size = pf.cpixel_bytes();
+        let colour = |b: &mut &[u8]| take(b, size).map(|p| pf.decode(p));
+        let mut out = vec![0; w * h];
+        for (ty, tx) in (0..h).step_by(64).flat_map(|ty| (0..w).step_by(64).map(move |tx| (ty, tx))) {
+            let (tw, th) = (64.min(w - tx), 64.min(h - ty));
+            let kind = take(&mut b, 1)?[0] as usize;
+            let colours = match kind { 0 | 128 => 0, 1..=16 => kind, 130.. => kind - 128, _ => return None };
+            let pal = (0..colours).map(|_| colour(&mut b)).collect::<Option<Vec<_>>>()?;
+            let mut tile = Vec::new();
+            match kind {
+                0 => tile = (0..tw * th).map(|_| colour(&mut b)).collect::<Option<_>>()?,
+                1 => tile.resize(tw * th, pal[0]),
+                2..=16 => {
+                    let bits = match kind { 2 => 1, 3 | 4 => 2, _ => 4 };
+                    for _ in 0..th {
+                        let row = take(&mut b, (tw * bits).div_ceil(8))?;
+                        for x in 0..tw {
+                            let v = row[x * bits / 8] as usize >> (8 - bits - x * bits % 8) & ((1 << bits) - 1);
+                            tile.push(*pal.get(v)?);
+                        }
+                    }
+                }
+                _ => {
+                    while tile.len() < tw * th {
+                        let (c, n) = if kind == 128 {
+                            (colour(&mut b)?, run(&mut b)?)
+                        } else {
+                            let v = take(&mut b, 1)?[0] as usize;
+                            (*pal.get(v & 127)?, if v > 127 { run(&mut b)? } else { 1 })
+                        };
+                        tile.resize(tile.len() + n, c);
+                    }
+                    if tile.len() > tw * th {
+                        return None;
+                    }
+                }
+            }
+            for (i, p) in tile.into_iter().enumerate() {
+                out[(ty + i / tw) * w + tx + i % tw] = p;
+            }
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn unpacks_exactly_what_the_standard_says() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        let (mut good, mut bad) = (0, 0);
+        // One buffer for all, so leftovers of earlier pictures would show.
+        let mut out = Vec::new();
+        for round in 0..3000 {
+            let pf = [PixelFormat::RGB888, PixelFormat::RGB565, PixelFormat::BGR233][round % 3];
+            let (w, h) = (rng.gen_range(1..140), rng.gen_range(1..80));
+            let mut raw = Vec::new();
+            for (ty, tx) in (0..h).step_by(64).flat_map(|ty| (0..w).step_by(64).map(move |tx| (ty, tx))) {
+                let (tw, th) = (64.min(w - tx), 64.min(h - ty));
+                let kind = [0, 1, 2, 3, 4, 5, 9, 16, 128, 130, 131, 200, 255][rng.gen_range(0..13)];
+                let colours = match kind { 0 | 128 => 0, 1..=16 => kind, _ => kind - 128 };
+                raw.push(kind as u8);
+                let mut bytes = |raw: &mut Vec<u8>, n: usize| raw.extend((0..n).map(|_| rng.gen::<u8>()));
+                bytes(&mut raw, colours * pf.cpixel_bytes());
+                match kind {
+                    0 => bytes(&mut raw, tw * th * pf.cpixel_bytes()),
+                    1 => {}
+                    2..=16 => {
+                        let bits = match kind { 2 => 1, 3 | 4 => 2, _ => 4 };
+                        for _ in 0..th {
+                            let mut row = vec![0u8; (tw * bits).div_ceil(8)];
+                            for x in 0..tw {
+                                row[x * bits / 8] |= (rng.gen_range(0..kind) << (8 - bits - x * bits % 8)) as u8;
+                            }
+                            raw.extend(row);
+                        }
+                    }
+                    _ => {
+                        let mut left = tw * th;
+                        while left > 0 {
+                            let n = if rng.gen_bool(0.1) { rng.gen_range(1..=left) } else { rng.gen_range(1..=left.min(12)) };
+                            if kind == 128 {
+                                raw.extend((0..pf.cpixel_bytes()).map(|_| rng.gen::<u8>()));
+                            } else {
+                                raw.push(rng.gen_range(0..colours) as u8 | if n > 1 { 128 } else { 0 });
+                            }
+                            if n > 1 || kind == 128 {
+                                raw.extend(std::iter::repeat_n(255, (n - 1) / 255));
+                                raw.push(((n - 1) % 255) as u8);
+                            }
+                            left -= n;
+                        }
+                    }
+                }
+            }
+            // Some are damaged: both must refuse the same ones.
+            if round % 4 == 0 {
+                let at = rng.gen_range(0..raw.len());
+                raw[at] = rng.gen();
+            }
+            if round % 16 == 1 {
+                raw.truncate(rng.gen_range(0..raw.len()));
+            }
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            z.write_all(&raw).unwrap();
+            let data = z.finish().unwrap();
+            let msg = [&(data.len() as u32).to_be_bytes()[..], &data].concat();
+            let got = Zrle::new().decode_into(&mut msg.as_slice(), w, h, &Pix::new(pf), &mut out);
+            match plain_zrle(&raw, w, h, pf) {
+                Some(want) => {
+                    got.unwrap();
+                    assert!(out[..w * h] == want, "round {round}, {w}x{h}, {pf:?}");
+                    good += 1;
+                }
+                None => {
+                    assert!(got.is_err(), "round {round}, {w}x{h}, {pf:?}");
+                    bad += 1;
+                }
+            }
+        }
+        assert!(good > 2000 && bad > 100, "{good} good, {bad} damaged");
+    }
+
+    #[test]
     fn random_server_data_never_panics() {
         use rand::{Rng, SeedableRng};
         let mut rng = rand::rngs::StdRng::seed_from_u64(7);

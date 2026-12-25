@@ -483,12 +483,13 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
                         shown = Instant::now();
                     }
                 }
-                // All at once, so the window never shows half a picture.
-                shared.damage(&mut areas);
+                // Counted first: the window may draw it at once.
                 if n > 0 {
                     shared.pictures.fetch_add(1, Ordering::Relaxed);
                     shared.receive_us.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
                 }
+                // All at once, so the window never shows half a picture.
+                shared.damage(&mut areas);
                 if full_refresh {
                     pacer.resized((fbw, fbh));
                     shared.send(&rfb::update_request(false, 0, 0, fbw, fbh));

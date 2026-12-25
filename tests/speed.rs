@@ -160,7 +160,7 @@ impl Stream {
             for tx in (0..w).step_by(16) {
                 let (tw, th) = (16.min(w - tx), 16.min(h - ty));
                 let r = self.noise.next();
-                if r % 5 == 0 {
+                if r.is_multiple_of(5) {
                     self.out.push(1);
                     for _ in 0..tw * th {
                         let v = self.noise.next();
