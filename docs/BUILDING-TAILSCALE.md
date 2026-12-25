@@ -88,4 +88,4 @@ The walkthrough replaces the sign-in sheet, which belongs to iPadOS. The sheet a
 | Can the app see the Tailscale password? | No. The page opens in iPadOS's own sign-in sheet, and only if it is on `tailscale.com`. |
 | Does it send logs to Tailscale? | No. That part isn't compiled in. A network that insists on such logs refuses the app, and the app says so. |
 | What does Tailscale's server learn? | What it learns of any device: its name, system, addresses and when it is online. |
-| What could Tailscale's server do? | Name computers and hand out their keys, as for any device; "tailnet lock" guards against that and works here. The computers' own logins and SSH keys are checked as always. |
+| What could Tailscale's server do? | Name computers and hand out their keys, as for any device; "tailnet lock" guards against that and works here. It can also tell a device's program to quit, which here ends the app. The computers' own logins and SSH keys are checked as always. |

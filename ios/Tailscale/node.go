@@ -611,10 +611,11 @@ type path struct {
 }
 
 const (
-	pingEvery = 3 * time.Second
+	pingEvery = 2 * time.Second
 	// This many pings in a row without an answer, and nothing else either: the
-	// connection is dead. Counted, so that a sleep of the iPad isn't silence.
-	silent = 6
+	// connection is dead, after about 20 seconds as on the desktop. Counted, so
+	// that a sleep of the iPad isn't silence.
+	silent = 5
 )
 
 func (p *path) add(end func()) (remove func()) {
