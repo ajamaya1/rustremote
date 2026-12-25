@@ -1,0 +1,304 @@
+import LocalAuthentication
+import RustRemoteCore
+import SwiftUI
+
+struct VaultState: Decodable {
+    struct Passkey: Decodable { var name: String; var here: Bool }
+    struct Open: Decodable {
+        var autoLockMinutes: Int
+        var passkeys: [Passkey]
+        var passkeyRequired: Bool
+    }
+    var exists: Bool
+    var password: Bool
+    var passkey: Bool
+    /// Why there is no Face ID or Touch ID here, if so.
+    var passkeyUnavailable: String?
+    var waitSeconds: Int
+    var minPassword: Int
+    var open: Open?
+}
+
+enum Kind: String, Codable, CaseIterable {
+    case vnc = "Vnc", rdp = "Rdp", ssh = "Ssh", cloud = "CloudPc"
+
+    var name: String {
+        switch self {
+        case .vnc: "Mac (VNC)"
+        case .rdp: "Windows (RDP)"
+        case .ssh: "SSH"
+        case .cloud: "Windows 365"
+        }
+    }
+    var port: Int {
+        switch self {
+        case .vnc: 5900
+        case .rdp: 3389
+        case .ssh: 22
+        case .cloud: 443
+        }
+    }
+    var works: Bool { self == .vnc }
+    @MainActor var missing: String { "\(name) is not on \(Device.name) yet." }
+}
+
+/// The parts of a saved session the app shows. The core keeps the rest.
+struct Session: Decodable, Identifiable, Hashable {
+    struct Vnc: Decodable, Hashable {
+        var viewOnly = false
+        var clipboard = true
+        var allowPublic = false
+        var allowOldLogin = false
+        var live = true
+        var quality = "Auto"
+    }
+    var id = ""
+    var name = ""
+    var group = ""
+    var `protocol` = Kind.vnc
+    var host = ""
+    var port = Kind.vnc.port
+    var credentialId: String?
+    var username = ""
+    var notes = ""
+    var vnc = Vnc()
+    var hasPassword = false
+
+    var title: String { name.isEmpty ? host : name }
+
+    var json: String {
+        var f: [String: Any] = [
+            "name": name.trimmed.isEmpty ? host.trimmed : name.trimmed, "group": group.trimmed, "protocol": `protocol`.rawValue,
+            "host": host.trimmed, "port": port, "credential_id": credentialId ?? NSNull(), "username": username.trimmed, "notes": notes,
+            "vnc": [
+                "view_only": vnc.viewOnly, "clipboard": vnc.clipboard, "allow_public": vnc.allowPublic,
+                "allow_old_login": vnc.allowOldLogin, "live": vnc.live, "quality": vnc.quality,
+            ] as [String: Any],
+        ]
+        if !id.isEmpty { f["id"] = id }
+        return Core.json(f)
+    }
+}
+
+struct Login: Decodable, Identifiable, Hashable {
+    var id = ""
+    var name = ""
+    var username = ""
+    var hasPassword = false
+
+    var json: String {
+        var f: [String: Any] = ["name": name.trimmed, "username": username.trimmed]
+        if !id.isEmpty { f["id"] = id }
+        return Core.json(f)
+    }
+}
+
+extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+@MainActor
+enum Device {
+    static var name: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+
+    /// "Face ID", "Touch ID", or the passcode if neither is set up.
+    static let unlock: String = {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        return switch context.biometryType {
+        case .faceID: "Face ID"
+        case .touchID: "Touch ID"
+        case .opticID: "Optic ID"
+        default: "passcode"
+        }
+    }()
+    static var unlockIcon: String {
+        switch unlock {
+        case "Face ID": "faceid"
+        case "Touch ID": "touchid"
+        case "Optic ID": "opticid"
+        default: "lock.open"
+        }
+    }
+}
+
+/// Asks for a name and password before connecting.
+struct LoginQuestion: Identifiable {
+    var session: Session
+    var username: String
+    var canRemember: Bool
+    var id: String { session.id }
+}
+
+@MainActor
+@Observable
+final class Model {
+    private(set) var vault: VaultState
+    private(set) var sessions: [Session] = []
+    private(set) var logins: [Login] = []
+    /// Open connections, by session.
+    private(set) var connections: [String: Connection] = [:]
+    var selection: String?
+    var message: String?
+    var question: LoginQuestion?
+    /// Just made a vault: offer Face ID.
+    var offersPasskey = false
+    /// The lock screen asks by itself, but only once each time it appears.
+    var asksByItself = true
+
+    @ObservationIgnored var lastTouch = Date()
+
+    init() {
+        Self.protectFiles()
+        rr_start()
+        vault = Self.readState()
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lockWhenIdle() }
+        }
+    }
+
+    var isOpen: Bool { vault.open != nil }
+
+    // MARK: Vault
+
+    /// The vault's folder can't be read while the device is locked.
+    private static func protectFiles() {
+        let folder = URL.applicationSupportDirectory.appending(path: "RustRemote")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: folder.path)
+    }
+
+    private static func readState() -> VaultState {
+        let state = try? Core.decode(VaultState.self, Core.take(rr_vault_state()))
+        return state ?? VaultState(exists: true, password: true, passkey: false, waitSeconds: 0, minPassword: 12)
+    }
+
+    func refresh() {
+        struct All: Decodable { var sessions: [Session]; var credentials: [Login] }
+        vault = Self.readState()
+        guard isOpen, let all = try? Core.decode(All.self, Core.take(rr_sessions())) else {
+            (sessions, logins) = ([], [])
+            return
+        }
+        sessions = all.sessions.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        logins = all.credentials.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func create(password: String) async throws {
+        try await Core.away { _ = try Core.take(Core.with(password) { rr_vault_create($0) }) }
+        opened()
+        offersPasskey = vault.passkeyUnavailable == nil
+    }
+
+    func unlock(password: String, code: String) async throws {
+        try await Core.away { _ = try Core.take(Core.with(password) { p in Core.with(code) { rr_vault_open(p, $0) } }) }
+        opened()
+    }
+
+    func unlockWithPasskey() async throws {
+        try await Core.away { _ = try Core.take(rr_vault_open_passkey()) }
+        opened()
+    }
+
+    private func opened() {
+        lastTouch = Date()
+        refresh()
+        for c in connections.values { c.wake() }
+    }
+
+    func addPasskey() async {
+        do { try await Core.away { _ = try Core.take(rr_vault_add_passkey()) } } catch { message = error.shown }
+        refresh()
+    }
+
+    func removePasskey(_ index: Int) { attempt { try Core.take(rr_vault_remove_passkey(index)) } }
+    func setAutoLock(_ minutes: Int) { attempt { try Core.take(rr_vault_set_auto_lock(UInt32(minutes))) } }
+
+    /// Connections stay, hidden, and carry on after unlocking.
+    func lock() {
+        for c in connections.values { c.sleep() }
+        rr_vault_lock()
+        (question, message, offersPasskey) = (nil, nil, false)
+        asksByItself = true
+        refresh()
+    }
+
+    private func lockWhenIdle() {
+        guard let minutes = vault.open?.autoLockMinutes, minutes > 0 else { return }
+        if Date().timeIntervalSince(lastTouch) > Double(minutes) * 60 {
+            asksByItself = false
+            lock()
+            asksByItself = false
+        }
+    }
+
+    // MARK: Sessions
+
+    private func attempt(_ work: () throws -> Void) {
+        do { try work() } catch { message = error.shown }
+        refresh()
+    }
+
+    /// The id of the saved session, or nil if it wasn't saved.
+    @discardableResult
+    func save(_ s: Session, password: String = "") -> String? {
+        struct Saved: Decodable { var id: String }
+        var id: String?
+        attempt {
+            id = try Core.decode(Saved.self, Core.take(Core.with(s.json) { j in Core.with(password) { rr_session_save(j, $0) } })).id
+        }
+        return id
+    }
+
+    func forgetPassword(_ s: Session) { attempt { try Core.take(Core.with(s.id) { rr_session_forget_password($0) }) } }
+
+    func delete(_ s: Session) {
+        disconnect(s.id)
+        if selection == s.id { selection = nil }
+        attempt { try Core.take(Core.with(s.id) { rr_session_delete($0) }) }
+    }
+
+    func duplicate(_ s: Session) {
+        var new = s
+        new.id = ""
+        new.name = s.title + " copy"
+        if let id = save(new) { selection = id }
+    }
+
+    func save(_ l: Login, password: String) {
+        attempt { try Core.take(Core.with(l.json) { j in Core.with(password) { rr_credential_save(j, $0) } }) }
+    }
+
+    func renameFolder(_ from: String, to: String) {
+        attempt { try Core.take(Core.with(from) { f in Core.with(to) { rr_folder_rename(f, $0) } }) }
+    }
+
+    func delete(_ l: Login) { attempt { try Core.take(Core.with(l.id) { rr_credential_delete($0) }) } }
+
+    // MARK: Connections
+
+    func connect(_ s: Session, username: String? = nil, password: String? = nil, remember: Bool = false) {
+        guard s.protocol.works else {
+            message = s.protocol.missing
+            return
+        }
+        connections.removeValue(forKey: s.id)?.close()
+        do {
+            connections[s.id] = try Connection(s, username: username, password: password, remember: remember)
+            selection = s.id
+            if username != nil { refresh() }
+        } catch let f as Core.Failure where f.kind == .needsLogin {
+            struct Ask: Decodable { var username: String; var canRemember: Bool }
+            let ask = try? Core.decode(Ask.self, Data(f.message.utf8))
+            question = LoginQuestion(session: s, username: ask?.username ?? "", canRemember: ask?.canRemember ?? false)
+        } catch {
+            message = error.shown
+        }
+    }
+
+    func disconnect(_ id: String) { connections.removeValue(forKey: id)?.close() }
+
+    func toggle(_ s: Session) {
+        if connections[s.id] == nil { connect(s) } else { disconnect(s.id) }
+    }
+}
