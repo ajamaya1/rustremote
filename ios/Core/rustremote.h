@@ -34,6 +34,8 @@ typedef struct { int32_t status; RrBytes body; } RrReply;
 
 void rr_bytes_free(RrBytes b);
 void rr_start(void);
+RrReply rr_editor(RrStr json);  // the editor's words and commands
+RrReply rr_policy_set(RrStr json);  // the organisation's rules
 
 // Vault
 RrReply rr_vault_state(void);
@@ -44,6 +46,18 @@ RrReply rr_vault_add_passkey(void);                 // slow
 RrReply rr_vault_remove_passkey(size_t index);
 RrReply rr_vault_set_auto_lock(uint32_t minutes);
 void rr_vault_lock(void);
+
+// Looking after the vault (src/ffi_vault.rs)
+RrReply rr_vault_password_problem(RrStr password, bool for_file);
+RrReply rr_vault_check(RrStr password);                       // slow
+RrReply rr_vault_change_password(RrStr old, RrStr password);  // slow
+RrReply rr_vault_new_code(void);
+RrReply rr_vault_use_code(RrStr code);                        // slow
+RrReply rr_vault_require_passkey(RrStr password, RrStr code);  // slow
+RrReply rr_vault_stop_requiring_passkey(RrStr password);      // slow
+RrReply rr_security_log(void);
+void rr_vault_note_backups(bool on);
+RrReply rr_export(bool with_passwords, RrStr master, RrStr password);  // slow; the body is the file
 
 // Sessions and shared logins
 RrReply rr_sessions(void);
@@ -62,13 +76,16 @@ RrReply rr_import_apply(uint64_t id, bool replace);
 void rr_import_close(uint64_t id);
 
 // Computers on the user's Tailscale network
-// Sends one HTTPS request, waits for it and returns the status (0: no answer).
-// post and bearer may have no data: then it is a GET, or without that header.
-typedef uint16_t (*RrWeb)(void *context, RrStr url, RrStr post, RrStr bearer, uint32_t timeout_seconds, void *answer);
-bool rr_answer_add(void *answer, RrStr part);  // only inside RrWeb
-RrReply rr_tailnet_set_key(RrStr key);
-RrReply rr_tailnet_state(void);
-RrReply rr_tailnet_refresh(RrStr own, bool by_hand, RrWeb web, void *context);  // slow
+// Through the app's own Tailscale device (tailnode.h describes the calls), when
+// the Tailscale app isn't on. NULL: not any more. always: for tests, even if it is.
+typedef struct {
+    int32_t (*dial)(const char *host, uint16_t port, int32_t milliseconds, int32_t socket, char *address);
+    int32_t (*udp)(const char *host, uint16_t own, uint16_t port, int32_t socket);
+    void (*udp_end)(int32_t number);
+    int64_t (*rtt)(const char *host);
+} RrNode;
+void rr_tailnet_through(const RrNode *node, bool always);
+RrReply rr_tailnet_list(RrStr said);  // what lc_node_wait said
 RrReply rr_nearby(RrStr heard, RrStr known);
 
 // Connections that show a screen
@@ -84,6 +101,9 @@ RrReply rr_screen_open(RrStr json, RrStr username, RrStr password, bool remember
 RrReply rr_screen_state(uint64_t screen);
 bool rr_screen_frame(uint64_t screen, void *context, RrSize size, RrRect rect);
 void rr_screen_redraw(uint64_t screen);
+// Live video, uncopied; buffer is a CVPixelBuffer. Gives microseconds since its last piece came in, 0: nothing new.
+typedef void (*RrStrip)(void *context, size_t y, size_t rows, const void *buffer);
+uint64_t rr_screen_video(uint64_t screen, void *context, RrSize size, RrStrip strip);
 bool rr_screen_cursor(uint64_t screen, void *context, RrCursor cursor);
 void rr_screen_pointer(uint64_t screen, uint8_t buttons, uint16_t x, uint16_t y);
 void rr_screen_scroll(uint64_t screen, float dx, float dy);
@@ -97,9 +117,24 @@ void rr_screen_release_all(uint64_t screen);
 int32_t rr_screen_send_clipboard(uint64_t screen, RrStr clip);  // RR_CLIP_...
 RrBytes rr_screen_take_clipboard(uint64_t screen);
 void rr_screen_set_visible(uint64_t screen, bool visible);
+void rr_screen_network_changed(uint64_t screen);
 void rr_screen_close(uint64_t screen);
 
 bool rr_host_is_private(RrStr host);
+
+// Windows 365: the app shows the page, the core says what it may do. An
+// RR_ERROR from the first three is a "no", with the text to show.
+enum { RR_USES_CAMERA = 0, RR_USES_LOCATION = 1, RR_USES_FILES = 2 };
+RrReply rr_cloud_may_open(RrStr url, bool main, bool download);
+RrReply rr_cloud_may_show(bool can_show, RrStr disposition);
+RrReply rr_cloud_window(RrStr url, bool sized);
+RrBytes rr_cloud_refusal(int32_t what);
+RrBytes rr_cloud_host(RrStr url);
+RrReply rr_cloud_open(RrStr json);
+RrReply rr_cloud_state(RrStr id);
+RrReply rr_cloud_forget(RrStr id);
+RrReply rr_cloud_to_wipe(void);
+RrReply rr_cloud_wiped(RrStr key);
 
 // "Your devices": the same sessions and logins as on the user's computers.
 // Start it after each unlock; rr_vault_lock ends it. The callback says that

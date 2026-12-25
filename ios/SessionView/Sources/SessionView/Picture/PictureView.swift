@@ -70,6 +70,7 @@ public final class PictureView: KeyInputView, CAMetalDisplayLinkDelegate, UIPoin
         link?.invalidate()
         link = nil
         reader = nil
+        picture.onShown?(window != nil)
         guard window != nil else {
             stopMouse()
             renderer?.dropTextures()
@@ -83,9 +84,13 @@ public final class PictureView: KeyInputView, CAMetalDisplayLinkDelegate, UIPoin
         // One frame between drawing and showing, the shortest there is.
         link.preferredFrameLatency = 1
         let top = Float(window?.windowScene?.screen.maximumFramesPerSecond ?? 60)
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(30, top), maximum: top, preferred: top)
         link.add(to: .main, forMode: .common)
         self.link = link
+        picture.onRate = { [weak self] in
+            let top = min(top, self?.picture.maximumRate ?? top)
+            self?.link?.preferredFrameRateRange = CAFrameRateRange(minimum: min(30, top), maximum: top, preferred: top)
+        }
+        picture.onRate?()
         redraw()
         settingsChanged()
     }
@@ -136,7 +141,17 @@ public final class PictureView: KeyInputView, CAMetalDisplayLinkDelegate, UIPoin
             // Leave only the background, and keep the changes for later.
             picture.forget(reader)
             frame.memory = nil
-            frame.video = nil
+            (frame.video, frame.live) = (nil, nil)
+        }
+        if let live = frame.live {
+            let figures = picture.figures
+            #if targetEnvironment(simulator)
+            // It has no presented handler: count from here.
+            let now = CACurrentMediaTime()
+            figures.shown(live.arrived, at: now, now: now)
+            #else
+            update.drawable.addPresentedHandler { figures.shown(live.arrived, at: $0.presentedTime, now: CACurrentMediaTime()) }
+            #endif
         }
         let done = renderer.draw(
             frame, viewport: controller.isSuspended ? Viewport() : viewport, background: background,

@@ -10,20 +10,21 @@ The iPad app is still in TestFlight testing.
 | Move a session to its own window | VNC and SSH | RDP, VNC and SSH | No |
 | Open sessions in other programs | Yes | No | No |
 | Live video from a Mac | Yes, with a suitable graphics card or HEVC Video Extensions | Yes, with Apple silicon | Where the iPad can show it |
-| Windows 365 | Yes | Yes, without passkeys, microphone, camera and files | No |
+| Windows 365 | Yes | Yes, without passkeys, microphone, camera and files | Like the Mac |
 | Use all monitors (RDP) | Yes | No | No |
 | Quick connect | Yes | Yes | No |
 | Shared logins | Yes | Yes | Yes |
 | Fill login, 1Password, KeePass | Yes | Yes | No |
-| Tailscale list | From the Tailscale app | From the Tailscale app | Being added |
+| Tailscale list | From the Tailscale app | From the Tailscale app | Sign in once in LabCommander |
 | Nearby computers | Click to look | Click to look | Looks while the list shows |
 | Unlock | Hello, password, or no lock | Touch ID, password, or no lock | Password, Face ID or Touch ID |
 | Phone or security key as passkey | Yes | No | No |
 | Your devices (sync) | Yes | Yes | Not yet |
 | SSH keys in the vault | Yes | Yes | For a session |
-| Export | Yes | Yes | No |
+| Export | Yes | Yes | Yes |
+| Change password, recovery codes, security log | Yes | Yes | Yes |
 | Import | Yes | Yes | Yes |
-| Company rules | Group Policy, Intune | Configuration profile | No |
+| Company rules | Group Policy, Intune | Configuration profile | Managed app configuration |
 
 ## If it doesn't work
 

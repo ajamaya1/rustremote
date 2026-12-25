@@ -1,9 +1,9 @@
-wait|Make your vault
+wait|Create your vault
 tap|Master password
 type|walkthrough only
 tap|Same password again
 type|walkthrough only
-tap|Make vault
+tap|Create vault
 wait|Not now
 tap|Not now
 wait|No sessions yet
@@ -11,14 +11,14 @@ tap|New session
 wait|Cancel
 tap|Mac mini
 type|Office PC
-tap|Name or address
+tap|name or IP address
 type|127.0.0.1
 hide
 sleep|0.6
-tap|Type
+tap|Protocol
 sleep|1
 shot|more-01-types
-tap|Windows (RDP)
+tap|RDP
 sleep|1
 tap|More
 sleep|0.6
@@ -41,10 +41,10 @@ hide
 sleep|0.6
 shot|more-03-rdp-login
 tap|Connect
-wait|Always trust
+wait|Connect and remember
 sleep|1
 shot|more-04-certificate
-tap|Always trust
+tap|Connect and remember
 wait|Show keyboard
 sleep|4
 shot|more-05-rdp
@@ -56,11 +56,11 @@ tap|New session
 wait|Cancel
 tap|Mac mini
 type|Web server
-tap|Name or address
+tap|name or IP address
 type|127.0.0.1
 hide
 sleep|0.6
-tap|Type
+tap|Protocol
 sleep|1
 tap|SSH
 sleep|1
@@ -81,10 +81,10 @@ sleep|1
 type|someone
 shot|more-07-user-name
 tap|Go on
-wait|Yes, connect
+wait|Connect and remember
 sleep|1
 shot|more-08-server-key
-tap|Yes, connect
+tap|Connect and remember
 sleep|2
 wait|Go on
 type|test-login

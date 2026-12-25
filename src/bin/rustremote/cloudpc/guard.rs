@@ -281,7 +281,7 @@ unsafe fn windows(sh: &Rc<Shared>, v: &ICoreWebView2, main: bool) -> Result<()> 
                 f.Height(&mut high)?;
             }
             match new_window(&url, sized.as_bool()) {
-                NewWindow::Block => sh.say(rules::NOT_ENCRYPTED_WINDOW),
+                NewWindow::Block => sh.say(rules::WINDOW_NOT_ENCRYPTED),
                 NewWindow::ThisTab => {
                     sh.log(format!("opening {} in this tab", host_of(&url)));
                     v.Navigate(&HSTRING::from(url))?;

@@ -1,0 +1,4 @@
+- **iPad:** Windows 365 sessions work. Microsoft's page opens in the app, with the site you're on always in view.
+- **iPad:** each Windows 365 session keeps its own sign-in, or none ("sign in each time", the default). "Forget the sign-in" and deleting the session remove it.
+- **iPad:** the same limits as on a Mac: no passkeys, microphone, camera or file transfer in a Windows 365 session.
+- **iPad:** typing on a real keyboard now counts as using the app, so the vault no longer locks while you type.

@@ -587,7 +587,15 @@ fn how_the_vault_unlocks(mac: bool) {
 
 fn locking(mut s: Studio) {
     let id = s.id("Media PC");
-    secrets::set(&secrets::session_key(&id), "secret").unwrap();
+    let keys = [secrets::session_key(&id), secrets::session_ssh_key(&id)];
+    for key in &keys {
+        secrets::set(key, "secret").unwrap();
+    }
+    // Nothing of it stays behind, and all of it comes back.
+    s.app.apply(Action::Delete(vec![id.clone()]));
+    assert!(!keys.iter().any(|k| secrets::has(k)));
+    s.app.undo();
+    assert!(keys.iter().all(|k| secrets::get(k).as_deref() == Some("secret")));
     s.app.apply(Action::Delete(vec![id]));
     assert!(s.app.list.undo.is_some());
     // The button and the key lock at once, and an edit isn't lost.

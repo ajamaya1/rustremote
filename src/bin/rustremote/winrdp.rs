@@ -18,17 +18,7 @@ pub fn mstsc_path() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// A session's id as a file or folder name. Ids come from the vault, which can
-/// be filled by importing a file: one that isn't a plain word (it could name a
-/// folder elsewhere, which would then be written to or deleted) is hashed.
-pub fn file_id(id: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let plain = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if plain {
-        return id.into();
-    }
-    Sha256::digest(id.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
-}
+pub use rustremote::cloud::file_id;
 
 /// Writes a .rdp file (no password in it) for this session and returns its path.
 pub fn write_rdp_file(s: &Session, c: &ResolvedCreds) -> Result<PathBuf> {

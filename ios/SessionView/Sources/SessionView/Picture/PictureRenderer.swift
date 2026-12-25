@@ -26,22 +26,24 @@ final class PictureRenderer {
         let queue: MTLCommandQueue
         let rgb: MTLRenderPipelineState
         let video: MTLRenderPipelineState
+        let live: MTLRenderPipelineState
 
         init(_ device: MTLDevice) throws {
             self.device = device
             guard let queue = device.makeCommandQueue() else { throw CancellationError() }
             self.queue = queue
             // Built from text, so the package doesn't need Xcode's optional Metal tools.
-            let library = try device.makeLibrary(source: shader, options: nil)
-            func make(_ fragment: String) throws -> MTLRenderPipelineState {
+            let library = try device.makeLibrary(source: shader + liveShader, options: nil)
+            func make(_ fragment: String, _ vertex: String = "corner") throws -> MTLRenderPipelineState {
                 let d = MTLRenderPipelineDescriptor()
-                d.vertexFunction = library.makeFunction(name: "corner")
+                d.vertexFunction = library.makeFunction(name: vertex)
                 d.fragmentFunction = library.makeFunction(name: fragment)
                 d.colorAttachments[0].pixelFormat = .bgra8Unorm
                 return try device.makeRenderPipelineState(descriptor: d)
             }
             rgb = try make("picture")
             video = try make("video")
+            live = try make("live", "liveCorner")
         }
     }
 
@@ -49,7 +51,7 @@ final class PictureRenderer {
     private var texture: MTLTexture?
     private var buffer: MTLBuffer?
     private var memory: SessionPicture.Memory?
-    private var cache: CVMetalTextureCache?
+    private(set) var cache: CVMetalTextureCache?
 
     init?() {
         guard let p = Self.shared else { return nil }
@@ -65,7 +67,7 @@ final class PictureRenderer {
         presenting drawable: (any MTLDrawable)? = nil, waiting: Bool = false
     ) -> Bool {
         guard let commands = pipelines.queue.makeCommandBuffer() else { return false }
-        let ready = frame.video != nil || upload(frame, commands)
+        let ready = frame.video != nil || frame.live != nil || upload(frame, commands)
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
@@ -83,7 +85,9 @@ final class PictureRenderer {
                 size: SIMD2(Float(frame.width), Float(frame.height)),
                 scale: Float(viewport.scale * viewport.displayScale))
             var drawn = false
-            if let video = frame.video {
+            if let live = frame.live {
+                _ = drawLive(live, corners: u.corners, scale: u.scale, encoder, commands)
+            } else if let video = frame.video {
                 drawn = setVideo(video, &u, encoder, commands)
             } else if let texture {
                 encoder.setRenderPipelineState(pipelines.rgb)

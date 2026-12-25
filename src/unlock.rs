@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
-use crate::vault::{self, Import, OpenError, Vault};
+use crate::vault::{self, ChangeJob, Import, OpenError, Vault};
 
 /// A recovery code as it was shown, from however it was typed: case and
 /// dashes don't matter. None if it doesn't look like one.
@@ -25,6 +25,26 @@ pub fn as_code(typed: &str) -> Option<Zeroizing<String>> {
         s.push(c);
     }
     Some(s)
+}
+
+/// A recovery code that also works as a master password.
+pub fn new_master_code() -> Zeroizing<String> {
+    loop {
+        let c = vault::new_recovery_code();
+        if vault::check_new_password(&c).is_ok() {
+            return c;
+        }
+    }
+}
+
+/// Is this the master password, or the code that serves as one? Gives back the
+/// spelling that is right.
+pub fn master(job: &ChangeJob, typed: &str) -> Option<Zeroizing<String>> {
+    let typed = Zeroizing::new(typed.to_string());
+    if job.check(&typed) {
+        return Some(typed);
+    }
+    as_code(&typed).filter(|c| job.check(c))
 }
 
 /// Opens with what was typed: as it is, else read as a recovery code. With

@@ -116,7 +116,9 @@ fn gateway_address(gateway: &str) -> Option<String> {
     (!gw.is_empty()).then(|| if gw.contains(':') { gw.to_string() } else { format!("{gw}:443") })
 }
 
-fn build_config(o: &Options, sh: &Arc<Shared>) -> Result<Config, String> {
+/// `door`: a port of this device that leads to the PC, if there is one. The PC
+/// still has to prove that it is the one asked for.
+fn build_config(o: &Options, sh: &Arc<Shared>, door: Option<u16>) -> Result<Config, String> {
     let size = lock(&sh.st).size;
     let (user, domain) = split_user(&o.user, &o.domain);
     let (conn, flags, depth) = match o.network {
@@ -158,6 +160,9 @@ fn build_config(o: &Options, sh: &Arc<Shared>) -> Result<Config, String> {
         .with_input_keepalive_interval(Duration::from_secs(15));
     if !domain.is_empty() {
         b = b.with_domain(domain.clone());
+    }
+    if let Some(door) = door {
+        b = b.with_initial_tcp_destination(Destination::from_parts("127.0.0.1".to_string(), door));
     }
     let gateway = gateway_address(&o.gateway);
     b = match o.certificate {
@@ -502,7 +507,10 @@ pub fn run_session(o: Options, sh: Arc<Shared>) {
             st.deadline = Instant::now() + CONNECT_LIMIT;
             st.refused = false;
         }
-        let cfg = match build_config(&o, &sh) {
+        // Through the Tailscale device inside the iPad app, if this is a case
+        // for it. A gateway has its own way to the PC.
+        let door = if o.gateway.trim().is_empty() { crate::via::door(&o.host, o.port) } else { None };
+        let cfg = match build_config(&o, &sh, door.as_ref().map(|d| d.port())) {
             Ok(c) => c,
             Err(e) => break Some(Failure::new(FailureKind::Other, e)),
         };
@@ -513,7 +521,10 @@ pub fn run_session(o: Options, sh: Arc<Shared>) {
         }
         lock(&sh.input).set_sender(Some(client.input_sender()));
         let began = Instant::now();
-        let end = rt.block_on(one_connection(client, &mut rx, &sh, &o));
+        let mut end = rt.block_on(one_connection(client, &mut rx, &sh, &o));
+        if let (End::Failed { failure, .. }, Some(why)) = (&mut end, door.and_then(|d| d.problem())) {
+            *failure = Failure::new(FailureKind::Unreachable, format!("Could not connect: {why}."));
+        }
         lock(&sh.input).set_sender(None);
         let was_up = lock(&sh.st).status == Status::Connected;
         had_session |= was_up;

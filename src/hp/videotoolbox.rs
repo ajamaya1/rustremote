@@ -55,7 +55,7 @@ struct OutputRecord {
 extern "C" {
     static kCFTypeDictionaryKeyCallBacks: c_void;
     static kCFTypeDictionaryValueCallBacks: c_void;
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_abi = "sim"))]
     static kCFBooleanTrue: Ref;
     fn CFRelease(r: Ref);
     fn CFRetain(r: Ref) -> Ref;
@@ -97,7 +97,7 @@ extern "C" {
 
 #[link(name = "VideoToolbox", kind = "framework")]
 extern "C" {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_abi = "sim"))]
     static kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: Ref;
     fn VTDecompressionSessionCreate(alloc: Ref, format: Ref, decoder: Ref, output: Ref, callback: *const OutputRecord, out: *mut Ref) -> Status;
     fn VTDecompressionSessionInvalidate(s: Ref);
@@ -234,9 +234,30 @@ impl Pixels {
     }
 
     /// The CVPixelBuffer ('444f', on an IOSurface), for drawing it with Metal
-    /// without a copy. Retain it to keep it longer than `self`.
-    pub fn buffer(&self) -> *const c_void {
-        self.buffer.0
+    /// without a copy.
+    pub fn surface(&self) -> Surface {
+        // SAFETY: alive; this is a reference of its own.
+        Surface(Cf(unsafe { CFRetain(self.buffer.0) }))
+    }
+}
+
+/// A decoded picture (CVPixelBuffer) that is kept.
+pub struct Surface(Cf);
+// SAFETY: CVPixelBuffers may be passed between threads, and are only read.
+unsafe impl Send for Surface {}
+unsafe impl Sync for Surface {}
+
+impl Surface {
+    /// Valid as long as `self`.
+    pub fn as_ptr(&self) -> *const c_void {
+        self.0 .0
+    }
+}
+
+impl Clone for Surface {
+    fn clone(&self) -> Self {
+        // SAFETY: as in `surface`.
+        Self(Cf(unsafe { CFRetain(self.0 .0) }))
     }
 }
 
@@ -279,10 +300,10 @@ impl Session {
             let pixels = Cf::new(CFNumberCreate(null(), CF_NUMBER_SINT32, (&raw const FORMAT_444F_NUMBER).cast())).context("memory")?;
             let surface = Cf::dictionary(&[]).context("memory")?;
             let output = Cf::dictionary(&[(kCVPixelBufferPixelFormatTypeKey, pixels.0), (kCVPixelBufferIOSurfacePropertiesKey, surface.0)]).context("memory")?;
-            // An iPad only has the one in its chip.
-            #[cfg(target_os = "macos")]
+            // Only the one in the chip. The simulator doesn't offer the Mac's.
+            #[cfg(not(target_abi = "sim"))]
             let decoder = Cf::dictionary(&[(kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue)]);
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_abi = "sim")]
             let decoder: Option<Cf> = None;
             let record = OutputRecord { callback: on_picture, user: (&raw const *got).cast_mut().cast() };
             let mut s = null();
@@ -352,7 +373,7 @@ pub struct VideoToolbox {
 impl VideoToolbox {
     pub fn new() -> Result<Self> {
         let (format, _) = describe(&TYPICAL.map(<[u8]>::to_vec))?;
-        let session = Session::new(&format).with_context(|| format!("this {} can't decode this kind of video", if cfg!(target_os = "macos") { "Mac" } else { "device" }))?;
+        let session = Session::new(&format).with_context(|| format!("this {} can't decode this kind of video", if cfg!(target_os = "macos") { "Mac" } else { "iPad" }))?;
         Ok(Self { sets: Vec::new(), format: None, session: Some(session), fresh: true, sample: Vec::new() })
     }
 

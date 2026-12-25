@@ -56,7 +56,7 @@ public class KeyInputView: UIView, UIKeyInput {
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil, !controller.isSuspended { becomeFirstResponder() }
+        if window != nil { becomeFirstResponder() }
     }
 
     /// Drops half-finished gestures.
@@ -64,20 +64,25 @@ public class KeyInputView: UIView, UIKeyInput {
 
     /// The controller's settings changed.
     func settingsChanged() {
-        if controller.isSuspended {
+        let asked = wasAsking
+        wasAsking = controller.isAsking
+        if controller.isSuspended || controller.isAsking {
             if isFirstResponder { resignFirstResponder() }
         } else if keyboardShown != controller.showsKeyboard {
             keyboardShown = controller.showsKeyboard
             if !isFirstResponder { becomeFirstResponder() }
             reloadInputViews()
+        } else if asked, window != nil {
+            becomeFirstResponder()
         }
     }
 
     private var keyboardShown = false
+    private var wasAsking = false
 
     // MARK: First responder
 
-    public override var canBecomeFirstResponder: Bool { !controller.isSuspended }
+    public override var canBecomeFirstResponder: Bool { !controller.isSuspended && !controller.isAsking }
     // The system's focus ring and Tab navigation would take keys meant for the session.
     public override var canBecomeFocused: Bool { false }
     // Three-finger undo and copy gestures belong to text fields.

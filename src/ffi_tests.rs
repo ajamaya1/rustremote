@@ -6,6 +6,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 use super::*;
 
+#[path = "ffi_vault_tests.rs"]
+mod care;
+
 pub(super) const MASTER: &str = "correct horse battery";
 const LOGIN: &str = "test-login";
 
@@ -199,52 +202,31 @@ fn an_export_from_the_desktop_comes_in() {
     assert_eq!(take(rr_import_apply(n, false)).0, RR_ERROR, "locking forgets it");
 }
 
-extern "C" fn tailscale(seen: *mut c_void, url: RrStr, post: RrStr, bearer: RrStr, _: u32, answer: *mut c_void) -> u16 {
-    let seen = unsafe { &mut *seen.cast::<Vec<String>>() };
-    let t = |s: RrStr| String::from_utf8(unsafe { bytes(s) }.to_vec()).unwrap();
-    seen.push(format!("{} {} {}", t(url), t(post), t(bearer)));
-    let body = if post.data.is_null() {
-        r#"{"devices":[{"addresses":["100.64.0.1","fd7a:115c:a1e0::1"],"name":"phone.t.ts.net","hostname":"phone","os":"iOS","user":"me"},
-            {"addresses":["100.64.0.5"],"name":"studio.t.ts.net","hostname":"Studio","os":"macOS","user":"me","connectedToControl":true}]}"#
-    } else {
-        r#"{"access_token":"pass","expires_in":3600}"#
-    };
-    assert!(unsafe { rr_answer_add(answer, s(body)) });
-    200
+#[test]
+fn tailscale_computers_are_listed() {
+    let list = |t: &str| ok(unsafe { rr_tailnet_list(s(t)) });
+    let said = r#"{"seq":3,"state":"Running","url":"","problem":"","name":"ipad","status":{"BackendState":"Running","Self":{"UserID":1},"Peer":{
+        "a":{"HostName":"Studio","DNSName":"studio.t.ts.net.","OS":"macOS","TailscaleIPs":["100.64.0.5"],"Online":true,"UserID":1},
+        "b":{"HostName":"phone","DNSName":"phone.t.ts.net.","OS":"iOS","TailscaleIPs":["100.64.0.6"],"Online":true,"UserID":1},
+        "c":{"HostName":"b\u202eox\u0000\r\n","DNSName":"","OS":"windows","TailscaleIPs":["100.64.0.7"],"Online":false,"UserID":2}}}}"#;
+    let l = list(said);
+    let c = l.as_array().unwrap().iter().find(|c| c["host"] == "100.64.0.5").unwrap();
+    assert_eq!((&c["name"], &c["protocol"], &c["online"], &c["mine"]), (&json!("Studio"), &json!("Vnc"), &json!(true), &json!(true)));
+    let c = l.as_array().unwrap().iter().find(|c| c["host"] == "100.64.0.7").unwrap();
+    assert_eq!((&c["name"], &c["protocol"], &c["online"], &c["mine"]), (&json!("box"), &json!("Rdp"), &json!(false), &json!(false)));
+    assert_eq!(l.as_array().unwrap().len(), 2, "not the phone: {l}");
+    for t in ["", "{", "[]", r#"{"state":"NeedsLogin"}"#, r#"{"status":null}"#, r#"{"status":5}"#, r#"{"status":{"Peer":{"a":{"TailscaleIPs":["8.8.8.8"]}}}}"#] {
+        assert_eq!(list(t), json!([]), "{t}");
+    }
 }
 
 #[test]
-fn tailscale_computers_are_listed_and_forgotten() {
-    let _h = home();
-    create(MASTER, FAST).unwrap();
-    let mut seen: Vec<String> = Vec::new();
-    let mut ask = |by_hand| {
-        ok(unsafe { rr_tailnet_refresh(s(r#"["fd7a:115c:a1e0::1"]"#), by_hand, tailscale, (&raw mut seen).cast()) });
-        (ok(rr_tailnet_state()), seen.len())
-    };
-    assert_eq!(ask(true), (json!({ "has_key": false, "problem": null, "computers": [] }), 0));
-    assert!(take(unsafe { rr_tailnet_set_key(s("tskey-api-x-y")) }).1.contains("whole Tailscale network"));
-    ok(unsafe { rr_tailnet_set_key(s(" tskey-client-kFAKE-notreal\n")) });
-    let (state, asked) = ask(false);
-    assert_eq!(asked, 2, "a pass, then the list");
-    let c = &state["computers"][0];
-    assert_eq!((&c["name"], &c["host"], &c["protocol"], &c["online"], &c["mine"]), (&json!("Studio"), &json!("100.64.0.5"), &json!("Vnc"), &json!(true), &json!(true)));
-    assert!(!state.to_string().contains("tskey"));
-
-    // A computer that is also on the Wi-Fi, or saved, is there once.
-    let known = json!([c["known_as"][1], " Attic.local "]).to_string();
+fn a_computer_nearby_is_listed_once() {
+    let known = json!(["studio.t.ts.net", "studio", " Attic.local "]).to_string();
     let near = |name: &str, ip: &str| json!({ "name": name, "service": "_rfb._tcp", "host": format!("{name}.local."), "ips": [ip], "port": 5900 });
     let heard = json!([near("Studio", "10.0.0.5"), near("attic", "10.0.0.6"), near("Den", "10.0.0.7")]).to_string();
     let found = ok(unsafe { rr_nearby(s(&heard), s(&known)) });
     assert_eq!(found, json!([{ "name": "Den", "ip": "10.0.0.7", "host": "den.local", "ways": [{ "protocol": "Vnc", "port": 5900 }] }]));
-    assert_eq!(ask(false).1, 2, "still fresh");
-    rr_vault_lock();
-    assert_eq!(take(rr_tailnet_state()).0, RR_LOCKED);
-    ok(unsafe { rr_vault_open(s(MASTER), NONE) });
-    let state = ok(rr_tailnet_state());
-    assert_eq!((&state["has_key"], &state["computers"]), (&json!(true), &json!([])));
-    ok(unsafe { rr_tailnet_set_key(NONE) });
-    assert_eq!(ok(rr_tailnet_state())["has_key"], false);
 }
 
 // ---------------------------------------------------------- a made-up Mac ---
@@ -526,7 +508,60 @@ fn an_old_login_is_only_sent_when_allowed() {
     rr_screen_close(n);
 }
 
-/// The header is written by hand: same names, same number of arguments, same codes.
+/// The same answers the desktop gets, and a sign-in that is kept, wiped or
+/// neither, in the order the app goes through it.
+#[test]
+fn windows_365_follows_the_desktops_rules() {
+    use web::*;
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let open = |url: &str, main, download| take(unsafe { rr_cloud_may_open(s(url), main, download) });
+    assert_eq!(open("https://login.microsoftonline.com/", true, false).0, RR_OK);
+    let (code, why) = open("http://windows.cloud.microsoft/", true, false);
+    assert!(code == RR_ERROR && why.contains("https"), "{why}");
+    let (code, why) = open("https://x.example/a.zip", true, true);
+    assert!(code == RR_ERROR && why.contains("this session") && !why.contains("tab"), "{why}");
+    assert_eq!(take(unsafe { rr_cloud_may_show(true, NONE) }).0, RR_OK);
+    assert_eq!(take(unsafe { rr_cloud_may_show(true, s("attachment; filename=x")) }).0, RR_ERROR);
+    let window = |url: &str, sized| take(unsafe { rr_cloud_window(s(url), sized) });
+    assert_eq!(window("https://x.example/", true), (RR_OK, "true".into()));
+    assert_eq!(window("https://x.example/", false), (RR_OK, "false".into()));
+    assert_eq!(window("msauth://x", true).0, RR_ERROR);
+    let words = |b: RrBytes| take(RrReply { status: 0, body: b }).1;
+    assert_eq!(words(unsafe { rr_cloud_host(s("https://a.example@b.example/x")) }), "b.example");
+    for (what, word) in [(RR_USES_CAMERA, "camera"), (RR_USES_LOCATION, "location"), (RR_USES_FILES, "Files")] {
+        assert!(words(rr_cloud_refusal(what)).contains(word));
+    }
+
+    let start = |id: &str| ok(unsafe { rr_cloud_open(s(&json!({ "id": id }).to_string())) });
+    let state = |id: &str| ok(unsafe { rr_cloud_state(s(id)) });
+    let to_wipe = || ok(rr_cloud_to_wipe()).as_array().unwrap().len();
+    // A session from the desktop, with a field the iPad doesn't show.
+    let made = r#"{"name":"Work","protocol":"CloudPc","cloud":{"stay_signed_in":true,"windows_account":true}}"#;
+    let id = ok(unsafe { rr_session_save(s(made), NONE) })["id"].as_str().unwrap().to_string();
+    assert_eq!(start("nobody")["private"], true, "never keeps what isn't saved");
+    let first = start(&id);
+    assert!(first["private"] == false && first["wiping"] == false && state(&id)["kept"] == true);
+    ok(unsafe { rr_cloud_forget(s(&id)) });
+    assert!(start(&id)["wiping"] == true && state(&id)["wiping"] == true && to_wipe() == 1);
+    ok(unsafe { rr_cloud_wiped(s(first["key"].as_str().unwrap())) });
+    assert!(state(&id)["kept"] == false && to_wipe() == 0);
+    // Switched to "sign in each time": the kept one goes.
+    assert_eq!(start(&id)["store"], first["store"]);
+    ok(unsafe { rr_session_save(s(&json!({ "id": id, "cloud": { "stay_signed_in": false } }).to_string()), NONE) });
+    assert!(start(&id)["private"] == true && to_wipe() == 1);
+    assert_eq!(ok(rr_sessions())["sessions"][0]["cloud"]["windows_account"], true);
+    ok(unsafe { rr_cloud_wiped(s(&id)) });
+    // Deleted: the same.
+    ok(unsafe { rr_session_save(s(&json!({ "id": id, "cloud": { "stay_signed_in": true } }).to_string()), NONE) });
+    start(&id);
+    ok(unsafe { rr_session_delete(s(&id)) });
+    assert_eq!(ok(rr_cloud_to_wipe())[0]["store"], first["store"]);
+    rr_vault_lock();
+    assert_eq!(take(unsafe { rr_cloud_open(s(&json!({ "id": id }).to_string())) }).0, RR_LOCKED);
+    assert_eq!(to_wipe(), 1, "also while locked");
+}
+
 #[test]
 fn a_private_key_is_kept_and_goes_with_its_session() {
     let _h = home();
@@ -545,10 +580,11 @@ fn a_private_key_is_kept_and_goes_with_its_session() {
     assert!(!vault::with(|v| v.has_secret(&secrets::session_ssh_key(&id))).unwrap());
 }
 
+/// The header is written by hand: same names, same number of arguments, same codes.
 #[test]
 fn the_header_matches() {
     let header = include_str!("../ios/Core/rustremote.h");
-    let code = concat!(include_str!("ffi.rs"), include_str!("ffi_sync.rs"));
+    let code = concat!(include_str!("ffi.rs"), include_str!("ffi_cloud.rs"), include_str!("ffi_editor.rs"), include_str!("ffi_vault.rs"), include_str!("ffi_sync.rs"));
     let args = |t: &str| if t.trim().is_empty() || t.trim() == "void" { 0 } else { t.matches(',').count() + 1 };
     let calls = |t: &str, start: &str| -> std::collections::BTreeMap<String, usize> {
         t.split(start)
@@ -590,4 +626,117 @@ fn a_shared_login_only_takes_a_password_for_its_own_name() {
         assert_eq!(login_for(&session, true, typed(name), true).ok().unwrap().username, name);
         assert_eq!(secrets::get(&key).as_deref(), Some(kept), "{name}");
     }
+}
+
+#[test]
+fn the_password_of_a_linked_login_is_never_kept() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let link = json!({ "manager": "1password", "item": "x", "title": "Lab" });
+    let id = ok(unsafe { rr_credential_save(s(&json!({ "name": "Lab", "username": "dan", "link": link }).to_string()), s("typed")) })["id"].as_str().unwrap().to_string();
+    let key = secrets::credential_key(&id);
+    assert_eq!(secrets::get(&key), None);
+    let session = Session { credential_id: Some(id), ..Session::default() };
+    let typed = Login { username: "dan".into(), password: zeroize::Zeroizing::new("typed".into()) };
+    assert_eq!(login_for(&session, true, Some(typed), true).ok().unwrap().username, "dan");
+    assert_eq!(secrets::get(&key), None);
+    let Err(Fail(RR_NEEDS_LOGIN, ask)) = login_for(&session, true, None, false) else { panic!("asks each time") };
+    assert!(ask.contains("\"can_remember\":false") && ask.contains("dan"), "{ask}");
+}
+
+#[derive(Default)]
+struct Video {
+    size: (usize, usize),
+    /// Where each strip begins, its rows, and its CVPixelBuffer.
+    strips: Vec<(usize, usize, usize)>,
+}
+extern "C" fn on_video(v: *mut c_void, w: usize, h: usize) {
+    unsafe { *v.cast::<Video>() = Video { size: (w, h), strips: Vec::new() } };
+}
+extern "C" fn on_strip(v: *mut c_void, y: usize, rows: usize, buffer: *const c_void) {
+    assert!(!buffer.is_null());
+    unsafe { &mut *v.cast::<Video>() }.strips.push((y, rows, buffer as usize));
+}
+
+/// The iPad's way: the decoder's own pictures, from the recorded video.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs --release")]
+fn live_video_is_handed_over_uncopied() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let mac = hp::tests::mac(true);
+    let fields = json!({ "protocol": "Vnc", "host": mac.host, "port": mac.port, "video": true }).to_string();
+    // It is on by itself, and needs a name.
+    assert!(ok(unsafe { rr_screen_open(s(&fields), s(""), s("x"), false, no_wake, std::ptr::null_mut()) })["screen"].is_u64());
+    let n = ok(unsafe { rr_screen_open(s(&fields), s("someone"), s(hp::tests::PASSWORD), false, count, std::ptr::null_mut()) })["screen"].as_u64().unwrap();
+    if let Err(why) = hp::usable() {
+        // As on the desktop: never the unencrypted mode instead.
+        until("the reason", || ok(rr_screen_state(n))["status"] == "closed");
+        assert!(ok(rr_screen_state(n))["reason"].as_str().unwrap().contains(&why));
+        return rr_screen_close(n);
+    }
+    let mut v = Video::default();
+    let next = |v: &mut Video| rr_screen_video(n, (v as *mut Video).cast(), on_video, on_strip);
+    if !cfg!(target_vendor = "apple") {
+        until("the connection", || ok(rr_screen_state(n))["status"] == "connected");
+        assert_eq!(next(&mut v), 0);
+        return rr_screen_close(n);
+    }
+    let mut late = 0;
+    until("a picture", || {
+        late = next(&mut v);
+        late > 0
+    });
+    assert!(late < 5_000_000, "{late} us old");
+    assert_eq!(v.size, (1920, 1080));
+    assert_eq!(v.strips.iter().map(|(y, rows, _)| (*y, *rows)).collect::<Vec<_>>(), [(0, 272), (272, 272), (544, 272), (816, 264)]);
+    let mut all: Vec<usize> = v.strips.iter().map(|s| s.2).collect();
+    all.dedup();
+    assert_eq!(all.len(), 4, "each strip is a picture of its own");
+    // The Mac's own pointer.
+    extern "C" fn on_cursor(c: *mut c_void, w: usize, h: usize, x: usize, y: usize, px: *const u32) {
+        let px = unsafe { std::slice::from_raw_parts(px, w * h) };
+        unsafe { *c.cast::<[usize; 6]>() = [w, h, x, y, px[0] as usize, px[12 * 24 + 4] as usize] };
+    }
+    let mut c = [0usize; 6];
+    until("the pointer", || rr_screen_cursor(n, (&raw mut c).cast(), on_cursor));
+    assert_eq!(c, [24, 24, 7, 7, 0, 0xfff0_8020]);
+    // Nothing is copied for the other way of drawing.
+    let mut old = View::default();
+    assert!(!rr_screen_frame(n, (&raw mut old).cast(), on_size, on_rect));
+
+    // They keep coming; paused, they don't, and the last one is let go.
+    let mut frames = |time: u64| {
+        let t = Instant::now();
+        let mut n = 0;
+        while t.elapsed() < Duration::from_millis(time) {
+            n += (next(&mut v) > 0) as u32;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        n
+    };
+    assert!(frames(1000) > 10);
+    rr_screen_set_visible(n, false);
+    frames(300);
+    rr_screen_redraw(n);
+    assert_eq!(frames(300), 0);
+    rr_screen_set_visible(n, true);
+    until("pictures again", || frames(200) > 2);
+    rr_screen_network_changed(n);
+    until("pictures after a change of network", || frames(200) > 2);
+    assert_eq!(ok(rr_screen_state(n))["status"], "connected");
+    rr_screen_close(n);
+    assert_eq!(frames(50), 0);
+}
+
+#[test]
+fn live_video_asks_for_the_macs_user_name() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let save = |live: bool| {
+        let j = json!({ "protocol": "Vnc", "host": "127.0.0.1", "port": 1, "vnc": { "live": live } }).to_string();
+        let id = ok(unsafe { rr_session_save(s(&j), s("saved")) })["id"].clone();
+        take(unsafe { rr_screen_open(s(&json!({ "id": id }).to_string()), NONE, NONE, false, no_wake, std::ptr::null_mut()) }).0
+    };
+    assert_eq!((save(true), save(false)), (RR_NEEDS_LOGIN, RR_OK));
 }

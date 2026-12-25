@@ -230,7 +230,7 @@ fn rules_for_pages() {
     // Windows: refused, in this tab, or a small one of their own.
     clear();
     let r = js(&v, "String(window.open('http://plain.rustremote.test/', '', 'width=400,height=300'))");
-    pump("an http window is blocked", || notice() == rules::NOT_ENCRYPTED_WINDOW);
+    pump("an http window is blocked", || notice() == rules::WINDOW_NOT_ENCRYPTED);
     println!("blocked window: {r}");
     assert!(sh.popups.borrow().is_empty());
     let count = || sh.popups.borrow().len();

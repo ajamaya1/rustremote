@@ -42,6 +42,8 @@ pub struct Unit {
     pub key: bool,
     /// Goes up after each loss; older pictures are worthless then.
     pub generation: u32,
+    /// When its last piece came in.
+    pub arrived: Instant,
     pub data: Vec<u8>,
     /// Counts `data` as waiting until the unit is dropped.
     pub _held: Held,
@@ -393,6 +395,13 @@ impl Receiver {
         }
     }
 
+    /// After a pause: forget what was before, and ask for a fresh start.
+    pub fn again(&mut self, now: Instant) {
+        (self.packets, self.split) = Default::default();
+        (self.recovering, self.asked, self.started) = (None, None, now);
+        self.lose(now);
+    }
+
     fn lose(&mut self, now: Instant) {
         self.order.restart(self.base, true);
         self.reset(now);
@@ -503,12 +512,13 @@ impl Receiver {
             self.assembly.sets.iter().for_each(|s| data.extend(s));
         }
         units.iter().for_each(|u| data.extend(&u.data));
+        let arrived = units.iter().map(|u| u.at).max().unwrap_or(first.at);
         let queued = self.queued.fetch_add(data.len(), Ordering::Relaxed);
         let held = Held(self.queued.clone(), data.len());
         if queued + data.len() > MAX_QUEUED {
             return false; // the decoder is too far behind
         }
-        let unit = Unit { strip, timestamp: first.timestamp, don: first.don, key, generation: self.generation, data, _held: held };
+        let unit = Unit { strip, timestamp: first.timestamp, don: first.don, key, generation: self.generation, arrived, data, _held: held };
         match self.out.try_send(unit) {
             Ok(()) => {
                 self.waiting = None;

@@ -62,9 +62,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /// Opens the network connection, trying the host's addresses in turn.
 pub async fn dial(host: &str, port: u16, limit: Duration, keepalive: bool) -> Result<TcpStream, Problem> {
+    if let Some(r) = through(host, port, limit, false).await {
+        return r;
+    }
     let addresses: Vec<_> = match tokio::time::timeout(limit, tokio::net::lookup_host((host, port))).await {
         Ok(Ok(a)) => a.collect(),
-        _ => return Err(Problem::Dns),
+        _ => return through(host, port, limit, true).await.unwrap_or(Err(Problem::Dns)),
     };
     let mut problem = Problem::Dns;
     for (i, a) in addresses.iter().enumerate() {
@@ -78,15 +81,30 @@ pub async fn dial(host: &str, port: u16, limit: Duration, keepalive: bool) -> Re
                 }
                 return Ok(sock);
             }
-            Ok(Err(e)) => match e.kind() {
-                std::io::ErrorKind::ConnectionRefused => Problem::Refused,
-                std::io::ErrorKind::TimedOut => Problem::Timeout,
-                _ => Problem::Unreachable,
-            },
+            Ok(Err(e)) => no_connection(&e),
             Err(_) => Problem::Timeout,
         };
     }
     Err(problem)
+}
+
+fn no_connection(e: &std::io::Error) -> Problem {
+    match e.kind() {
+        std::io::ErrorKind::ConnectionRefused => Problem::Refused,
+        std::io::ErrorKind::TimedOut => Problem::Timeout,
+        _ => Problem::Unreachable,
+    }
+}
+
+/// Through the Tailscale device inside the iPad app, if this is a case for it.
+async fn through(host: &str, port: u16, limit: Duration, any_name: bool) -> Option<Result<TcpStream, Problem>> {
+    let host = host.to_string();
+    let made = tokio::task::spawn_blocking(move || rustremote::via::connect(&host, port, limit, any_name)).await.ok()??;
+    let ready = made.and_then(|s| {
+        s.set_nonblocking(true)?;
+        TcpStream::from_std(s)
+    });
+    Some(ready.map_err(|e| no_connection(&e)))
 }
 
 /// What to offer the server. Without `legacy` nothing that uses SHA-1; DSA,

@@ -124,6 +124,57 @@ pub fn shown(name: &str) -> String {
     out.into_iter().take(60).collect::<String>().trim_matches(|c: char| c.is_whitespace() || joiner(c)).to_string()
 }
 
+// ---------------------------------------------- "tailscale status --json"
+
+/// What the Tailscale program says, and the device inside the iPad app too.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Status {
+    #[serde(default)]
+    backend_state: String,
+    #[serde(default, deserialize_with = "readable")]
+    peer: Vec<Peer>,
+    #[serde(rename = "Self", default)]
+    this: Peer,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct Peer {
+    host_name: String,
+    #[serde(rename = "DNSName")]
+    dns_name: String,
+    #[serde(rename = "OS")]
+    os: String,
+    #[serde(rename = "TailscaleIPs")]
+    ips: Option<Vec<IpAddr>>,
+    online: bool,
+    #[serde(rename = "UserID")]
+    user: i64,
+}
+
+/// The entries that make sense: an odd one doesn't hide all the others.
+pub fn readable<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    let all = Option::<std::collections::HashMap<String, serde_json::Value>>::deserialize(d)?;
+    Ok(all.unwrap_or_default().into_values().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+/// The state in Tailscale's own words ("Running", "NeedsLogin" and others), and
+/// the computers. `None` if it makes no sense.
+pub fn status(json: &[u8]) -> Option<(String, Vec<Computer>)> {
+    let s: Status = serde_json::from_slice(json).ok()?;
+    let me = s.this.user;
+    let facts = s.peer.into_iter().map(|p| Facts {
+        host_name: p.host_name,
+        dns_name: p.dns_name,
+        os: p.os,
+        ips: p.ips.unwrap_or_default(),
+        online: p.online,
+        mine: me != 0 && p.user == me,
+    });
+    Some((s.backend_state, computers(facts)))
+}
+
 // ---------------------------------------------------------------- web API
 
 /// The only two addresses ever asked.
@@ -488,6 +539,18 @@ mod tests {
         assert_eq!(web.seen[0].1, format!("grant_type=client_credentials&scope=devices%3Acore%3Aread&client_id=kFAKECNTRL&client_secret={KEY}"));
         assert_eq!(web.seen[1], (DEVICES_URL.to_string(), String::new(), "tskey-api-fake".to_string()));
         assert!([TOKEN_URL, DEVICES_URL].iter().all(|u| u.starts_with("https://api.tailscale.com/")));
+    }
+
+    #[test]
+    fn one_odd_computer_does_not_hide_the_others() {
+        let said = br#"{"BackendState":"Running","Self":{"UserID":7},"Peer":{
+            "a":{"HostName":"","DNSName":"","OS":"","TailscaleIPs":[],"UserID":-1267035689129677961},
+            "b":{"HostName":"broken","OS":"macOS","TailscaleIPs":["no address"],"UserID":7},
+            "c":{"HostName":3},
+            "d":{"HostName":"studio","DNSName":"studio.x.ts.net.","OS":"macOS","TailscaleIPs":["100.64.0.2"],"Online":true,"UserID":7}}}"#;
+        let (state, all) = status(said).unwrap();
+        assert_eq!((state.as_str(), all.len(), all[0].name.as_str(), all[0].mine), ("Running", 1, "studio", true));
+        assert!(status(br#"{"BackendState":"Running","Self":{"UserID":7},"Peer":null}"#).unwrap().1.is_empty());
     }
 
     #[test]

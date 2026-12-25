@@ -127,7 +127,7 @@ public final class SessionViewController: UIViewController {
     /// Passes changes made by the key bar or the app on to the view.
     private func watchSettings() {
         withObservationTracking {
-            _ = (controller.showsKeyboard, controller.pointerMode, controller.isSuspended)
+            _ = (controller.showsKeyboard, controller.pointerMode, controller.isSuspended, controller.isAsking)
             _ = (controller.wantsPointerCapture, controller.terminalTextSize)
         } onChange: { [weak self] in
             DispatchQueue.main.async {

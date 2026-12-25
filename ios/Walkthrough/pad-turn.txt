@@ -1,0 +1,13 @@
+# The app stays in landscape however the iPad is held.
+wait|Create vault
+sleep|1
+shot|turn-01-landscape
+turn|4
+sleep|2
+shot|turn-02-other-way-up
+turn|1
+sleep|2
+shot|turn-03-held-upright
+turn|3
+sleep|2
+shot|turn-04-landscape-again

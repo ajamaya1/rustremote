@@ -1,9 +1,9 @@
-wait|Make your vault
+wait|Create your vault
 tap|Master password
 type|walkthrough only
 tap|Same password again
 type|walkthrough only
-tap|Make vault
+tap|Create vault
 wait|Not now
 tap|Not now
 wait|No sessions yet
@@ -11,13 +11,13 @@ tap|New session
 wait|Cancel
 tap|Mac mini
 type|Office PC
-tap|Name or address
+tap|name or IP address
 type|127.0.0.1
 hide
 sleep|0.6
-tap|Type
+tap|Protocol
 sleep|1
-tap|Windows (RDP)
+tap|RDP
 sleep|1
 tap|More
 sleep|0.6
@@ -38,14 +38,14 @@ type|not the right one
 hide
 sleep|0.6
 tap|Connect
-wait|Always trust
+wait|Connect and remember
 sleep|1
 shot|connect-01-certificate
-tap|Always trust
-wait|Connect again
+tap|Connect and remember
+wait|Reconnect
 sleep|1
 shot|connect-02-refused
-tap|Connect again
+tap|Reconnect
 wait|Remember
 sleep|1
 shot|connect-03-asks-again
@@ -57,10 +57,8 @@ tap|Connect
 wait|Show keyboard
 sleep|3
 shot|connect-04-rdp
-turn|side
 sleep|3
 shot|connect-05-rdp-side
-turn|up
 sleep|2
 tap|Session
 sleep|1
@@ -70,11 +68,11 @@ tap|New session
 wait|Cancel
 tap|Mac mini
 type|Web server
-tap|Name or address
+tap|name or IP address
 type|127.0.0.1
 hide
 sleep|0.6
-tap|Type
+tap|Protocol
 sleep|1
 tap|SSH
 sleep|1
@@ -94,17 +92,16 @@ shot|connect-06-new-ssh
 tap|Save
 sleep|1.5
 tap|Connect
-wait|Yes, connect
+wait|Connect and remember
 sleep|1
 shot|connect-07-server-key
-tap|Yes, connect
+tap|Connect and remember
 wait|Go on
 sleep|1
 type|test-login
 tap|Go on
 sleep|3
 shot|connect-08-terminal
-turn|side
 sleep|2
 tap|Show keyboard
 sleep|1.5
@@ -114,7 +111,6 @@ shot|connect-09-side
 insert|big 3
 sleep|4
 shot|connect-10-flood
-turn|up
 sleep|2.5
 hide
 sleep|1.5

@@ -1,9 +1,10 @@
-wait|Make your vault
+# Live video. In front: the stand-in Mac of src/hp/tests.rs on port 5998 (RR_STAND_IN, RR_STAY).
+wait|Create your vault
 tap|Master password
 type|walkthrough only
 tap|Same password again
 type|walkthrough only
-tap|Make vault
+tap|Create vault
 wait|Not now
 tap|Not now
 wait|No sessions yet
@@ -11,7 +12,7 @@ tap|New session
 wait|Cancel
 tap|Mac mini
 type|Live Mac
-tap|Name or address
+tap|name or IP address
 type|127.0.0.1
 hide
 sleep|0.6
@@ -34,8 +35,52 @@ type|test-only
 hide
 sleep|0.6
 tap|Connect
-sleep|6
+wait|Remote screen
+note|the whole screen
+sleep|10
 shot|live-01
+note|two fingers zoom in, one moves the picture
+touch|0.5|0.55|0.5|0.3|0.6|0.7|0.5|0.9|0.4
+shot|live-02-zoomed
+touch|0.5|0.6|0.6|0.4|0.45
+sleep|4
+note|sideways
+sleep|5
+shot|live-03-sideways
+note|narrow, as beside another app
+narrow
+sleep|5
+shot|live-04-narrow
+narrow|off
+sleep|3
+note|low battery: 30 at most
+battery|low
+sleep|5
+note|very hot: 10 at most
+battery|full
+heat|3
+sleep|5
+note|cool again
+heat|0
+sleep|5
+note|short of memory, while shown
+memory
+sleep|3
+shot|live-05-after-memory
+note|another app in front, short of memory, and back: the vault is locked
+away
+wait|Master password
+memory
+sleep|3
+tap|Master password
+type|walkthrough only
+hide
+tap|Unlock
+wait|Remote screen
+note|unlocked
+sleep|0.7
+shot|live-06-back
+sleep|5
 tap|Session
 sleep|1
-shot|live-02-menu
+shot|live-07-menu

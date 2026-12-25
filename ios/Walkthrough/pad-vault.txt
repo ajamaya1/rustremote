@@ -1,0 +1,145 @@
+# Looking after the vault, on an iPad with Face ID. The export it saves is for
+# pad-vault-move.txt.
+enroll
+sleep|1
+wait|Create your vault
+tap|Use Face ID and no password
+wait|I have saved this code
+shot|vault-01-code
+away|vault-02-code-in-app-switcher
+sleep|1
+wait|I have saved this code
+tap|Cancel
+sleep|1
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Create vault
+wait|Not now
+tap|Not now
+wait|No sessions yet
+tap|New session
+wait|Cancel
+tap|Mac mini
+type|Studio Mac
+tap|name or IP address
+type|192.0.2.7
+hide
+sleep|0.6
+tap|Save
+sleep|1.5
+tap|Settings
+sleep|1.5
+shot|vault-03-settings
+tap|Change master password
+sleep|1
+tap|Current password or recovery code
+type|not this one at all
+tap|New password
+type|short
+sleep|0.5
+wait|The master password must be at least 15 characters.
+delete|5
+type|walkthrough the second
+tap|New password again
+type|walkthrough the second
+hide
+sleep|0.5
+tap|Change password
+wait|That is not your master password.
+shot|vault-04-wrong-password
+tap|Current password or recovery code
+delete|30
+type|walkthrough only
+hide
+sleep|0.5
+tap|Change password
+wait|Your master password is changed.
+tap|Settings
+sleep|1
+tap|Unlock with Face ID
+wait|Turn on Face ID
+tap|Master password
+type|walkthrough the second
+tap|Continue
+sleep|2
+face
+sleep|2
+shot|vault-05-face-id-on
+tap|Recovery code
+sleep|1
+shot|vault-06-recovery
+tap|Turn on
+wait|I have saved this code
+tap|I have saved this code
+tap|Master password
+type|walkthrough the second
+hide
+sleep|0.5
+tap|Always ask for Face ID
+sleep|2
+wrongface
+sleep|2
+face
+wait|Done. The master password alone no longer opens the vault.
+shot|vault-07-required
+tap|Settings
+sleep|1
+tap|Done
+sleep|1
+away|vault-08-app-switcher
+sleep|2
+shot|vault-09-asks-by-itself
+face
+wait|Studio Mac
+tap|Settings
+sleep|1.5
+tap|Recovery code
+sleep|1
+tap|Turn off
+wait|Stop asking
+tap|Master password
+type|walkthrough the second
+hide
+sleep|0.5
+tap|Stop asking
+wait|Done. The master password opens the vault again.
+tap|Settings
+sleep|1
+tap|Security log
+sleep|1
+shot|vault-10-log
+wait|Master password changed
+tap|Settings
+sleep|1
+tap|Lock now
+wait|Unlock your vault
+sleep|1
+shot|vault-11-locked
+tap|Master password
+type|walkthrough only
+tap|Unlock
+wait|Wrong password
+tap|Master password
+delete|30
+type|walkthrough the second
+tap|Unlock
+wait|Studio Mac
+tap|Settings
+sleep|1.5
+tap|Export
+wait|Password of the file
+tap|Your master password
+type|walkthrough the second
+tap|Password of the file
+type|purple ladder seventeen
+tap|The same again
+type|purple ladder seventeen
+hide
+sleep|0.5
+shot|vault-12-export
+tap|Export
+save|vault.rrexport
+wait|Export saved.
+shot|vault-13-exported

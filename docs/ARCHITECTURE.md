@@ -28,8 +28,9 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `prompt` | Console questions for `rustvnc`. |
 | `osc_cap` | Cuts off endless terminal window titles. |
 | `nearby` | Bonjour search for computers on the local network. |
+| `tailnet` | Which Tailscale computers are listed and how to connect. Also reads the list from Tailscale's web API with a key; no app uses that part now. |
+| `via` | iPad only: connections through the Tailscale device inside the app (`ios/Tailscale`). The rest of the code gets an ordinary socket. |
 | `sync` | Sync between the owner's devices: items and merging (`book`, `desk`), encrypted store (`shelf`), list of devices (`roster`), connection (`wire`), threads (`service`), Tailscale list for an iPad (`network`). No screen code. |
-| `tailnet` | Which Tailscale computers are listed and how to connect; web API for the iPad. |
 | `policy`, `policy_mac` | Rules an administrator enforces (registry, or Mac profile). |
 | `mac_menu` | The Mac menu bar, Dock icon, closing and quitting. |
 | `harden` | Process protections for both programs. |
@@ -109,7 +110,7 @@ Rules of the C interface: input is only read during the call; returned buffers a
 
 The layers, top to bottom:
 
-1. `ios/RustRemote/`: SwiftUI screens (lock, list, editor, settings, connection, Tailscale).
+1. `ios/RustRemote/`: SwiftUI screens (lock, list, editor, settings, connection, Tailscale). `TailscaleDevice.swift` runs the small Tailscale device in `ios/Tailscale` (Go, see [BUILDING-TAILSCALE.md](BUILDING-TAILSCALE.md)).
 2. `ios/SessionView/`: a Swift package with the remote picture, terminal, key bar and all touch, Pencil, mouse and keyboard handling. It knows no protocol (see its README).
 3. `ios/RustRemote/Core.swift`: the only place that calls C.
 4. `librustremote.a`, built by `ios/build-core.sh`.

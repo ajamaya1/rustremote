@@ -789,12 +789,39 @@ pub struct Contents {
     pub sessions: usize,
     pub credentials: usize,
     pub passwords: usize,
+    /// Private SSH keys, from an iPad.
+    pub keys: usize,
     /// Sessions and credentials that this vault has too.
     pub existing: usize,
     /// Sessions with extra command-line arguments.
     pub extra_args: usize,
     /// Made by a newer version, with options this one leaves out.
     pub newer: bool,
+}
+
+/// What an import would do with one session or credential.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fate {
+    /// It isn't here yet.
+    New,
+    /// It is here, and exactly like this.
+    Same,
+    /// It is here, but not like this. It stays unless the user says "replace".
+    Changed,
+}
+
+/// A session or credential in a file to import.
+#[derive(Clone, PartialEq, Debug, Serialize)]
+pub struct Item {
+    pub name: String,
+    pub session: bool,
+    pub fate: Fate,
+}
+
+/// What may be saved for a session: its password, and its private key.
+fn session_secrets(id: &str) -> [String; 2] {
+    [crate::secrets::session_key(id), crate::secrets::session_ssh_key(id)]
 }
 
 pub fn seal_export(plain: &[u8], password: &str, kdf: KdfParams) -> Result<Vec<u8>> {
@@ -895,9 +922,10 @@ impl Vault {
 
     fn export_under(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
         let store = Store { settings: Default::default(), ..self.store.clone() };
-        // The keys for sync are for the owner's own devices, and the password of
-        // a KeePass file is for this computer only.
-        let secrets = self.secrets().filter(|(k, _)| with_passwords && (k.starts_with("session:") || k.starts_with("credential:"))).collect();
+        // Some are for this device alone: a KeePass file's password, the iPad's
+        // place in Tailscale, the keys for sync.
+        let travels = |k: &str| (k.starts_with("session:") || k.starts_with("credential:")) && k != crate::tailnet::VAULT_KEY;
+        let secrets = self.secrets().filter(|(k, _)| with_passwords && travels(k)).collect();
         let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None, other: &Extra::new() };
         secret_json(&p)
     }
@@ -907,12 +935,34 @@ impl Vault {
         Contents {
             sessions: s.len(),
             credentials: c.len(),
-            passwords: i.secrets.len(),
+            passwords: i.secrets.keys().filter(|k| !k.ends_with(":key")).count(),
+            keys: i.secrets.keys().filter(|k| k.ends_with(":key")).count(),
             existing: s.iter().filter(|s| self.store.sessions.iter().any(|x| x.id == s.id)).count()
                 + c.iter().filter(|c| self.store.credential(&c.id).is_some()).count(),
             extra_args: s.iter().filter(|s| !s.ssh.extra_args.trim().is_empty() || !s.rdp.extra_args.trim().is_empty()).count(),
             newer: i.newer,
         }
+    }
+
+    /// Every item in a file, and what importing it would do.
+    pub fn preview(&self, i: &Import) -> Vec<Item> {
+        // Saved passwords are left out where a policy forbids them.
+        let secrets = !rustremote::policy::get().no_saved_passwords;
+        let fate = |mine: Option<serde_json::Value>, theirs: serde_json::Result<serde_json::Value>, keys: &[String]| match (mine, theirs) {
+            (None, _) => Fate::New,
+            // A file without a password leaves the one here alone.
+            (Some(m), Ok(t)) if m == t && keys.iter().all(|k| !secrets || i.secrets.get(k).is_none_or(|p| self.secrets.get(k) == Some(p))) => Fate::Same,
+            _ => Fate::Changed,
+        };
+        let sessions = i.store.sessions.iter().map(|s| {
+            let mine = self.store.sessions.iter().find(|x| x.id == s.id).and_then(|x| serde_json::to_value(x).ok());
+            Item { name: s.name.clone(), session: true, fate: fate(mine, serde_json::to_value(s), &session_secrets(&s.id)) }
+        });
+        let credentials = i.store.credentials.iter().map(|c| {
+            let mine = self.store.credential(&c.id).and_then(|x| serde_json::to_value(x).ok());
+            Item { name: c.name.clone(), session: false, fate: fate(mine, serde_json::to_value(c), &[crate::secrets::credential_key(&c.id), crate::secrets::credential_ssh_key(&c.id)]) }
+        });
+        sessions.chain(credentials).collect()
     }
 
     /// Adds what's in the file and saves. Items that exist already are only
@@ -950,7 +1000,7 @@ impl Vault {
         }
         // A session from the file never gets a login that is only here, just
         // because the names of the folders are the same.
-        for s in i.store.sessions.iter().filter(|s| s.folder_login && keys.contains(&session_key(&s.id))) {
+        for s in i.store.sessions.iter().filter(|s| s.folder_login && keys.contains(&crate::secrets::session_key(&s.id))) {
             let theirs = i.store.login_of(s).map(|c| c.id.clone());
             if self.store.folder_credential(&s.group).map(|c| c.id.clone()) != theirs {
                 if let Some(mine) = self.store.sessions.iter_mut().find(|x| x.id == s.id) {
@@ -962,7 +1012,7 @@ impl Vault {
             for k in keys {
                 if let Some(p) = i.secrets.get(&k) {
                     self.set_secret(&k, p);
-                    done.passwords += 1;
+                    *if k.ends_with(":key") { &mut done.keys } else { &mut done.passwords } += 1;
                 }
             }
         }
@@ -1663,7 +1713,7 @@ mod tests {
         d
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "ios")))]
     #[test]
     fn keychain_wrapping_needs_both_halves() {
         let (kek, id) = ([7u8; 32], [1u8; WRAP_ID]);

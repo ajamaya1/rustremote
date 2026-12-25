@@ -72,6 +72,27 @@ A passkey only works on the computer (or phone or key) it was made with. To move
 
 Copies of the vault you made yourself earlier still open with the old password.
 
+## On an iPad
+
+It is the same vault with the same encryption. Tap the gear, then look under **Vault**.
+
+- **Unlock with Face ID** (or **Touch ID**): enter your master password to turn it on or off. If your face or finger isn't recognised, the iPad's passcode works too. The key never leaves this iPad.
+- **A new face or finger** added to the iPad also opens the vault, as on a PC or Mac. Adding one needs the iPad's passcode, so keep that to yourself.
+- **Lock when not used** sets the idle time. The vault **always** locks when you leave the app, and the app switcher shows only a cover.
+- **Lock now** locks right away.
+- **Change master password:** the same rules as on a computer.
+- **Recovery code:** make a new one, or turn on **Always ask for Face ID** (the same as [Require the passkey](#require-the-passkey-two-step-protection)).
+- **Security log:** what happened to the vault, newest first.
+- **No password at all?** When you make the vault, choose **Use Face ID and no password**. You get a recovery code. Write it down.
+
+There is no **No lock** on an iPad.
+
+### Backups of the iPad
+
+**Keep the vault in this iPad's backups** is off. If you lose the iPad, the vault is gone, unless you have an [export](Import-and-export#on-an-ipad).
+
+Turn it on, and iCloud or computer backups hold a copy. It stays encrypted. On a new iPad, Face ID doesn't open it: you need your master password. If you turned on **Always ask for Face ID**, you need the second recovery code too.
+
 ## If it doesn't work
 
 - **Too many wrong passwords:** wait the time shown, then try again.

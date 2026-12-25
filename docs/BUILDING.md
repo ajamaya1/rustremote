@@ -61,6 +61,8 @@ xcodebuild -project ios/RustRemote.xcodeproj -scheme RustRemote \
     -destination 'platform=iOS Simulator,name=<iPad simulator>' build
 ```
 
+First get Tailscale's library and Go, and say where they are: [BUILDING-TAILSCALE.md](BUILDING-TAILSCALE.md).
+
 Or open `ios/RustRemote.xcodeproj` and press Run. Xcode runs `ios/build-core.sh` first, which builds the Rust library for the device or simulator.
 
 For a real iPad, create `ios/Local.xcconfig` (not in git), with `DEVELOPMENT_TEAM = <your team>`. With your own team, also change the bundle identifier in the project.
@@ -84,6 +86,7 @@ ios/Walkthrough/run.sh <simulator id> <path to RustRemote.app> ios/Walkthrough/<
 | Tests fail on a PC without a graphics card or Remote Desktop control | `-SkipHardwareTests`, or set `SKIP_HARDWARE_TESTS=1`. |
 | `stays_smooth_on_every_link` or `a_live_session_works_and_survives_a_loss` fails on a busy computer | Timing tests. Run that test alone before suspecting your change. |
 | Passkey test on a Mac with a locked screen | It skips itself. |
+| "Tailscale's library is missing" or "Go is missing" | See [BUILDING-TAILSCALE.md](BUILDING-TAILSCALE.md). |
 | "this builds the iPad app only" | Pick an iPad or iPad simulator as destination. |
 | `can't find crate for core` in an Xcode build | Run the `rustup target add` line above. |
 | Signing errors on a real iPad | Check `Local.xcconfig` and the bundle identifier. |

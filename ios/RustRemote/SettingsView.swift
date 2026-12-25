@@ -10,24 +10,14 @@ struct SettingsView: View {
     @State private var editing: Login?
     @State private var isPicking = false
     @State private var file: ImportFile?
-    @State private var isBusy = false
-
-    private var here: Int? { model.vault.open?.passkeys.firstIndex(where: \.here) }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Vault") {
-                    Toggle("Unlock with \(Device.unlock)", isOn: .init(get: { here != nil }, set: setPasskey))
-                        .tint(Look.accent).disabled(isBusy || (here == nil && model.vault.passkeyUnavailable != nil))
-                    if let why = model.vault.passkeyUnavailable, here == nil { Text(why).font(.footnote).foregroundStyle(Look.ink2) }
-                    Picker("Lock when not used", selection: .init(get: { model.vault.open?.autoLockMinutes ?? 0 }, set: model.setAutoLock)) {
-                        ForEach(minutes, id: \.self) { Text($0 == 0 ? "Never" : $0 == 1 ? "After 1 minute" : "After \($0) minutes").tag($0) }
-                    }
-                    Button("Lock now") {
-                        dismiss()
-                        model.lockNow()
-                    }
+                ManagedSection()
+                VaultSection {
+                    dismiss()
+                    model.lockNow()
                 }
                 Section {
                     ForEach(model.logins) { l in
@@ -37,24 +27,26 @@ struct SettingsView: View {
                         .swipeActions { Button("Delete") { model.delete(l) }.tint(Look.red) }
                     }
                     Button("New login") { editing = Login() }
-                } header: { Text("Shared logins") } footer: { Text("One name and password for several sessions.") }
+                } header: { Text("Logins") } footer: { Text("One name and password for several sessions.") }
                 Section {
-                    if model.tailnet.hasKey {
+                    if model.tailnet.isLinked {
                         NavigationLink("Tailscale") { TailscaleSettings() }
                     } else {
                         Button("Sign in to Tailscale") {
                             signsIn = true
                             dismiss()
                         }
+                        .managed(Managed.rules.noSavedPasswords)
                     }
-                } footer: { Text(model.tailnet.hasKey ? "Your Tailscale computers show in the list." : "Shows the computers on your Tailscale network in the list.") }
+                } footer: { Text(model.tailnet.isLinked ? "Your Tailscale computers show in the list." : "Shows the computers on your Tailscale network in the list. You don't need the Tailscale app.") }
                 Section {
                     Button("Import from your computer") { isPicking = true }
-                } footer: { Text("In the app on your computer, choose Export. Then save the file to iCloud Drive, or send it here with AirDrop.") }
+                    ExportRow()
+                } header: { Text("Move or back up") } footer: { Text("To bring everything here: choose Export in the app on your computer. Then save the file to iCloud Drive, or send it here with AirDrop.") }
                 Section {
                     LabeledContent("Version", value: "\(info("CFBundleShortVersionString")) (\(info("CFBundleVersion")))")
                     NavigationLink("Licences") { Licences() }
-                } footer: { Text("Not on iPad yet: Windows 365.") }
+                } footer: { Text(NotYet.sentence) }
             }
             .scrollContentBackground(.hidden).background(Look.side)
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
@@ -68,17 +60,7 @@ struct SettingsView: View {
         }
     }
 
-    private var minutes: [Int] { Array(Set([0, 1, 5, 15, 30, 60, model.vault.open?.autoLockMinutes ?? 0])).sorted() }
     private func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
-
-    private func setPasskey(_ on: Bool) {
-        if !on { return here.map(model.removePasskey) ?? () }
-        isBusy = true
-        Task {
-            await model.addPasskey()
-            isBusy = false
-        }
-    }
 
     private func read(_ picked: Result<URL, any Error>) {
         do {
@@ -109,7 +91,14 @@ private struct LoginEditor: View {
                 VStack(spacing: 12) {
                     TextField("Name", text: $login.name, prompt: Text("Name, such as Office")).softField()
                     TextField("User name", text: $login.username).exact().softField()
-                    SecureField("Password", text: $password, prompt: Text(login.hasPassword ? "Password (saved)" : "Password")).secret().softField()
+                    if let link = login.link {
+                        Text("The password stays in \(link.shown) on your computer. On this iPad you type it each time.")
+                            .font(.footnote).foregroundStyle(Look.ink2).frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        SecureField("Password", text: $password, prompt: Text(login.hasPassword ? "Password (saved)" : "Password")).secret().softField()
+                            .managed(Managed.rules.noSavedPasswords)
+                    }
+                    TextField("Domain", text: $login.domain, prompt: Text("Domain, optional (RDP)")).exact().softField()
                 }
                 .padding(24)
             }
@@ -127,7 +116,7 @@ private struct LoginEditor: View {
                             dismiss()
                         }
                     }
-                    .disabled(login.username.trimmed.isEmpty)
+                    .disabled(login.username.trimmed.isEmpty && login.link == nil)
                 }
             }
         }
@@ -146,7 +135,7 @@ struct ImportFile: Identifiable {
 
 /// Password first, then what is inside, then adding it.
 struct ImportView: View {
-    struct Found: Decodable { var id: UInt64; var sessions: Int; var credentials: Int; var passwords: Int; var existing: Int }
+    struct Found: Decodable { var id: UInt64; var sessions: Int; var credentials: Int; var passwords: Int; var keys: Int; var items: [ImportItems.Item] }
 
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -164,11 +153,12 @@ struct ImportView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let found {
-                        Text("In this file: \(count(found.sessions, "session")), \(count(found.credentials, "shared login")) and \(count(found.passwords, "password")).")
-                        if found.existing > 0 {
-                            Text(found.existing == 1 ? "One of them is here already." : "\(found.existing) of them are here already.")
-                            Toggle("Replace what is here", isOn: $replace).tint(Look.accent)
+                        Text("In this file: \(count(found.sessions, "session")), \(count(found.credentials, "login")) and \(count(found.passwords, "password")).")
+                        if Managed.rules.noSavedPasswords, found.passwords > 0 {
+                            Text("Your organization doesn't allow saved passwords, so they are left out.")
                         }
+                        if found.keys > 0 { Text("With \(count(found.keys, "SSH key")).") }
+                        ImportItems(items: found.items, replace: $replace)
                     } else {
                         Text("Enter the password you chose when you exported it.").foregroundStyle(Look.ink2)
                         SecureField("Password of the file", text: $password).secret().softField().submitLabel(.go).onSubmit(open)
@@ -184,7 +174,7 @@ struct ImportView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    if found == nil { Button("Open", action: open).disabled(password.isEmpty || isBusy) } else { Button("Add", action: add) }
+                    if found == nil { Button("Open", action: open).disabled(password.isEmpty || isBusy) } else { Button("Import", action: add) }
                 }
             }
         }

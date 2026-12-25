@@ -36,6 +36,7 @@ pub fn quit_question(open: usize) -> Option<(String, String)> {
 }
 
 pub mod audit;
+pub mod cloud;
 pub mod connect;
 pub mod decode;
 pub mod ffi;
@@ -44,6 +45,7 @@ pub mod harden;
 pub mod hp;
 pub mod keys;
 pub mod login;
+pub mod mac_keys;
 #[cfg(target_os = "macos")]
 pub mod mac_menu;
 pub mod nearby;
@@ -72,6 +74,7 @@ pub mod policy;
 pub mod viewer;
 pub mod unlock;
 pub mod vault;
+pub mod via;
 pub mod winsec;
 
 #[cfg(test)]

@@ -1,56 +1,16 @@
 //! What Windows 365 tabs have in common on Windows (Microsoft Edge WebView2,
-//! cloudpc.rs) and on the Mac (Apple's WebKit, cloudpc_mac.rs): which pages
-//! may open, what the bar shows, and what is kept or wiped.
+//! cloudpc.rs) and on the Mac (Apple's WebKit, cloudpc_mac.rs): the bar and
+//! the state of a tab. The rules themselves are in src/cloud.rs, which the iPad
+//! app follows too.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use rustremote::policy::Policies;
 
-use crate::store::Session;
+pub use rustremote::cloud::*;
+
 use crate::tabs::TabStatus;
 use crate::theme::{self, Icon};
-
-/// Microsoft's page with your Cloud PCs.
-pub const HOME: &str = "https://windows.cloud.microsoft/";
-
-/// Only encrypted pages may open in the tab.
-pub fn allowed(url: &str) -> bool {
-    url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) || url == "about:blank"
-}
-
-/// "https://login.microsoftonline.com/x?y" -> "login.microsoftonline.com".
-pub fn host_of(url: &str) -> &str {
-    let rest = url.split_once("://").map_or("", |(_, r)| r);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    host.rsplit('@').next().unwrap_or("")
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum NewWindow {
-    Block,
-    /// A Cloud PC wants its own browser tab: use this one.
-    ThisTab,
-    /// Small sign-in windows open as such: they talk to the page that opened them.
-    Popup,
-}
-
-/// A page asks for a new window. `sized`: it also said how big.
-pub fn new_window(url: &str, sized: bool) -> NewWindow {
-    match (allowed(url), sized) {
-        (false, _) => NewWindow::Block,
-        (true, false) => NewWindow::ThisTab,
-        (true, true) => NewWindow::Popup,
-    }
-}
-
-// What the bar says when a page wanted something it can't have.
-pub const NO_DOWNLOADS: &str = "A download was blocked: files can't be saved from this tab.";
-pub const NO_UPLOADS: &str = "Files can't be sent from this tab.";
-pub const NO_CAMERA: &str = "The microphone and camera can't be used in this tab.";
-pub const NOT_ENCRYPTED: &str = "Blocked a page that isn't encrypted (https).";
-pub const NOT_ENCRYPTED_WINDOW: &str = "Blocked a window that isn't encrypted (https).";
 
 /// Something a page asks permission for. On a Mac, WebKit only asks about the
 /// microphone and camera; the rest it refuses by itself.
@@ -86,63 +46,11 @@ pub fn answer(w: Wish, tab: bool) -> Answer {
         Wish::Camera | Wish::Downloads if tab => Answer::Usual,
         Wish::Camera => Answer::No(Some(NO_CAMERA)),
         Wish::Downloads => Answer::No(Some(NO_DOWNLOADS)),
-        Wish::Location => Answer::No(Some("Your location can't be used in this tab.")),
+        Wish::Location => Answer::No(Some(NO_LOCATION)),
         // Many pages ask for it by themselves: no news.
         Wish::Notifications | Wish::Other => Answer::No(None),
         Wish::Clipboard | Wish::Sound => Answer::Usual,
     }
-}
-
-/// Is nothing kept (a private window)? Yes, unless the user chose otherwise
-/// and no company rule forbids it.
-pub fn private(s: &Session, p: &Policies) -> bool {
-    !s.cloud.stay_signed_in || p.no_saved_passwords
-}
-
-fn web_dir() -> PathBuf {
-    let local = if cfg!(windows) { std::env::var_os("LOCALAPPDATA") } else { None };
-    let base = match (std::env::var_os("RUSTREMOTE_DATA_DIR"), local) {
-        (None, Some(d)) => PathBuf::from(d).join("RustRemote"),
-        _ => crate::store::data_dir(),
-    };
-    base.join("web")
-}
-
-/// The folder of one session's kept sign-in. On Windows, Edge's files are in
-/// it (cookies and cache). On a Mac it only says that there is one: WebKit
-/// keeps the files in a place of its own.
-pub fn profile_dir(id: &str) -> PathBuf {
-    web_dir().join(crate::winrdp::file_id(id))
-}
-
-/// Is there a kept sign-in for this session?
-pub fn has_profile(id: &str) -> bool {
-    Path::is_dir(&profile_dir(id))
-}
-
-/// A sign-in that must go but is still in use gets a note beside its folder,
-/// so that it's removed later, also after a restart. `file_id` has no dots.
-fn note(id: &str) -> PathBuf {
-    web_dir().join(format!("{}.wipe", crate::winrdp::file_id(id)))
-}
-
-pub fn wipe_later(id: &str) {
-    let _ = std::fs::write(note(id), b"");
-}
-
-pub fn wiped(id: &str) {
-    let _ = std::fs::remove_file(note(id));
-}
-
-/// Is an earlier sign-in of this session still to be removed?
-pub fn is_wiping(id: &str) -> bool {
-    note(id).exists()
-}
-
-/// The sessions (as `file_id`s) whose sign-in is still to be removed.
-pub fn to_wipe() -> Vec<String> {
-    let Ok(dir) = std::fs::read_dir(web_dir()) else { return Vec::new() };
-    dir.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".wipe").map(String::from)).collect()
 }
 
 /// A tab's state, on the window's thread only.
@@ -259,53 +167,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_https_and_the_real_host_is_shown() {
-        assert!(allowed(HOME) && allowed("HTTPS://x/") && allowed("about:blank"));
-        for bad in ["http://windows.cloud.microsoft/", "file:///C:/x", "javascript:1", "ms-settings:", "", "https:/"] {
-            assert!(!allowed(bad), "{bad}");
-        }
-        assert_eq!(host_of("https://login.microsoftonline.com/a?b=https://x.y/"), "login.microsoftonline.com");
-        assert_eq!(host_of("https://login.microsoftonline.com@evil.example/a"), "evil.example");
-        assert_eq!(host_of("https://h.example?x=/y"), "h.example");
-    }
-
-    #[test]
-    fn new_windows() {
-        for sized in [false, true] {
-            assert_eq!(new_window("http://x.example/", sized), NewWindow::Block);
-            assert_eq!(new_window("ms-windows-store:x", sized), NewWindow::Block);
-        }
-        assert_eq!(new_window(HOME, false), NewWindow::ThisTab);
-        assert_eq!(new_window("https://login.microsoftonline.com/", true), NewWindow::Popup);
-    }
-
-    #[test]
     fn what_pages_may_use() {
         for (w, news) in [(Wish::Camera, true), (Wish::Location, true), (Wish::Downloads, true), (Wish::Notifications, false), (Wish::Other, false)] {
             assert!(matches!(answer(w, false), Answer::No(n) if n.is_some() == news), "{w:?}");
             assert_eq!(answer(w, true) == Answer::Usual, matches!(w, Wish::Camera | Wish::Downloads), "{w:?}");
         }
         assert!([Wish::Clipboard, Wish::Sound].into_iter().all(|w| answer(w, true) == Answer::Usual && answer(w, false) == Answer::Usual));
-    }
-
-    #[test]
-    fn private_unless_chosen_and_allowed() {
-        let mut s = Session::default();
-        let (free, strict) = (Policies::default(), Policies { no_saved_passwords: true, ..Default::default() });
-        assert!(private(&s, &free));
-        s.cloud.stay_signed_in = true;
-        assert!(!private(&s, &free) && private(&s, &strict));
-    }
-
-    #[test]
-    fn an_imported_id_cannot_point_elsewhere() {
-        let web = web_dir();
-        for bad in ["", "..", "..\\..", "C:\\Users", "\\\\host\\share", "a/../../b"] {
-            for p in [profile_dir(bad), note(bad)] {
-                assert_eq!(p.parent(), Some(web.as_path()), "{bad}");
-                assert!(p.file_name().is_some(), "{bad}");
-            }
-        }
     }
 
     #[test]

@@ -16,7 +16,6 @@ final class Connection: SessionLink {
         var detail = ""
         var viewOnly = false
         var live = false
-        var liveMissing: String?
         var hasClipboard = false
         var question: Question?
         /// The name or password was wrong: ask before trying again.
@@ -49,7 +48,8 @@ final class Connection: SessionLink {
     let terminal: TerminalScreen?
 
     @ObservationIgnored private let feed: Feed
-    @ObservationIgnored private let screen: UInt64
+    @ObservationIgnored let screen: UInt64
+    @ObservationIgnored private let live: LiveVideo
     @ObservationIgnored private var isClosed = false
     /// What was sent for each held key, so that letting go matches.
     @ObservationIgnored private var held: [HIDKey: UInt32] = [:]
@@ -71,6 +71,8 @@ final class Connection: SessionLink {
         do {
             var fields: [String: Any] = session.isSaved ? ["id": session.id] : session.fields
             fields["view"] = Self.room
+            if let with = session.with { fields["with"] = with }
+            fields["video"] = true // LivePictures fetches it
             let json = Core.json(fields)
             let open = { (name: RrStr, pw: RrStr) in
                 Core.with(json) { rr_screen_open($0, name, pw, remember, Feed.wake, context.toOpaque()) }
@@ -86,6 +88,10 @@ final class Connection: SessionLink {
             throw error
         }
         self.feed = feed
+        live = LiveVideo(screen, picture, isVnc: session.protocol == .vnc)
+        #if targetEnvironment(simulator)
+        LiveMeasure.start(picture)
+        #endif
         feed.start(screen) { [weak self] in
             Task { @MainActor in self?.refresh() }
         }
@@ -112,6 +118,7 @@ final class Connection: SessionLink {
         guard !isClosed else { return }
         isClosed = true
         controller.suspend()
+        live.stop()
         rr_screen_close(screen)
         // The core never calls back after this, so its reference can go.
         Unmanaged.passUnretained(feed).release()
@@ -122,12 +129,12 @@ final class Connection: SessionLink {
     /// While the vault is locked: no input, no picture.
     func sleep() {
         controller.suspend()
-        rr_screen_set_visible(screen, false)
+        live.isAwake = false
     }
 
     func wake() {
         controller.resume()
-        rr_screen_set_visible(screen, true)
+        live.isAwake = true
         refresh()
     }
 
@@ -135,7 +142,9 @@ final class Connection: SessionLink {
         guard !isClosed, let new = try? Core.decode(State.self, Core.take(rr_screen_state(screen))) else { return }
         if new.status != .connected { held = [:] }
         state = new
+        if controller.isAsking != (new.question != nil) { controller.isAsking.toggle() }
         hasPicture = terminal != nil ? feed.hasPicture : picture.size.width > 0
+        live.hasPicture = hasPicture
         // Copies stay on this device: not on to others through iCloud.
         if new.hasClipboard, !controller.isSuspended {
             let text = String(decoding: Core.bytes(rr_screen_take_clipboard(screen)), as: UTF8.self)
@@ -146,6 +155,7 @@ final class Connection: SessionLink {
     // MARK: SessionLink
 
     func pointer(_ event: PointerEvent) {
+        Used.last = Date()
         let x = UInt16(clamping: Int(event.position.x)), y = UInt16(clamping: Int(event.position.y))
         // The core counts left, middle, right.
         var mask: UInt8 = 0
@@ -167,6 +177,7 @@ final class Connection: SessionLink {
     }
 
     func key(_ event: KeyEvent) {
+        Used.last = Date()
         guard session.protocol == .vnc else { return press(event) }
         switch event.phase {
         case .up:
@@ -197,7 +208,10 @@ final class Connection: SessionLink {
                          UInt16(clamping: size.columns), UInt16(clamping: size.rows))
     }
 
-    func text(_ text: String) { Core.with(text) { rr_screen_text(screen, $0) } }
+    func text(_ text: String) {
+        Used.last = Date()
+        Core.with(text) { rr_screen_text(screen, $0) }
+    }
 
     /// Puts it on the other computer's clipboard and pastes there. If that
     /// clipboard can't be reached, the text is typed; not if sharing is forbidden.
@@ -268,7 +282,7 @@ final class Feed: Sendable {
                 Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue()
                     .update(.init(x: x, y: y, width: width, height: height), bytes: bytes, bytesPerRow: stride * 4)
             })
-            if isNew { sayFirst() }
+            if LivePictures.fetch(screen, into: picture) || isNew { sayFirst() }
             _ = rr_screen_cursor(screen, context) { context, width, height, hotX, hotY, pixels in
                 let picture = Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue()
                 if width == 0 { return picture.setCursor(.hidden) }

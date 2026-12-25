@@ -24,13 +24,16 @@ struct ConnectionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
+            MacCommands(connection: connection, session: session)
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("Session", systemImage: "ellipsis.circle") {
                     if state.status == .connected, !state.viewOnly {
                         Button("Paste", systemImage: "doc.on.clipboard") {
                             if let text = UIPasteboard.general.string { connection.controller.paste(text) }
                         }
+                        .disabled(isPasteOff)
                     }
+                    ConnectionCommands(session: session)
                     Section(details) {
                         Button("Disconnect", systemImage: "stop.circle") { model.disconnect(session.id) }
                     }
@@ -48,8 +51,11 @@ struct ConnectionView: View {
         }
     }
 
+    /// Pasting into a terminal is typing, which stays.
+    private var isPasteOff: Bool { Managed.rules.noClipboard && connection.terminal == nil }
+
     private var details: String {
-        [state.name, state.liveMissing == nil ? "" : "No live video: this iPad can't show it"].filter { !$0.isEmpty }.joined(separator: "\n")
+        [isPasteOff ? Managed.blocked : "", state.name, state.live ? "Live video" : ""].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     @ViewBuilder private var waiting: some View {
@@ -59,11 +65,11 @@ struct ConnectionView: View {
                 if let why = state.reason { Text(why).foregroundStyle(Look.ink2).multilineTextAlignment(.center).textSelection(.enabled) }
                 HStack(spacing: 20) {
                     Button("Back") { model.disconnect(session.id) }.frame(minHeight: 44)
-                    Button("Connect again") { model.connectAgain(session) }.buttonStyle(MainButton())
+                    Button("Reconnect") { model.connectAgain(session) }.buttonStyle(MainButton())
                 }
             } else {
                 ProgressView()
-                Text(state.status == .connected ? "Waiting for the picture" : Optional(state.status).words).foregroundStyle(Look.ink2)
+                Text(state.status == .connected ? (state.live ? "Starting live video" : "Waiting for the picture") : Optional(state.status).words).foregroundStyle(Look.ink2)
                 Button("Cancel") { model.disconnect(session.id) }.frame(minHeight: 44)
             }
         }
@@ -79,7 +85,7 @@ struct ConnectionView: View {
         .init("Spotlight", [.leftCommand, .space]),
         .init("Switch app", [.leftCommand, .tab]),
         .init("Close window", [.leftCommand, HIDKey(0x1A)]),
-        .init("Force quit", [.leftCommand, .leftOption, .escape]),
+        .init("Force Quit", [.leftCommand, .leftOption, .escape]),
         .init("Mission Control", [.leftControl, .up]),
         .init("Lock screen", [.leftCommand, .leftControl, HIDKey(0x14)]),
     ]
@@ -112,13 +118,13 @@ private struct Questions: ViewModifier {
     func body(content: Content) -> some View {
         content
             .alert(title, isPresented: .init(get: { yesOrNo != nil }, set: { _ in }), presenting: yesOrNo) { q in
-                if q.type == .hostKey {
-                    Button("Yes, connect") { connection.answer(q, .always) }
-                } else if q.changed == true {
-                    Button("Trust the new one", role: .destructive) { connection.answer(q, .always) }
+                if q.changed == true {
+                    Button("Trust the new key", role: .destructive) { connection.answer(q, .always) }
+                    Button("Connect once") { connection.answer(q, .yes) }
                 } else {
-                    Button("Always trust") { connection.answer(q, .always) }
-                    Button("Only this time") { connection.answer(q, .yes) }
+                    Button("Connect and remember") { connection.answer(q, .always) }
+                    // SSH always remembers.
+                    if q.type != .hostKey { Button("Connect once") { connection.answer(q, .yes) } }
                 }
                 Button("Cancel", role: .cancel) { connection.answer(q, .no) }
             } message: { q in Text(message(q)) }
@@ -127,21 +133,17 @@ private struct Questions: ViewModifier {
 
     private var title: String {
         switch yesOrNo {
-        case let q? where q.changed == true: "This PC has changed"
-        case let q? where q.type == .hostKey: "Is this your server?"
-        default: "Is this your PC?"
+        case let q? where q.changed == true: "This computer's key has changed"
+        default: "Do you trust this computer?"
         }
     }
 
     private func message(_ q: Connection.Question) -> String {
-        let server = q.server ?? "", fingerprint = q.fingerprint ?? ""
-        if q.type == .hostKey {
-            return "You haven't connected to \(server) before. If you can, compare its key:\n\n\(fingerprint)"
-        }
+        let name = q.server ?? "", fingerprint = q.fingerprint ?? ""
         if q.changed == true {
-            return "\(server) showed another certificate than last time. That happens after a reinstall, or when someone is in between. Go on only if you know why.\n\n\(fingerprint)"
+            return "\(name) showed another key than the one you trusted. That is normal after a reinstall, and Windows renews its key now and then. It can also mean that someone answers in its place. If you don't know why, cancel and check on that computer.\n\n\(fingerprint)"
         }
-        return "\(server) can't prove who it is. That is normal for most PCs. Your password has not been sent yet. If you can, compare its certificate:\n\n\(fingerprint)"
+        return "You haven't connected to \(name) before, so it can't be checked that it is the right one. Your password has not been sent yet. If you can, compare this fingerprint with the one on that computer:\n\n\(fingerprint)"
     }
 }
 

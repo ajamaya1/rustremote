@@ -18,7 +18,7 @@ struct LockView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(isNew ? "Make your vault" : "Unlock your vault").font(.title2.bold()).foregroundStyle(Look.ink)
+                Text(isNew ? "Create your vault" : "Unlock your vault").font(.title2.bold()).foregroundStyle(Look.ink)
                 Text(isNew ? "Your sessions and passwords are kept in it, encrypted. Choose a master password you will remember: nobody can reset it."
                     : needsCode ? "This vault needs its passkey, or your master password and the recovery code." : "Enter your master password.")
                     .foregroundStyle(Look.ink2).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
@@ -36,7 +36,7 @@ struct LockView: View {
                 if let problem = error ?? hint { Text(problem).font(.callout).foregroundStyle(error == nil ? Look.ink3 : Look.red) }
 
                 HStack(spacing: 16) {
-                    Button(isNew ? "Make vault" : "Unlock", action: go).buttonStyle(MainButton()).disabled(!isReady)
+                    Button(isNew ? "Create vault" : "Unlock", action: go).buttonStyle(MainButton()).disabled(!isReady)
                     if hasPasskey {
                         Button(action: askPasskey) { Label("Use \(Device.unlock)", systemImage: Device.unlockIcon) }
                             .frame(minHeight: 44)
@@ -44,6 +44,7 @@ struct LockView: View {
                     if isBusy { ProgressView() }
                 }
                 .disabled(isBusy).padding(.top, 6)
+                CodeInsteadOfPassword().disabled(isBusy)
             }
             .frame(maxWidth: 380, alignment: .leading)
             .padding(24)
@@ -53,6 +54,7 @@ struct LockView: View {
         .scrollBounceBehavior(.basedOnSize)
         .background(Look.solid)
         .onChange(of: model.isActive, initial: true) { if model.isActive, hasPasskey, model.asksByItself { askPasskey() } }
+        .onAppear { needsCode = model.vault.exists && !model.vault.password }
         .onDisappear { (password, again, code) = ("", "", "") }
     }
 

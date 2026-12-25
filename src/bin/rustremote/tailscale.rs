@@ -53,8 +53,8 @@ pub enum State {
 struct Status {
     #[serde(default)]
     backend_state: String,
-    #[serde(default)]
-    peer: Option<std::collections::HashMap<String, Peer>>,
+    #[serde(default, deserialize_with = "tailnet::readable")]
+    peer: Vec<Peer>,
     #[serde(rename = "Self", default)]
     this: Peer,
 }
@@ -72,7 +72,7 @@ struct Peer {
     ips: Option<Vec<std::net::IpAddr>>,
     online: bool,
     #[serde(rename = "UserID")]
-    user: u64,
+    user: i64,
 }
 
 fn parse(json: &[u8]) -> Option<State> {
@@ -83,7 +83,7 @@ fn parse(json: &[u8]) -> Option<State> {
         _ => return Some(State::Off),
     }
     let me = s.this.user;
-    let facts = s.peer.unwrap_or_default().into_values().map(|p| p.facts(me));
+    let facts = s.peer.into_iter().map(|p| p.facts(me));
     Some(State::On(tailnet::computers(facts).into_iter().map(Device::from).collect()))
 }
 
@@ -97,12 +97,12 @@ fn around_from(json: &[u8]) -> Around {
     let Some(s) = serde_json::from_slice::<Status>(json).ok().filter(|s| s.backend_state == "Running") else { return Around::default() };
     let addresses = s.this.ips.clone().unwrap_or_default();
     let me = s.this.user;
-    let all = s.peer.unwrap_or_default().into_values().chain([Peer { online: true, ..s.this }]);
+    let all = s.peer.into_iter().chain([Peer { online: true, ..s.this }]);
     Around { addresses, computers: Some(all.map(|p| p.facts(me)).collect()) }
 }
 
 impl Peer {
-    fn facts(self, me: u64) -> Facts {
+    fn facts(self, me: i64) -> Facts {
         Facts { host_name: self.host_name, dns_name: self.dns_name, os: self.os, ips: self.ips.unwrap_or_default(), online: self.online, mine: me != 0 && self.user == me }
     }
 }
@@ -246,6 +246,16 @@ mod tests {
         "c":{"HostName":"Lab","DNSName":"lab.tail1.ts.net.","OS":"windows","TailscaleIPs":["100.64.0.7"],"Online":false},
         "d":{"HostName":"pi\u0007","DNSName":"pi.tail1.ts.net.","OS":"linux","TailscaleIPs":["100.64.0.8"],"Online":true},
         "e":{"HostName":"odd","OS":"macOS","TailscaleIPs":null,"Online":true}}}"#;
+
+    #[test]
+    fn one_odd_computer_does_not_hide_the_others() {
+        let said = br#"{"BackendState":"Running","Self":{"UserID":7},"Peer":{
+            "a":{"HostName":"","DNSName":"","OS":"","TailscaleIPs":[],"UserID":-1267035689129677961},
+            "b":{"HostName":"broken","OS":"macOS","TailscaleIPs":["no address"],"UserID":7},
+            "c":{"HostName":3},
+            "d":{"HostName":"studio","DNSName":"studio.x.ts.net.","OS":"macOS","TailscaleIPs":["100.64.0.2"],"Online":true,"UserID":7}}}"#;
+        assert!(matches!(parse(said), Some(State::On(all)) if all.len() == 1 && all[0].name == "studio" && all[0].mine));
+    }
 
     #[test]
     fn lists_computers_online_first() {

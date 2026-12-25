@@ -1,0 +1,27 @@
+# Needs internet, and run.sh must be told so: NET=1. Goes as far as Microsoft's
+# real sign-in page. Nothing is typed there.
+wait|Create your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Create vault
+wait|Not now
+tap|Not now
+wait|No sessions yet
+tap|New session
+wait|Cancel
+tap|Protocol
+sleep|1
+tap|Windows 365
+sleep|1
+tap|Save
+sleep|1.5
+tap|Connect
+sleep|15
+wait|The site you are on: login.microsoftonline.com
+js|document.body.innerText.includes('Sign in') + ' ' + navigator.userAgent|true
+sleep|2
+shot|365-microsoft
+js|document.body.innerText
+js|$ = 0; [...document.querySelectorAll('a,[role=button],[role=link]')].map(x => x.innerText.trim()).join(' / ')

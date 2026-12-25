@@ -31,7 +31,7 @@ use objc2_web_kit::{
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 
-use crate::cloud_rules::{self as rules, allowed, host_of, new_window, profile_dir, Click, NewWindow, Page, HOME};
+use crate::cloud_rules::{self as rules, host_of, new_window, profile_dir, Click, NewWindow, Page, HOME};
 use crate::store::Session;
 use crate::tabs::{TabHost, TabSession, TabStatus};
 
@@ -48,17 +48,8 @@ thread_local! {
     static RETRY: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
 }
 
-/// WebKit names a sign-in's storage with a UUID: made from the session's id.
 fn store_id(id: &str) -> Retained<NSUUID> {
-    use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(format!("rustremote windows 365 {}", crate::winrdp::file_id(id)));
-    let mut b: [u8; 16] = hash[..16].try_into().unwrap();
-    b[6] = b[6] & 0x0f | 0x80; // the form for made-up UUIDs, never all zeros
-    b[8] = b[8] & 0x3f | 0x80;
-    // As text: `from_bytes` fails the type check of test builds on macOS.
-    let hex: String = b.iter().map(|x| format!("{x:02X}")).collect();
-    let text = [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-");
-    NSUUID::from_string(&NSString::from_str(&text)).expect("a well-formed UUID")
+    NSUUID::from_string(&NSString::from_str(&rules::store_id(id))).expect("a well-formed UUID")
 }
 
 /// Forgets a saved sign-in, and says how that went.
@@ -197,10 +188,10 @@ fn text_of(u: Option<Retained<NSURL>>) -> String {
     u.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
 }
 
-/// Does the server ask for this to be saved as a file?
-fn is_attachment(r: &NSURLResponse) -> bool {
+/// How the server wants its answer to be treated.
+fn disposition(r: &NSURLResponse) -> String {
     let header = r.downcast_ref::<NSHTTPURLResponse>().and_then(|h| h.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition")));
-    header.is_some_and(|h| h.to_string().trim_start().to_ascii_lowercase().starts_with("attachment"))
+    header.map(|h| h.to_string()).unwrap_or_default()
 }
 
 define_class!(
@@ -221,12 +212,10 @@ define_class!(
                 unsafe { (action.shouldPerformDownload(), action.targetFrame().map(|f| f.isMainFrame()), text_of(action.request().URL())) };
             let mut ok = false;
             if let Some(sh) = self.ivars().upgrade().filter(|s| !s.closed.get()) {
-                if download {
-                    sh.say(rules::NO_DOWNLOADS);
-                } else if main == Some(true) && !allowed(&url) {
-                    sh.say(rules::NOT_ENCRYPTED);
-                } else {
-                    ok = true; // no frame: a new window, see `new_window` below
+                // No frame: a new window, see `new_window` below.
+                match rules::may_open(&url, main == Some(true), download) {
+                    Ok(()) => ok = true,
+                    Err(why) => sh.say(why),
                 }
             }
             decide.call((if ok { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
@@ -235,11 +224,11 @@ define_class!(
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
         fn decide_answer(&self, _view: &WKWebView, answer: &WKNavigationResponse, decide: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
             // SAFETY: plain reads of a live object.
-            let ok = unsafe { answer.canShowMIMEType() && !is_attachment(&answer.response()) };
-            if let (false, Some(sh)) = (ok, self.ivars().upgrade()) {
-                sh.say(rules::NO_DOWNLOADS);
+            let r = unsafe { rules::may_show(answer.canShowMIMEType(), &disposition(&answer.response())) };
+            if let (Err(why), Some(sh)) = (r, self.ivars().upgrade()) {
+                sh.say(why);
             }
-            decide.call((if ok { WKNavigationResponsePolicy::Allow } else { WKNavigationResponsePolicy::Cancel },));
+            decide.call((if r.is_ok() { WKNavigationResponsePolicy::Allow } else { WKNavigationResponsePolicy::Cancel },));
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
@@ -358,7 +347,7 @@ impl Guard {
             let (w, h) = (features.width(), features.height());
             match new_window(&url, w.is_some() || h.is_some()) {
                 NewWindow::Block => {
-                    sh.say(rules::NOT_ENCRYPTED_WINDOW);
+                    sh.say(rules::WINDOW_NOT_ENCRYPTED);
                     None
                 }
                 NewWindow::ThisTab => {

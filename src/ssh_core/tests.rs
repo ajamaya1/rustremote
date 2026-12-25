@@ -973,6 +973,7 @@ fn when_to_try_again() {
 
 // ----------------------------------------------- through the app's interface --
 
+#[cfg(not(target_os = "ios"))] // needs tests/ssh.rs around it
 mod app {
     use super::*;
     use crate::remote_ssh;

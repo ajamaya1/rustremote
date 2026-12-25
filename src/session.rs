@@ -51,7 +51,7 @@ pub struct Session {
 pub const NEEDS_USER: &str = "live video needs your Mac user name: add it to the session (Edit), or turn off Live video";
 
 /// Trying again won't change that.
-const CANT_RUN: &str = "can't run on this computer";
+const CANT_RUN: &str = if cfg!(target_os = "ios") { "can't run on this iPad" } else { "can't run on this computer" };
 
 /// How long to keep retrying after a drop before giving up.
 pub const RETRY_FOR: Duration = Duration::from_secs(600);
@@ -94,8 +94,17 @@ pub fn describe(info: &ServerInfo) -> String {
 }
 
 pub fn start(link: impl Into<Link>, info: ServerInfo, reconnect: Option<Connector>) -> Result<Session> {
+    start_with(link, info, reconnect, false)
+}
+
+/// `direct`: live video's pictures come from `Shared::stage`, uncopied.
+pub fn start_with(link: impl Into<Link>, info: ServerInfo, reconnect: Option<Connector>, direct: bool) -> Result<Session> {
     let link = link.into();
+    let direct = direct && info.live;
     let shared = Arc::new(Shared::detached(info.width as usize, info.height as usize));
+    if direct {
+        shared.stage.set_direct();
+    }
     attach(&shared, &link)?;
     let (tx, rx) = mpsc::channel();
     let sh = shared.clone();
@@ -136,10 +145,12 @@ fn supervise(link: Link, info: ServerInfo, shared: Arc<Shared>, tx: Sender<Event
             let _ = tx.send(Event::Closed(shared.close_reason()));
             return;
         }
+        let reason = shared.stage.take_restart().map_or(reason, Into::into);
         let Some(conn) = reconnect.as_ref() else {
             let _ = tx.send(Event::Closed(Some(reason)));
             return;
         };
+        shared.stage.wait_while_paused(|| shared.is_closed());
         if tx.send(Event::Reconnecting(reason)).is_err() {
             return; // UI is gone
         }
@@ -156,7 +167,7 @@ fn supervise(link: Link, info: ServerInfo, shared: Arc<Shared>, tx: Sender<Event
                 }
                 {
                     let mut fb = shared.fb.lock().unwrap();
-                    if fb.width != i.width as usize || fb.height != i.height as usize {
+                    if !shared.stage.is_direct() && (fb.width, fb.height) != (i.width as usize, i.height as usize) {
                         fb.resize(i.width as usize, i.height as usize);
                     }
                 }
@@ -184,6 +195,7 @@ fn retry(conn: &Connector, shared: &Shared) -> Result<(Link, ServerInfo)> {
     let start = Instant::now();
     let mut delay = Duration::from_millis(500);
     loop {
+        shared.stage.wait_while_paused(|| shared.is_closed());
         if shared.is_closed() {
             anyhow::bail!("closed");
         }
@@ -196,7 +208,7 @@ fn retry(conn: &Connector, shared: &Shared) -> Result<(Link, ServerInfo)> {
                     return Err(e);
                 }
                 eprintln!("Reconnect attempt failed: {msg}");
-                std::thread::sleep(delay);
+                shared.stage.nap(delay);
                 delay = (delay * 2).min(Duration::from_secs(5));
             }
         }

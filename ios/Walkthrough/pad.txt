@@ -1,12 +1,12 @@
 enroll
 sleep|1
-wait|Make your vault
+wait|Create your vault
 tap|Master password
 type|walkthrough only
 tap|Same password again
 type|walkthrough only
 shot|pad-01-new-vault
-tap|Make vault
+tap|Create vault
 wait|Not now
 tap|Use Touch ID
 sleep|2
@@ -19,7 +19,7 @@ tap|New session
 wait|Cancel
 tap|Mac mini
 type|Test Mac
-tap|Name or address
+tap|name or IP address
 type|127.0.0.1
 hide
 sleep|0.6
@@ -31,7 +31,9 @@ delete|4
 type|5999
 hide
 sleep|0.5
-tap|Live video
+touch|0.4|0.5|0.8|0.5|0.4
+sleep|1.2
+tap|Live video, For Macs
 sleep|0.5
 shot|pad-04-new-session
 tap|Save

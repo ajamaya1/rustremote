@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -25,10 +25,15 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::net::Shared;
 use crate::remote::{self, Login, Mods, Press, Remote, Shape, Tell, View};
 use crate::store::{Credential, Protocol, Session, Store};
-use crate::tailnet::{self, Tailnet};
+use crate::tailnet;
 use crate::vault::{self, Import, KdfParams, OpenError, Vault};
+use crate::via::{self, RrNode};
 use crate::{audit, connect, hp, login, passkey, policy, rfb, secrets, session, store, unlock};
 
+/// Looking after the vault: passwords, passkeys, the log and exports.
+#[path = "ffi_vault.rs"]
+mod care;
+pub use care::*;
 #[path = "ffi_sync.rs"]
 mod sync;
 pub use sync::*;
@@ -162,6 +167,34 @@ pub extern "C" fn rr_start() {
     quiet(crate::harden::harden_process);
 }
 
+/// The rules of a device-management system (`policy::managed` says how they are
+/// read). Call at start and whenever they change. Gives back the rules now in
+/// force, and `changed` if that is not what held before.
+///
+/// # Safety
+/// The text is readable during the call.
+#[no_mangle]
+pub unsafe extern "C" fn rr_policy_set(json: RrStr) -> RrReply {
+    reply(|| {
+        // A text that can't be read restricts everything.
+        let rules = policy::managed(std::str::from_utf8(bytes(json)).unwrap_or_default());
+        let changed = policy::set_app(&rules);
+        let p = policy::get();
+        Ok(json!({
+            "changed": changed,
+            "any": p.any(),
+            "rules": p.ipad_words(),
+            "max_auto_lock": p.max_auto_lock,
+            "no_clipboard": p.no_clipboard,
+            "no_public_vnc": p.no_public_vnc,
+            "valid_rdp_certificate": p.valid_rdp_certificate,
+            "no_saved_passwords": p.no_saved_passwords,
+            "no_export": p.no_export,
+            "no_legacy_ssh": p.no_legacy_ssh,
+        }))
+    })
+}
+
 // --------------------------------------------------------------- vault ---
 
 /// Goes up at every lock. Whoever opens the vault meanwhile must not leave it
@@ -173,6 +206,15 @@ static WRONG: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
 fn waiting() -> Duration {
     let (fails, last) = *lock(&WRONG);
     last.map_or(Duration::ZERO, |t| unlock::throttle(fails).saturating_sub(t.elapsed()))
+}
+
+fn wrong_password() {
+    let mut w = lock(&WRONG);
+    *w = (w.0.saturating_add(1), Some(Instant::now()));
+}
+
+fn too_many(wait: Duration) -> Fail {
+    Fail(RR_WAIT, format!("Too many wrong passwords. Try again in {} s.", wait.as_secs() + 1))
 }
 
 /// Makes `v` the open vault, unless a lock came in between.
@@ -253,7 +295,7 @@ pub unsafe extern "C" fn rr_vault_open(password: RrStr, code: RrStr) -> RrReply 
 fn open(password: &str, code: &str) -> Answer {
     let wait = waiting();
     if !wait.is_zero() {
-        return Err(Fail(RR_WAIT, format!("Too many wrong passwords. Try again in {} s.", wait.as_secs() + 1)));
+        return Err(too_many(wait));
     }
     let locks = LOCKS.load(Ordering::Acquire);
     let r = unlock::open_typed(&store::data_dir(), password, Some(code).filter(|c| !c.is_empty()));
@@ -267,8 +309,7 @@ fn open(password: &str, code: &str) -> Answer {
         }
         Err(e) => {
             if matches!(e, OpenError::BadPassword) {
-                let mut w = lock(&WRONG);
-                *w = (w.0.saturating_add(1), Some(Instant::now()));
+                wrong_password();
             }
             Err(open_failed(e))
         }
@@ -315,8 +356,7 @@ pub extern "C" fn rr_vault_remove_passkey(index: usize) -> RrReply {
 #[no_mangle]
 pub extern "C" fn rr_vault_set_auto_lock(minutes: u32) -> RrReply {
     reply(|| {
-        vault::with(|v| v.set_auto_lock_minutes(minutes)).ok_or_else(locked)??;
-        audit::log("vault.auto_lock", &format!("minutes={minutes}"));
+        vault::with(|v| v.set_auto_lock_minutes(minutes).map(|()| v.log_auto_lock())).ok_or_else(locked)??;
         Ok(Value::Null)
     })
 }
@@ -336,8 +376,6 @@ pub extern "C" fn rr_vault_lock() {
         };
         sync::stop();
         lock(&IMPORTS).clear();
-        *lock(&TAILNET) = None;
-        *lock(&LISTED) = Value::Null;
         if was_open {
             audit::log("vault.locked", "reason=app");
         }
@@ -454,21 +492,23 @@ pub unsafe extern "C" fn rr_credential_save(json: RrStr, password: RrStr) -> RrR
     reply(|| {
         let (patch, id) = parse(&text(json)?)?;
         let password = text(password)?;
-        let id = change(|st| {
+        let (id, linked) = change(|st| {
             let old = st.credentials.iter().position(|c| c.id == id);
             let new = old.map_or_else(Credential::default, |i| st.credentials[i].clone());
             let mut c = patched(&new, patch)?;
             if old.is_none() && !good_id(&c.id) {
                 c.id = store::new_id();
             }
-            let id = c.id.clone();
+            let (id, linked) = (c.id.clone(), c.link.is_some());
             match old {
                 Some(i) => st.credentials[i] = c,
                 None => st.credentials.push(c),
             }
-            Ok(id)
+            Ok((id, linked))
         })?;
-        save_password(&secrets::credential_key(&id), &password)?;
+        if !linked {
+            save_password(&secrets::credential_key(&id), &password)?;
+        }
         Ok(json!({ "id": id }))
     })
 }
@@ -480,7 +520,15 @@ fn save_password(key: &str, password: &str) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Deletes a session with its password.
+/// Only if there is one, or the log would tell of passwords that never were.
+fn delete_saved(key: &str) -> Result<(), Fail> {
+    if vault::with(|v| v.has_secret(key)).ok_or_else(locked)? {
+        secrets::delete(key)?;
+    }
+    Ok(())
+}
+
+/// Deletes a session with its password. Look at `rr_cloud_to_wipe` afterwards.
 ///
 /// # Safety
 /// The text is readable during the call.
@@ -492,8 +540,10 @@ pub unsafe extern "C" fn rr_session_delete(id: RrStr) -> RrReply {
             st.sessions.retain(|s| s.id != *id);
             Ok(())
         })?;
-        secrets::delete(&secrets::session_ssh_key(&id))?;
-        secrets::delete(&secrets::session_key(&id))?;
+        audit::log("session.deleted", &format!("session={}", if good_id(&id) { &id } else { "other" }));
+        web::forget(&id); // its Windows 365 sign-in
+        delete_saved(&secrets::session_ssh_key(&id))?;
+        delete_saved(&secrets::session_key(&id))?;
         Ok(Value::Null)
     })
 }
@@ -516,8 +566,9 @@ pub unsafe extern "C" fn rr_credential_delete(id: RrStr) -> RrReply {
             }
             Ok(())
         })?;
-        secrets::delete(&secrets::credential_ssh_key(&id))?;
-        secrets::delete(&secrets::credential_key(&id))?;
+        audit::log("credential.deleted", &format!("credential={}", if good_id(&id) { &id } else { "other" }));
+        delete_saved(&secrets::credential_ssh_key(&id))?;
+        delete_saved(&secrets::credential_key(&id))?;
         Ok(Value::Null)
     })
 }
@@ -623,12 +674,13 @@ pub unsafe extern "C" fn rr_import_open(file: RrStr, password: RrStr, code: RrSt
         let locks = LOCKS.load(Ordering::Acquire);
         let import = unlock::open_export(bytes(file), &password, Some(code.as_str()).filter(|c| !c.is_empty()))?;
         let g = vault::guard();
-        let c = g.as_ref().filter(|_| LOCKS.load(Ordering::Acquire) == locks).ok_or_else(locked)?.compare(&import);
+        let v = g.as_ref().filter(|_| LOCKS.load(Ordering::Acquire) == locks).ok_or_else(locked)?;
+        let (c, items) = (v.compare(&import), v.preview(&import));
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut all = lock(&IMPORTS);
         all.clear(); // one at a time
         all.push((id, import));
-        Ok(json!({ "id": id, "sessions": c.sessions, "credentials": c.credentials, "passwords": c.passwords, "existing": c.existing, "extra_args": c.extra_args }))
+        Ok(json!({ "id": id, "sessions": c.sessions, "credentials": c.credentials, "passwords": c.passwords, "keys": c.keys, "existing": c.existing, "extra_args": c.extra_args, "items": items }))
     })
 }
 
@@ -656,113 +708,31 @@ pub extern "C" fn rr_import_close(id: u64) {
 
 // ----------------------------------------------------------- Tailscale ---
 
-/// The last list. None: nothing asked yet, or being asked right now for the
-/// first time.
-static TAILNET: Mutex<Option<Tailnet>> = Mutex::new(None);
-/// What the app sees while a new list is on its way.
-static LISTED: Mutex<Value> = Mutex::new(Value::Null);
-static ASKING: Mutex<()> = Mutex::new(());
-/// Goes up when the key changes, so that an answer for the old one is dropped.
-static KEYS: AtomicU64 = AtomicU64::new(0);
-
-/// Sends one request and returns the HTTP status, or 0 for no answer. `post`
-/// is null for a GET, `bearer` is null without one. The body goes to
-/// `rr_answer_add`, during the call only. See `tailnet::Web` for the rules.
-pub type RrWeb = extern "C" fn(context: *mut c_void, url: RrStr, post: RrStr, bearer: RrStr, timeout_seconds: u32, answer: *mut c_void) -> u16;
-
-struct AppWeb(RrWeb, *mut c_void);
-
-impl tailnet::Web for AppWeb {
-    fn send(&mut self, r: &tailnet::Request, answer: &mut tailnet::Answer) -> Option<u16> {
-        let some = |b: Option<&[u8]>| b.map_or(RrStr { data: std::ptr::null(), len: 0 }, |b| RrStr { data: b.as_ptr(), len: b.len() });
-        let status = (self.0)(
-            self.1,
-            some(Some(r.url.as_bytes())),
-            some(r.post),
-            some(r.bearer.map(str::as_bytes)),
-            r.timeout.as_secs() as u32,
-            std::ptr::from_mut(answer).cast(),
-        );
-        Some(status).filter(|s| *s != 0)
-    }
-}
-
-/// A part of the answer to an `RrWeb` request. False: stop, it is too big.
+/// Connects to Tailscale computers through the device inside the app, or no
+/// longer (null). `always`: also when the Tailscale app is on, for tests.
 ///
 /// # Safety
-/// `answer` is what the running `RrWeb` call was given, used by one thread at
-/// a time, and `part` is readable during the call.
+/// `node` is null or readable during the call, and its calls work from any
+/// thread for as long as the app runs.
 #[no_mangle]
-pub unsafe extern "C" fn rr_answer_add(answer: *mut c_void, part: RrStr) -> bool {
-    quiet(|| answer.cast::<tailnet::Answer>().as_mut().is_some_and(|a| a.add(bytes(part))))
+pub unsafe extern "C" fn rr_tailnet_through(node: *const RrNode, always: bool) {
+    quiet(|| via::set(node.as_ref().copied(), always));
 }
 
-/// Saves the Tailscale key in the vault, or removes it if the text is empty.
+/// The computers in what the device inside the app said: `[{"name", "host",
+/// "known_as", "protocol", "online", "mine"}]`, by the same rules as on the
+/// desktop. Empty while it isn't connected.
 ///
 /// # Safety
 /// The text is readable during the call.
 #[no_mangle]
-pub unsafe extern "C" fn rr_tailnet_set_key(key: RrStr) -> RrReply {
+pub unsafe extern "C" fn rr_tailnet_list(said: RrStr) -> RrReply {
     reply(|| {
-        let key = text(key)?;
-        let key = key.trim();
-        vault::with(|_| ()).ok_or_else(locked)?;
-        if key.is_empty() {
-            secrets::delete(tailnet::VAULT_KEY)?;
-        } else {
-            tailnet::check_key(key).map_err(|p| Fail(RR_ERROR, p.to_string()))?;
-            secrets::set(tailnet::VAULT_KEY, key)?;
-        }
-        let _g = vault::guard();
-        KEYS.fetch_add(1, Ordering::AcqRel);
-        *lock(&TAILNET) = None;
-        *lock(&LISTED) = Value::Null;
-        Ok(Value::Null)
-    })
-}
-
-/// `{"has_key", "problem", "computers": [{"name", "host", "known_as",
-/// "protocol", "online", "mine"}]}`. Quick; `rr_tailnet_refresh` updates it.
-#[no_mangle]
-pub extern "C" fn rr_tailnet_state() -> RrReply {
-    reply(|| {
-        let has_key = vault::with(|v| v.has_secret(tailnet::VAULT_KEY)).ok_or_else(locked)?;
-        let l = lock(&LISTED);
-        let list = l.get("computers").cloned().unwrap_or_else(|| json!([]));
-        Ok(json!({ "has_key": has_key, "problem": l["problem"], "computers": if has_key { list } else { json!([]) } }))
-    })
-}
-
-/// Asks Tailscale again if the list is old, or `by_hand`. `own` is a JSON list
-/// of this device's addresses. Slow. Does nothing while another one runs.
-///
-/// # Safety
-/// The text is readable during the call; `web` is called with `context` before
-/// it returns, on the same thread.
-#[no_mangle]
-pub unsafe extern "C" fn rr_tailnet_refresh(own: RrStr, by_hand: bool, web: RrWeb, context: *mut c_void) -> RrReply {
-    reply(|| {
-        let own: Vec<String> = serde_json::from_str(&text(own)?).unwrap_or_default();
-        let own: Vec<std::net::IpAddr> = own.iter().filter_map(|a| a.parse().ok()).collect();
-        let Ok(_one) = ASKING.try_lock() else { return Ok(Value::Null) };
-        let now = || (LOCKS.load(Ordering::Acquire), KEYS.load(Ordering::Acquire));
-        let then = now();
-        if !vault::with(|v| v.has_secret(tailnet::VAULT_KEY)).ok_or_else(locked)? {
-            return Ok(Value::Null);
-        }
-        let mut net = lock(&TAILNET).take().unwrap_or_default();
-        let key = || secrets::get(tailnet::VAULT_KEY).map(Zeroizing::new);
-        net.refresh(&mut AppWeb(web, context), key, &own, std::time::SystemTime::now(), by_hand);
-        let computers: Vec<Value> = net.computers().iter().map(|c| {
+        let said: Value = serde_json::from_str(&text(said)?).unwrap_or_default();
+        let list = tailnet::status(said["status"].to_string().as_bytes()).map_or(Vec::new(), |(_, all)| all);
+        Ok(list.iter().map(|c| {
             json!({ "name": c.name, "host": c.ip, "known_as": c.known_as, "protocol": Protocol::from(c.kind), "online": c.online, "mine": c.mine })
-        }).collect();
-        // Not if the vault was locked, or the key changed, in the meantime.
-        let _g = vault::guard();
-        if now() == then {
-            *lock(&LISTED) = json!({ "problem": net.problem().map(|p| p.to_string()), "computers": computers });
-            *lock(&TAILNET) = Some(net);
-        }
-        Ok(Value::Null)
+        }).collect())
     })
 }
 
@@ -820,10 +790,9 @@ struct Screen {
     session: String,
     view_only: bool,
     clipboard: bool,
-    /// SSH: pasting there is typing, and never touches the other clipboard.
-    terminal: bool,
-    /// Why there is no live video although the session asks for it.
-    live_missing: Option<String>,
+    /// The app draws live video itself, see `rr_screen_video`.
+    direct: bool,
+    hidden: AtomicBool,
     state: Mutex<State>,
     /// The connection, unless it is VNC: that uses the next two.
     remote: OnceLock<Box<dyn Remote>>,
@@ -836,6 +805,8 @@ struct Screen {
     size: Mutex<(usize, usize)>,
     /// Ends a login that is under way, too.
     cancelled: login::Stop,
+    /// An SSH terminal, where pasting stays allowed without clipboard sharing.
+    terminal: bool,
 }
 
 static SCREENS: Mutex<Option<HashMap<u64, Arc<Screen>>>> = Mutex::new(None);
@@ -1048,8 +1019,12 @@ impl Input {
 
 /// Finds the login of a session, or says that it has to be asked for.
 fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> Result<Login, Fail> {
+    // Live video logs in with a Mac account: ask for its name.
+    let needs_user = |name: &str| s.protocol == Protocol::Vnc && s.vnc.live && name.is_empty();
     let shared = vault::with(|v| v.store().login_of(s).cloned()).flatten();
     let key = match &shared {
+        // Its password stays in 1Password or KeePass, which an iPad can't ask.
+        Some(c) if c.link.is_some() => None,
         Some(c) => Some(secrets::credential_key(&c.id)),
         None => saved.then(|| secrets::session_key(&s.id)),
     };
@@ -1057,7 +1032,8 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
     if let Some(l) = typed {
         // Not under a shared login for a name typed over its own: every session
         // using it would send the wrong password.
-        if let Some(key) = key.filter(|_| remember && shared.as_ref().is_none_or(|c| c.username == l.username)) {
+        let own_name = shared.as_ref().is_none_or(|c| c.username == l.username);
+        if let Some(key) = key.filter(|_| remember && own_name && !policy::get().no_saved_passwords) {
             secrets::set(&key, &l.password)?;
         }
         if saved && shared.is_none() && l.username != s.username {
@@ -1069,10 +1045,10 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
         return Ok(l);
     }
     match key.as_deref().and_then(secrets::get) {
-        Some(p) => Ok(Login { username, password: Zeroizing::new(p) }),
+        Some(p) if !needs_user(&username) => Ok(Login { username, password: Zeroizing::new(p) }),
         // SSH asks later, for what the server wants. That may be a key only.
         None if s.protocol == Protocol::Ssh => Ok(Login { username, password: Zeroizing::default() }),
-        None => {
+        _ => {
             let ask = json!({ "username": username, "can_remember": key.is_some() && !policy::get().no_saved_passwords });
             Err(Fail(RR_NEEDS_LOGIN, ask.to_string()))
         }
@@ -1086,7 +1062,8 @@ fn number(v: &Value, name: &str) -> u32 {
 
 /// Connects to a session, given as JSON: `{"id": ...}` for a saved one, or its
 /// fields for one that isn't saved. `view` in it is the room there is: `width`
-/// and `height` in pixels, `scale` in percent, `cols` and `rows`. Without a typed login (`username` and
+/// and `height` in pixels, `scale` in percent, `cols` and `rows`. With `video`
+/// true the app draws live video itself (`rr_screen_video`). Without a typed login (`username` and
 /// `password` null) the saved one is used, or `RR_NEEDS_LOGIN` comes back.
 /// Gives back `{"screen": number}`; the rest follows through `wake`.
 ///
@@ -1097,9 +1074,11 @@ fn number(v: &Value, name: &str) -> u32 {
 pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: RrStr, remember: bool, wake: RrWake, context: *mut c_void) -> RrReply {
     reply(|| {
         let (fields, id) = parse(&text(json)?)?;
-        let v = &fields["view"];
+        let (v, direct) = (&fields["view"], fields["video"] == true);
         let view = View { width: number(v, "width"), height: number(v, "height"), scale: number(v, "scale"), cols: number(v, "cols") as u16, rows: number(v, "rows") as u16 };
         let typed = if username.data.is_null() && password.data.is_null() { None } else { Some(Login { username: text(username)?.to_string(), password: text(password)? }) };
+        // "Connect with": another shared login than the session's own, this once.
+        let with = fields["with"].as_str().map(str::to_string);
         let saved = vault::with(|v| v.store().sessions.iter().find(|s| s.id == id).cloned()).ok_or_else(locked)?;
         let is_saved = saved.is_some();
         let mut s = match saved {
@@ -1107,6 +1086,9 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
             // Never with a saved login: it isn't known whose computer this is.
             None => Session { credential_id: None, folder_login: false, ..patched(&Session::default(), fields)? },
         };
+        if with.is_some() {
+            s.credential_id = with;
+        }
         s.host = s.host.trim().to_string();
         if s.protocol == Protocol::CloudPc {
             return Err(Fail(RR_NOT_YET, "Windows 365".into()));
@@ -1125,7 +1107,7 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
         let what = format!("session={} protocol={}", if good_id(&s.id) { &s.id } else { "other" }, s.protocol.label());
         if s.protocol == Protocol::Vnc {
             audit::log("session.opened", &what);
-            start(n, s, login, Wake(wake, context));
+            start(n, s, login, direct, Wake(wake, context));
         } else {
             let sc = Arc::new(new_screen(&s, Wake(wake, context)));
             let remote = start_remote(&s, &domain, login, view, Arc::new(News(Arc::downgrade(&sc))))?;
@@ -1157,15 +1139,6 @@ fn start_remote(s: &Session, domain: &str, login: Login, view: View, news: Arc<d
     }
 }
 
-/// Live video needs an iPad whose chip can decode it. Without one the session
-/// uses the standard mode, and says so.
-fn live_video(s: &Session) -> Result<bool, String> {
-    if !s.vnc.live {
-        return Ok(false);
-    }
-    hp::usable().map(|_| true)
-}
-
 fn new_screen(s: &Session, wake: Wake) -> Screen {
     let is_vnc = s.protocol == Protocol::Vnc;
     let clipboard = match s.protocol {
@@ -1177,8 +1150,8 @@ fn new_screen(s: &Session, wake: Wake) -> Screen {
         session: s.id.clone(),
         view_only: is_vnc && s.vnc.view_only,
         clipboard: clipboard && !policy::get().no_clipboard,
-        terminal: s.protocol == Protocol::Ssh,
-        live_missing: None,
+        direct: false,
+        hidden: AtomicBool::new(false),
         state: Mutex::new(State { status: "connecting", log: vec![format!("Connecting to {}:{} ...", s.host, s.port)], ..State::default() }),
         remote: OnceLock::new(),
         shared: Mutex::new(None),
@@ -1187,16 +1160,18 @@ fn new_screen(s: &Session, wake: Wake) -> Screen {
         wake: Mutex::new(Some(wake)),
         size: Mutex::new((0, 0)),
         cancelled: login::Stop::default(),
+        terminal: s.protocol == Protocol::Ssh,
     }
 }
 
-fn start(n: u64, s: Session, login: Login, wake: Wake) {
+/// Live video or the standard mode, as the session says. As on the desktop,
+/// one never replaces the other: the standard mode isn't encrypted.
+fn start(n: u64, s: Session, login: Login, direct: bool, wake: Wake) {
     let p = policy::get();
-    let live = live_video(&s);
-    let sc = Arc::new(Screen { live_missing: live.as_ref().err().cloned(), ..new_screen(&s, wake) });
+    let sc = Arc::new(Screen { direct, ..new_screen(&s, wake) });
     lock(&SCREENS).get_or_insert_with(HashMap::new).insert(n, sc.clone());
-    let allow_public = s.vnc.allow_public && !p.no_public_vnc;
-    let conn = session::connector_with(s.host.clone(), s.port, login.username.clone(), login.password.to_string(), s.vnc.quality, allow_public, live.unwrap_or(false), s.vnc.allow_old_login, sc.cancelled.clone());
+    let allow_public = p.vnc_public(s.vnc.allow_public);
+    let conn = session::connector_with(s.host.clone(), s.port, login.username.clone(), login.password.to_string(), s.vnc.quality, allow_public, s.vnc.live, s.vnc.allow_old_login, sc.cancelled.clone());
     std::thread::spawn(move || {
         if catch_unwind(AssertUnwindSafe(|| run(&sc, conn))).is_err() {
             if let Some(sh) = sc.shared() {
@@ -1226,12 +1201,16 @@ fn run(sc: &Arc<Screen>, conn: session::Connector) {
         return; // dropping the link ends it
     }
     let (detail, name, interval) = (session::describe(&info), one_line(&info.name), info.tuning.pointer_interval);
-    let session::Session { shared, events } = match session::start(link, info, Some(conn)) {
+    let session::Session { shared, events } = match session::start_with(link, info, Some(conn), sc.direct) {
         Ok(s) => s,
         Err(e) => return failed(e),
     };
     lock(&sc.input).interval = interval;
     *lock(&sc.shared) = Some(shared.clone());
+    if sc.hidden.load(Ordering::Acquire) {
+        shared.set_hidden(true);
+        shared.stage.pause(true);
+    }
     // Not an Arc: the connection must not keep the screen alive.
     let me = Arc::downgrade(sc);
     shared.set_wake(Arc::new(move || {
@@ -1288,7 +1267,6 @@ pub extern "C" fn rr_screen_state(screen_id: u64) -> RrReply {
             "log": st.log,
             "view_only": sc.view_only,
             "live": sh.as_ref().is_some_and(|s| s.is_live()),
-            "live_missing": sc.live_missing,
             "pictures": sh.as_ref().map_or(0, |s| s.pictures.load(Ordering::Relaxed)),
             "rtt_ms": sh.as_ref().map_or(0, |s| s.rtt_us.load(Ordering::Relaxed).div_ceil(1000)),
             "has_clipboard": st.clipboard.is_some(),
@@ -1317,6 +1295,9 @@ pub extern "C" fn rr_screen_frame(screen_id: u64, context: *mut c_void, size: Rr
         }
         sc.send(|i, _| i.overdue());
         let Some(sh) = sc.shared() else { return false };
+        if sh.stage.is_direct() {
+            return false; // the pictures aren't here
+        }
         let mut areas = sh.take_damage();
         let fb = lock(&sh.fb);
         let (w, h) = (fb.width, fb.height);
@@ -1339,7 +1320,28 @@ pub extern "C" fn rr_screen_frame(screen_id: u64, context: *mut c_void, size: Rr
     })
 }
 
-/// The next `rr_screen_frame` gives size and picture in full, for a new view.
+/// A part of the screen, as wide as the screen: `rows` rows from `y` down.
+/// `buffer` is a CVPixelBuffer that can have more rows. Retain it to keep it
+/// longer than this call; don't change it.
+pub type RrStrip = extern "C" fn(context: *mut c_void, y: usize, rows: usize, buffer: *const c_void);
+
+/// Live video, for a screen opened with `video`: hands over the newest picture
+/// without copying it, if there is a new one. `size` first, then `strip` for
+/// each part from top to bottom. Gives back how long ago its last piece came
+/// in from the network, in microseconds (at least 1), or 0: nothing new.
+#[no_mangle]
+pub extern "C" fn rr_screen_video(screen_id: u64, context: *mut c_void, size: RrSize, strip: RrStrip) -> u64 {
+    quiet(|| {
+        let Some(f) = screen(screen_id).and_then(|sc| sc.shared()).and_then(|sh| sh.stage.take()) else { return 0 };
+        size(context, f.w, f.h);
+        for s in &f.strips {
+            strip(context, s.y, s.h, s.surface.as_ptr());
+        }
+        (f.arrived.elapsed().as_micros() as u64).max(1)
+    })
+}
+
+/// The next `rr_screen_frame` or `rr_screen_video` gives size and picture in full, for a new view.
 #[no_mangle]
 pub extern "C" fn rr_screen_redraw(screen_id: u64) {
     quiet(|| {
@@ -1347,6 +1349,7 @@ pub extern "C" fn rr_screen_redraw(screen_id: u64) {
             *lock(&sc.size) = (0, 0);
             if let Some(sh) = sc.shared() {
                 sh.cursor_changed.store(true, Ordering::Release);
+                sh.stage.again();
             }
             if let Some(r) = sc.remote() {
                 r.redraw();
@@ -1549,10 +1552,28 @@ pub const RR_CLIP_TYPE: i32 = 2;
 /// What was copied on the other computer since the last call, as plain text.
 #[no_mangle]
 pub extern "C" fn rr_screen_take_clipboard(screen_id: u64) -> RrBytes {
-    quiet(|| screen(screen_id).and_then(|sc| lock(&sc.state).clipboard.take()).unwrap_or_default().into_bytes()).into()
+    quiet(|| {
+        let text = screen(screen_id).and_then(|sc| lock(&sc.state).clipboard.take());
+        // A rule may have arrived since the connection was made.
+        text.filter(|_| !policy::get().no_clipboard).unwrap_or_default().into_bytes()
+    })
+    .into()
 }
 
-/// Nobody is looking: saves bandwidth, and lets go of held keys.
+/// The device's network changed (Wi-Fi to cellular, another Wi-Fi): finds out
+/// at once which connections that ended, and starts them again.
+#[no_mangle]
+pub extern "C" fn rr_screen_network_changed(screen_id: u64) {
+    quiet(|| {
+        if let Some(sh) = screen(screen_id).and_then(|sc| sc.shared()) {
+            sh.network_changed();
+        }
+    });
+}
+
+/// Nobody is looking: saves bandwidth, and lets go of held keys. With VNC the
+/// video stops, and a connection that ends is only started again once someone
+/// looks.
 #[no_mangle]
 pub extern "C" fn rr_screen_set_visible(screen_id: u64, visible: bool) {
     quiet(|| {
@@ -1563,8 +1584,13 @@ pub extern "C" fn rr_screen_set_visible(screen_id: u64, visible: bool) {
         if !visible {
             sc.send(|i, _| i.release_all());
         }
+        sc.hidden.store(!visible, Ordering::Release);
         if let Some(sh) = sc.shared() {
             sh.set_hidden(!visible);
+            sh.stage.pause(!visible);
+            if visible {
+                sh.wake(); // for what came in the meantime
+            }
         }
     });
 }
@@ -1590,6 +1616,13 @@ pub extern "C" fn rr_screen_close(screen_id: u64) {
 pub unsafe extern "C" fn rr_host_is_private(host: RrStr) -> bool {
     quiet(|| text(host).ok().and_then(|h| h.trim().parse().ok()).is_none_or(connect::is_private))
 }
+
+/// The editor and its commands.
+#[path = "ffi_editor.rs"]
+mod editor;
+pub use editor::rr_editor;
+#[path = "ffi_cloud.rs"]
+mod web; // Windows 365
 
 #[cfg(test)]
 #[path = "ffi_tests.rs"]

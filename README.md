@@ -8,9 +8,9 @@ A remote-connection manager for Windows and macOS, written in Rust, with an iPad
 | VNC, mainly for Mac Screen Sharing | Yes | Yes | Yes |
 | Live video from Macs with Apple silicon | NVIDIA card or Windows' HEVC decoder | Apple silicon | Yes |
 | SSH terminal | The system's `ssh.exe` | The system's `ssh` | Built in |
-| Windows 365 | Edge (WebView2) | Apple's WebKit | Not yet |
+| Windows 365 | Edge (WebView2) | Apple's WebKit | Apple's WebKit |
 | Encrypted vault | Password, Windows Hello, security key | Password, Touch ID | Password, Face ID or Touch ID |
-| Tailscale computers in the list | Yes | Yes | Being added |
+| Tailscale computers in the list | Yes | Yes | Yes |
 | Updates from inside the app | Yes | Yes | No |
 
 The iPad app is not in the App Store, and there is no iPhone app.

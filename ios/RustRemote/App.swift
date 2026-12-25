@@ -19,7 +19,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
-        let w = UIWindow(windowScene: scene)
+        let w = WatchedWindow(windowScene: scene)
+        w.used = { [model] in model.lastTouch = Date() }
         // Not SwiftUI's own root: only this one lets a session capture the mouse.
         w.rootViewController = SessionHostingController(rootView: Root().environment(model).tint(Look.accentInk))
         w.addGestureRecognizer(TouchWatch { [model] in model.lastTouch = Date() })
@@ -29,7 +30,7 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
 
     /// A window of its own, so that it also covers sheets.
     func sceneWillResignActive(_ scene: UIScene) {
-        guard model.isOpen, cover == nil, let scene = scene as? UIWindowScene else { return }
+        guard model.isOpen || model.showsCode, cover == nil, let scene = scene as? UIWindowScene else { return }
         let w = UIWindow(windowScene: scene)
         w.windowLevel = .alert + 1
         w.rootViewController = UIHostingController(rootView: Cover())
@@ -37,12 +38,16 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
         cover = w
     }
 
-    func sceneDidEnterBackground(_ scene: UIScene) { model.lock() }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        model.lock()
+        model.tailscale.hide(isNeeded: !model.connections.isEmpty)
+    }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         cover?.isHidden = true
         cover = nil
         model.isActive = true
+        model.tailscale.show()
     }
 }
 

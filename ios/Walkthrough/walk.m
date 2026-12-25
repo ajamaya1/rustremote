@@ -2,11 +2,8 @@
 // Xcode's own UI tests can't run. Loaded into the simulator's copy by run.sh;
 // it is not part of the Xcode project, so never of the app itself.
 #import <UIKit/UIKit.h>
-#import <arpa/inet.h>
 #import <dlfcn.h>
 #import <dns_sd.h>
-#import <ifaddrs.h>
-#import <net/if.h>
 #import <mach/mach_time.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -180,16 +177,27 @@ static NSObject *find(NSString *name) {
     for (UIView *place in places) {
         NSMutableArray *found = [NSMutableArray array];
         visit(place, [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality], found);
-        NSObject *part = nil;
+        NSObject *part = nil, *heading = nil;
+        BOOL keys = [NSStringFromClass((place.window ?: place).class) containsString:@"TextEffects"]; // its "Passwords" isn't "Password"
         for (NSObject *o in found) {
             CGRect f = o.accessibilityFrame;
             if (CGRectIsEmpty(f) || !CGRectContainsPoint(screen, CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)))) continue;
-            if ([nameOf(o) isEqualToString:name]) return o;
-            if (!part && [nameOf(o) hasPrefix:name]) part = o;
+            if ([nameOf(o) isEqualToString:name]) {
+                // "Export" is a heading as well as a button: the button is meant.
+                if (!(o.accessibilityTraits & UIAccessibilityTraitHeader)) return o;
+                if (!heading) heading = o;
+            }
+            if (!part && !keys && [nameOf(o) hasPrefix:name]) part = o;
         }
+        if (heading) return heading;
         if (part) return part;
     }
     return nil;
+}
+
+static BOOL hasSheet(void) {
+    for (UIWindow *w in windows()) if (w.rootViewController.presentedViewController) return YES;
+    return NO;
 }
 
 static UIResponder *first(UIView *v) {
@@ -200,26 +208,6 @@ static UIResponder *first(UIView *v) {
 
 // ---- a world of its own: nothing real is asked, and nothing real is seen
 
-static BOOL vpn = NO;
-
-/// The simulator has this Mac's own network. Tailscale is on or off as the
-/// script says, whatever it is here.
-static int my_getifaddrs(struct ifaddrs **list) {
-    int r = getifaddrs(list);
-    if (r) return r;
-    BOOL given = NO;
-    for (struct ifaddrs **at = list; *at;) {
-        struct ifaddrs *a = *at;
-        if (!strncmp(a->ifa_name, "utun", 4)) { *at = a->ifa_next; continue; }
-        if (vpn && !given && a->ifa_addr && a->ifa_addr->sa_family == AF_INET6) {
-            inet_pton(AF_INET6, "fd7a:115c:a1e0::1", &((struct sockaddr_in6 *)a->ifa_addr)->sin6_addr);
-            given = YES;
-        }
-        at = &a->ifa_next;
-    }
-    return r;
-}
-
 /// Only the made-up computers, never those really around. Announce them on this
 /// Mac alone: dns-sd -i lo0 -P "Den Mac" _rfb._tcp local 5998 den.local 127.0.0.1
 static DNSServiceErrorType my_resolve(DNSServiceRef *ref, DNSServiceFlags flags, uint32_t interface, const char *name, const char *type, const char *domain, DNSServiceResolveReply call, void *context) {
@@ -228,51 +216,38 @@ static DNSServiceErrorType my_resolve(DNSServiceRef *ref, DNSServiceFlags flags,
 }
 
 __attribute__((used, section("__DATA,__interpose"))) static struct { const void *mine, *real; } swapped[] = {
-    { (const void *)my_getifaddrs, (const void *)getifaddrs },
     { (const void *)my_resolve, (const void *)DNSServiceResolve },
 };
 
-/// Every web request ends here. The key says what Tailscale answers.
-@interface FakeWeb : NSURLProtocol
+/// The page to sign in to Tailscale is another program's, and nothing may tap
+/// iPadOS's question before it. So this stands in for the sheet: it only notes
+/// the address, for the command "page". Nothing else leaves this Mac: the app's
+/// Tailscale is the made-up one, see run.sh.
+@interface ASWebAuthenticationSession : NSObject
+@property BOOL prefersEphemeralWebBrowserSession;
 @end
-@implementation FakeWeb
-+ (BOOL)canInitWithRequest:(NSURLRequest *)r { return YES; }
-+ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
-- (void)stopLoading {}
-- (void)startLoading {
-    NSMutableData *body = [NSMutableData data];
-    NSInputStream *in = self.request.HTTPBodyStream;
-    [in open];
-    uint8_t part[1024];
-    for (NSInteger n; (n = [in read:part maxLength:sizeof part]) > 0;) [body appendBytes:part length:n];
-    if (self.request.HTTPBody) [body appendData:self.request.HTTPBody];
-    NSString *asked = [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding] ?: @"";
-    NSString *url = self.request.URL.absoluteString, *answer = @"{}";
-    NSInteger status = 200;
-    if ([url isEqualToString:@"https://api.tailscale.com/api/v2/oauth/token"]) {
-        if ([asked containsString:@"kGONE"]) status = 401;
-        if ([asked containsString:@"kNOREAD"]) status = 403;
-        answer = @"{\"access_token\":\"pass\",\"expires_in\":3600}";
-    } else if ([url isEqualToString:@"https://api.tailscale.com/api/v2/tailnet/-/devices"]) {
-        answer = [NSString stringWithContentsOfFile:[@(getenv("WALK_DIR")) stringByAppendingPathComponent:@"devices.json"] encoding:NSUTF8StringEncoding error:nil];
-    } else status = 404;
-    NSHTTPURLResponse *r = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:status HTTPVersion:@"HTTP/1.1" headerFields:nil];
-    // As slow as the real one, so that "checking" can be seen.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_global_queue(0, 0), ^{
-        [self.client URLProtocol:self didReceiveResponse:r cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocol:self didLoadData:[answer dataUsingEncoding:NSUTF8StringEncoding]];
-        [self.client URLProtocolDidFinishLoading:self];
-    });
-}
-@end
+static NSString *page = nil;
+static id sheet = nil;
+static void (^closed)(NSURL *, NSError *) = nil;
 
-static void fakeWeb(void) {
-    Method m = class_getClassMethod(NSURLSessionConfiguration.class, @selector(ephemeralSessionConfiguration));
-    id (*real)(id, SEL) = (void *)method_getImplementation(m);
-    method_setImplementation(m, imp_implementationWithBlock(^(id me) {
-        NSURLSessionConfiguration *c = real(me, @selector(ephemeralSessionConfiguration));
-        c.protocolClasses = @[ FakeWeb.class ];
-        return c;
+static void fakeSheet(void) {
+    Class c = NSClassFromString(@"ASWebAuthenticationSession");
+    SEL make = @selector(initWithURL:callbackURLScheme:completionHandler:), start = @selector(start), cancel = @selector(cancel);
+    Method m = class_getInstanceMethod(c, make);
+    id (*real)(id, SEL, NSURL *, NSString *, id) = (void *)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(id me, NSURL *url, NSString *scheme, id done) {
+        page = url.absoluteString;
+        closed = done;
+        return real(me, make, url, scheme, done);
+    }));
+    method_setImplementation(class_getInstanceMethod(c, start), imp_implementationWithBlock(^BOOL(id me) {
+        sheet = me;
+        say([NSString stringWithFormat:@"  the sheet opens%@", [me prefersEphemeralWebBrowserSession] ? @", private" : @""]);
+        return YES;
+    }));
+    method_setImplementation(class_getInstanceMethod(c, cancel), imp_implementationWithBlock(^(id me) {
+        if (sheet == me) say(@"  the sheet closes by itself");
+        sheet = nil;
     }));
 }
 
@@ -281,6 +256,8 @@ static UIView *kindOf(UIView *v, NSString *name) {
     for (UIView *s in v.subviews.reverseObjectEnumerator) { UIView *f = kindOf(s, name); if (f) return f; }
     return nil;
 }
+
+#import "web.m"
 
 // ---- the script: one command per line, words split by "|"
 
@@ -293,8 +270,13 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
     if (!tries) say(lines[at]);
     if (!what.length || [what hasPrefix:@"#"]) return next();
     if ([what isEqualToString:@"tap"] || [what isEqualToString:@"wait"] || [what isEqualToString:@"doubletap"]) {
-        NSObject *o = find(arg);
+        NSObject *o = find(arg) ?: tries > 60 ? find(arg.lowercaseString) : nil; // Tailscale may say "studio" for "Studio"
         if (!o) {
+            // Further down in a sheet: a person would scroll there.
+            if (tries && tries % 25 == 0 && tries < 100 && [what isEqualToString:@"tap"] && hasSheet()) {
+                CGSize s = UIScreen.mainScreen.bounds.size;
+                return touch(@[ @(CGPointMake(s.width / 2, s.height * 0.62)) ], @[ @(CGPointMake(s.width / 2, s.height * 0.4)) ], 0.4, 1, ^{ after(0.8, ^{ run(lines, at, tries + 1); }); });
+            }
             if (tries < 100) return after(0.1, ^{ run(lines, at, tries + 1); });
             NSMutableArray *names = [NSMutableArray array];
             for (NSObject *x in everything()) [names addObject:nameOf(x)];
@@ -302,7 +284,10 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
             return;
         }
         if ([what isEqualToString:@"wait"]) return next();
-        NSArray *p = @[ @(o.accessibilityActivationPoint) ]; // on a switch: not its text
+        CGPoint at = o.accessibilityActivationPoint; // on a switch: not its text
+        CGRect f = o.accessibilityFrame;
+        if (CGPointEqualToPoint(at, CGPointZero)) at = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)); // some text fields say 0, 0
+        NSArray *p = @[ @(at) ];
         // SwiftUI's buttons ignore made-up touches; this is how VoiceOver presses them.
         if ([what isEqualToString:@"tap"] && ![o conformsToProtocol:@protocol(UITextInput)] && [o accessibilityActivate]) return next();
         if ([what isEqualToString:@"tap"]) return touch(p, p, 0.05, 1, next);
@@ -320,24 +305,43 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         if (tries >= 50) return say(@"FAILED: no choice of files");
         return after(0.1, ^{ run(lines, at, tries + 1); });
     }
-    if ([what isEqualToString:@"turn"]) {
-        UIInterfaceOrientationMask m = [arg isEqualToString:@"side"] ? UIInterfaceOrientationMaskLandscapeRight : UIInterfaceOrientationMaskPortrait;
-        for (UIScene *x in UIApplication.sharedApplication.connectedScenes) if ([x isKindOfClass:UIWindowScene.class])
-            [(UIWindowScene *)x requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:m]
-                errorHandler:^(NSError *e) { say([NSString stringWithFormat:@"not turned: %@", e.localizedDescription]); }];
-        return next();
+    if ([what isEqualToString:@"save"]) { // where to save is another program's question too: put the file in the walk's folder
+        for (UIWindow *x in windows()) for (UIViewController *c = x.rootViewController; c; c = c.presentedViewController)
+            if ([c isKindOfClass:UIDocumentPickerViewController.class]) {
+                UIDocumentPickerViewController *p = (id)c;
+                id<UIDocumentPickerDelegate> d = p.delegate;
+                NSFileManager *files = NSFileManager.defaultManager;
+                NSURL *made = nil, *to = [NSURL fileURLWithPath:[@(getenv("WALK_DIR")) stringByAppendingPathComponent:arg]];
+                for (NSURL *u in [files enumeratorAtURL:[NSURL fileURLWithPath:NSHomeDirectory()] includingPropertiesForKeys:nil options:0 errorHandler:nil])
+                    if ([u.pathExtension isEqualToString:arg.pathExtension]) { say([@"  " stringByAppendingString:u.lastPathComponent]); made = u; }
+                [files removeItemAtURL:to error:nil];
+                if (!made || ![files copyItemAtURL:made toURL:to error:nil]) return say(@"FAILED: no file to save");
+                [p.presentingViewController dismissViewControllerAnimated:YES completion:^{ [d documentPicker:p didPickDocumentsAtURLs:@[ to ]]; next(); }];
+                return;
+            }
+        if (tries >= 300) return say(@"FAILED: nothing asks where to save"); // encrypting takes a while
+        return after(0.1, ^{ run(lines, at, tries + 1); });
     }
-    if ([what isEqualToString:@"vpn"]) {
-        vpn = [arg isEqualToString:@"on"];
-        return next();
-    }
-    if ([what isEqualToString:@"link"]) { // a made-up key: the list, without a way to sign in
-        typedef struct { const char *at; size_t length; } Text;
-        typedef struct { int32_t status; uint8_t *at; size_t length; } Reply;
-        Reply (*set)(Text) = dlsym(RTLD_DEFAULT, "rr_tailnet_set_key");
-        if (!set) return say(@"FAILED: can't reach the core");
-        set((Text){ arg.UTF8String, strlen(arg.UTF8String) });
-        return next();
+    // What people do in Tailscale itself: net|online?name=x, see standin/run.
+    // net|sign-in and net|cancel are about the page that the app shows.
+    if ([what isEqualToString:@"net"]) {
+        BOOL signs = [arg isEqualToString:@"sign-in"], cancels = [arg isEqualToString:@"cancel"];
+        if ((signs || cancels) && !sheet) {
+            if (tries >= 300) return say(@"FAILED: no page to sign in on");
+            return after(0.1, ^{ run(lines, at, tries + 1); });
+        }
+        if (cancels) {
+            sheet = nil;
+            closed(nil, [NSError errorWithDomain:@"com.apple.AuthenticationServices.WebAuthenticationSession" code:1 userInfo:nil]);
+            return next();
+        }
+        NSString *all = [NSString stringWithFormat:@"%s/test/%@%@", getenv("TAILSCALE_STAND_IN"), arg,
+            signs ? [@"?page=" stringByAppendingString:[page stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet]] : @""];
+        [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:all] completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            BOOL ok = ((NSHTTPURLResponse *)r).statusCode == 200;
+            dispatch_async(dispatch_get_main_queue(), ^{ ok ? next() : say([NSString stringWithFormat:@"FAILED: %@", e ?: @"the made-up Tailscale said no"]); });
+        }] resume];
+        return;
     }
     if ([what isEqualToString:@"narrow"]) { // about as beside another app
         for (UIWindow *x in windows()) if ([x.rootViewController.view.window isEqual:x] && x.windowLevel == UIWindowLevelNormal) {
@@ -389,11 +393,36 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         }
         return touch(a, b, num(1), 1, next);
     }
+    if ([what isEqualToString:@"memory"]) { // the system is short of it
+        [UIApplication.sharedApplication performSelector:NSSelectorFromString(@"_performMemoryWarning")];
+        return next();
+    }
+    if ([what isEqualToString:@"battery"]) { // battery|low: Low Power Mode, which a simulator doesn't have
+        BOOL low = [arg isEqualToString:@"low"];
+        method_setImplementation(class_getInstanceMethod(object_getClass(NSProcessInfo.processInfo), @selector(isLowPowerModeEnabled)),
+                                 imp_implementationWithBlock(^BOOL(id x) { return low; }));
+        [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
+        return next();
+    }
+    if ([what isEqualToString:@"heat"]) { // heat|0 to heat|3
+        NSInteger heat = arg.integerValue;
+        method_setImplementation(class_getInstanceMethod(object_getClass(NSProcessInfo.processInfo), @selector(thermalState)),
+                                 imp_implementationWithBlock(^NSInteger(id x) { return heat; }));
+        [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoThermalStateDidChangeNotification object:nil];
+        return next();
+    }
+    if ([what isEqualToString:@"note"]) { // into the figures, see LiveMeasure
+        NSFileHandle *f = [NSFileHandle fileHandleForWritingAtPath:@(getenv("RR_FIGURES") ?: "")];
+        [f seekToEndOfFile];
+        [f writeData:[[NSString stringWithFormat:@"-- %@\n", arg] dataUsingEncoding:NSUTF8StringEncoding]];
+        return next();
+    }
     if ([what isEqualToString:@"sleep"]) return after(num(1), next);
     if ([what isEqualToString:@"names"]) {
         for (NSObject *x in everything()) say([NSString stringWithFormat:@"  %@ %@", nameOf(x), NSStringFromCGRect(x.accessibilityFrame)]);
         return next();
     }
+    if (web(w, tries, next, ^{ run(lines, at, tries + 1); })) return;
     // Anything else is for run.sh, which answers by removing the file.
     NSString *ask = [folder stringByAppendingPathComponent:@"ask"];
     if (!tries) [lines[at] writeToFile:ask atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -411,9 +440,10 @@ static void begin(void) {
 }
 
 __attribute__((constructor)) static void start(void) {
-    fakeWeb();
+    fakeSheet();
     folder = @(getenv("WALK_DIR") ?: "");
     if (!folder.length) return;
+    prepareWeb();
     void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
     void (*automate)(int) = dlsym(ax, "_AXSSetAutomationEnabled");
     if (automate) automate(1);

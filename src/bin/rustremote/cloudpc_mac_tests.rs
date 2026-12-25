@@ -188,7 +188,7 @@ fn pages() {
     for (header, yes) in [("Attachment; filename=x.html", true), ("inline", false)] {
         let headers = NSDictionary::from_slices(&[&*NSString::from_str("content-disposition")], &[&*NSString::from_str(header)]);
         let r = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(NSHTTPURLResponse::alloc(), &url, 200, None, Some(&headers)).unwrap();
-        assert_eq!(is_attachment(&r), yes, "{header}");
+        assert_eq!(rules::may_show(true, &disposition(&r)).is_err(), yes, "{header}");
     }
     settle();
     assert_eq!(js(&v, "document.querySelector('p').textContent"), "hello", "still the same page");

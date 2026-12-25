@@ -24,8 +24,8 @@ enum Kind: String, Codable, CaseIterable {
 
     var name: String {
         switch self {
-        case .vnc: "Mac (VNC)"
-        case .rdp: "Windows (RDP)"
+        case .vnc: "VNC"
+        case .rdp: "RDP"
         case .ssh: "SSH"
         case .cloud: "Windows 365"
         }
@@ -38,8 +38,6 @@ enum Kind: String, Codable, CaseIterable {
         case .cloud: 443
         }
     }
-    var works: Bool { self != .cloud }
-    @MainActor var missing: String { "\(name) is not on iPad yet." }
 }
 
 /// The parts of a saved session the app shows. The core keeps the rest.
@@ -59,6 +57,12 @@ struct Session: Decodable, Identifiable, Hashable {
         var strictCert = false
         var allowNoNla = false
         var gateway = ""
+        var network = "Auto"
+        var autoReconnect = true
+        var dynamicResolution = true
+        var width = 0
+        var height = 0
+        var ignoreCert = false
     }
     struct Ssh: Decodable, Hashable {
         /// A file on the user's computer: only to say that it isn't here.
@@ -67,6 +71,13 @@ struct Session: Decodable, Identifiable, Hashable {
         var tmuxSession = ""
         var autoReconnect = true
         var legacyAlgorithms = false
+        var forwards = ""
+        var remoteCommand = ""
+        var keepalive = true
+        var compression = false
+    }
+    struct Cloud: Decodable, Hashable {
+        var staySignedIn = false
     }
     var id = ""
     var name = ""
@@ -76,38 +87,49 @@ struct Session: Decodable, Identifiable, Hashable {
     var port = Kind.vnc.port
     var credentialId: String?
     var username = ""
+    var domain = ""
     var notes = ""
     var vnc = Vnc()
     var rdp = Rdp()
     var ssh = Ssh()
+    var cloud = Cloud()
     var hasPassword = false
     var hasKey = false
+    /// "Connect with": another shared login, while this connection is open.
+    var with: String?
 
-    var title: String { name.isEmpty ? host : name }
+    var title: String { !name.isEmpty ? name : `protocol` == .cloud ? `protocol`.name : host }
+    /// Is there enough to connect with?
+    var isComplete: Bool { `protocol` == .cloud || !host.trimmed.isEmpty }
     /// How the ids of computers start that Tailscale found and nobody saved.
     static let found = "tailscale:"
     /// And of those on the same Wi-Fi.
     static let nearby = "nearby:"
-    var isSaved: Bool { !id.isEmpty && !id.hasPrefix(Self.found) && !id.hasPrefix(Self.nearby) }
+    /// And of those typed into Quick connect.
+    static let quick = "quick:"
+    var isSaved: Bool { !id.isEmpty && !id.hasPrefix(Self.found) && !id.hasPrefix(Self.nearby) && !id.hasPrefix(Self.quick) }
 
     var json: String { Core.json(fields) }
 
     var fields: [String: Any] {
         var f: [String: Any] = [
-            "name": name.trimmed.isEmpty ? host.trimmed : name.trimmed, "group": group.trimmed, "protocol": `protocol`.rawValue,
-            "host": host.trimmed, "port": port, "credential_id": credentialId ?? NSNull(), "username": username.trimmed, "notes": notes,
+            "name": name.trimmed.isEmpty ? (`protocol` == .cloud ? `protocol`.name : host.trimmed) : name.trimmed, "group": group.trimmed, "protocol": `protocol`.rawValue,
+            "host": host.trimmed, "port": port, "credential_id": credentialId ?? NSNull(), "username": username.trimmed, "domain": domain.trimmed, "notes": notes,
             "vnc": [
                 "view_only": vnc.viewOnly, "clipboard": vnc.clipboard, "allow_public": vnc.allowPublic,
                 "allow_old_login": vnc.allowOldLogin, "live": vnc.live, "quality": vnc.quality,
             ] as [String: Any],
             "rdp": [
                 "clipboard": rdp.clipboard, "sound": rdp.sound, "admin": rdp.admin, "strict_cert": rdp.strictCert,
-                "allow_no_nla": rdp.allowNoNla, "gateway": rdp.gateway.trimmed,
+                "allow_no_nla": rdp.allowNoNla, "gateway": rdp.gateway.trimmed, "network": rdp.network, "auto_reconnect": rdp.autoReconnect,
+                "dynamic_resolution": rdp.dynamicResolution, "width": rdp.width, "height": rdp.height, "ignore_cert": rdp.ignoreCert,
             ] as [String: Any],
             "ssh": [
                 "jump_host": ssh.jumpHost.trimmed, "tmux_session": ssh.tmuxSession.trimmed,
-                "auto_reconnect": ssh.autoReconnect, "legacy_algorithms": ssh.legacyAlgorithms,
+                "auto_reconnect": ssh.autoReconnect, "legacy_algorithms": ssh.legacyAlgorithms, "forwards": ssh.forwards,
+                "remote_command": ssh.remoteCommand, "keepalive": ssh.keepalive, "compression": ssh.compression,
             ] as [String: Any],
+            "cloud": ["stay_signed_in": cloud.staySignedIn],
         ]
         if isSaved { f["id"] = id }
         return f
@@ -118,17 +140,25 @@ struct Login: Decodable, Identifiable, Hashable {
     var id = ""
     var name = ""
     var username = ""
+    var domain = ""
     var hasPassword = false
+    /// Its password is in a password manager on the user's computer: asked for each time here.
+    var link: Link?
+
+    struct Link: Decodable, Hashable {
+        var manager = ""
+        var shown: String { ["1password": "1Password", "keepass": "KeePass"][manager] ?? "a password manager" }
+    }
 
     var json: String {
-        var f: [String: Any] = ["name": name.trimmed, "username": username.trimmed]
+        var f: [String: Any] = ["name": name.trimmed, "username": username.trimmed, "domain": domain.trimmed]
         if !id.isEmpty { f["id"] = id }
         return Core.json(f)
     }
 }
 
 /// What Tailscale says is on the user's network.
-struct Tailnet: Decodable {
+struct Tailnet {
     struct Computer: Decodable, Identifiable {
         var name: String
         var host: String
@@ -140,8 +170,7 @@ struct Tailnet: Decodable {
         /// As a session that isn't saved, so no saved password is used for it.
         var session: Session { Session(id: id, name: name, protocol: `protocol`, host: host, port: `protocol`.port) }
     }
-    var hasKey = false
-    var problem: String?
+    var isLinked = false
     var computers: [Computer] = []
 
     var count: String {
@@ -198,14 +227,21 @@ final class Model {
     private(set) var sessions: [Session] = []
     private(set) var logins: [Login] = []
     private(set) var tailnet = Tailnet()
-    private(set) var isAskingTailscale = false
-    private(set) var isTailscaleOff = false
+    let tailscale = TailscaleDevice()
     let nearby = Nearby()
     /// Good news, shown for a moment.
     private(set) var notice: String?
     /// Open connections, by session.
     private(set) var connections: [String: Connection] = [:]
+    /// The same for Windows 365.
+    let cloud = CloudPages()
     var selection: String?
+    /// What a command still needs from the person.
+    var ask: CommandAsk?
+    /// Waiting for "Connect all".
+    var queue: [String] = []
+    /// Shared logins chosen with "Connect with", by session.
+    var with: [String: String] = [:]
     var message: String?
     var question: LoginQuestion?
     /// Just made a vault: offer Face ID.
@@ -215,15 +251,28 @@ final class Model {
     /// On the screen, and not behind the app switcher.
     var isActive = false
 
-    @ObservationIgnored var lastTouch = Date()
+    @ObservationIgnored var lastTouch: Date {
+        get { Used.last }
+        set { Used.last = newValue }
+    }
+    /// A recovery code is on the screen, maybe before there is a vault.
+    @ObservationIgnored var showsCode = false
 
     init() {
         Self.protectFiles()
+        try? Backups.apply()
+        Used.watch()
         rr_start()
+        Managed.shared.read() // before the vault: rules count from the start
         vault = Self.readState()
+        tailscale.changed = { [weak self] in self?.readTailnet() }
+        tailscale.tell = { [weak self] in self?.tell($0) }
+        tailscale.warn = { [weak self] in self?.message = $0 }
+        cloud.wipe()
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.lockWhenIdle() }
         }
+        Managed.shared.watch(self)
     }
 
     var isOpen: Bool { vault.open != nil }
@@ -274,7 +323,6 @@ final class Model {
     private func opened() {
         lastTouch = Date()
         refresh()
-        askTailscale()
         for c in connections.values { c.wake() }
     }
 
@@ -292,6 +340,8 @@ final class Model {
         nearby.stop()
         rr_vault_lock()
         (question, message, notice, offersPasskey) = (nil, nil, nil, false)
+        // "Connect all" must not carry on after the next unlock.
+        (ask, queue) = (nil, [])
         asksByItself = true
         isActive = false
         refresh()
@@ -312,7 +362,7 @@ final class Model {
 
     // MARK: Sessions
 
-    private func attempt(_ work: () throws -> Void) {
+    func attempt(_ work: () throws -> Void) {
         do { try work() } catch { message = error.shown }
         refresh()
     }
@@ -336,7 +386,7 @@ final class Model {
     func forgetServer(_ s: Session) {
         attempt {
             let known = try Core.decode(Bool.self, Core.take(Core.with(s.id) { rr_session_forget_server($0) }))
-            message = known ? "Forgotten. The next time you connect, the app asks about the server's key again." : "There was no key for this server."
+            message = known ? "Forgotten. The next time you connect, the app asks about this computer's key again." : "There was no key for this computer."
         }
     }
 
@@ -344,13 +394,15 @@ final class Model {
         disconnect(s.id)
         if selection == s.id { selection = nil }
         attempt { try Core.take(Core.with(s.id) { rr_session_delete($0) }) }
+        cloud.wipe()
     }
 
+    /// By the core, so that the copy has every setting and the saved password.
     func duplicate(_ s: Session) {
-        var new = s
-        new.id = ""
-        new.name = s.title + " copy"
-        if let id = save(new) { selection = id }
+        struct Copy: Decodable { var id: String }
+        var id: String?
+        attempt { id = try Core.decode(Copy.self, Core.take(Core.with(Core.json(["do": "duplicate", "id": s.id])) { rr_editor($0) })).id }
+        if let id { selection = id }
     }
 
     /// False if it wasn't saved; `message` says why.
@@ -397,17 +449,13 @@ final class Model {
     /// What a computer nearby can't be called too, or it would be there twice.
     private var knownHosts: [String] { sessions.map(\.host) + tailnet.computers.flatMap(\.knownAs) }
 
+    /// Names of computers are as secret as the list: not while it is locked.
     private func readTailnet() {
-        setTailnet((try? Core.decode(Tailnet.self, Core.take(rr_tailnet_state()))) ?? Tailnet())
+        guard isOpen else { return }
+        setTailnet(Tailnet(isLinked: tailscale.link != .none, computers: tailscale.computers))
     }
 
-    /// The hook for the one-time sign-in (branch `ipad-signin`): shows it, and
-    /// ends in `setTailnet` and `tell`.
-    func signInToTailscale() { message = "Signing in to Tailscale is not in this version yet." }
-
-    func signOutOfTailscale() {
-        attempt { try Core.take(Core.with("") { rr_tailnet_set_key($0) }) }
-    }
+    func signInToTailscale() { tailscale.signIn() }
 
     /// Shows good news for a moment.
     func tell(_ news: String) {
@@ -419,26 +467,13 @@ final class Model {
         }
     }
 
-    /// The core decides whether it is time to.
-    func askTailscale(byHand: Bool = false) {
-        guard tailnet.hasKey, !isAskingTailscale else { return }
-        isTailscaleOff = !TailscaleWeb.isOn()
-        isAskingTailscale = true
-        Task {
-            _ = try? await Core.away { try TailscaleWeb.refresh(byHand: byHand) }
-            isAskingTailscale = false
-            if isOpen { readTailnet() }
-        }
-    }
-
     // MARK: Connections
 
     func connect(_ s: Session, username: String? = nil, password: String? = nil, remember: Bool = false) {
-        guard s.protocol.works else {
-            message = s.protocol.missing
-            return
-        }
+        if s.protocol == .cloud { return openCloud(s) }
         connections.removeValue(forKey: s.id)?.close()
+        var s = s
+        s.with = with[s.id]
         do {
             connections[s.id] = try Connection(s, username: username, password: password, remember: remember)
             selection = s.id
@@ -456,17 +491,21 @@ final class Model {
     func connectAgain(_ s: Session) {
         guard connections[s.id]?.state.loginRefused == true else { return connect(s) }
         let shared = logins.first { $0.id == s.credentialId }
-        question = LoginQuestion(session: s, username: shared?.username ?? s.username, canRemember: s.isSaved)
+        question = LoginQuestion(session: s, username: shared?.username ?? s.username, canRemember: s.isSaved && shared?.link == nil)
     }
 
-    func disconnect(_ id: String) { connections.removeValue(forKey: id)?.close() }
+    func disconnect(_ id: String) {
+        with[id] = nil
+        connections.removeValue(forKey: id)?.close()
+        cloud.disconnect(id)
+    }
 
     /// One tap on a computer nobody saved: to its screen, connected or not yet.
     func open(_ s: Session) {
-        if connections[s.id] == nil { connect(s) } else { selection = s.id }
+        if status(s.id) == nil { connect(s) } else { selection = s.id }
     }
 
     func toggle(_ s: Session) {
-        if connections[s.id] == nil { connect(s) } else { disconnect(s.id) }
+        if status(s.id) == nil { connect(s) } else { disconnect(s.id) }
     }
 }
