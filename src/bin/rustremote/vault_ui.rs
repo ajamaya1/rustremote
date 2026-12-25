@@ -32,6 +32,14 @@ pub fn take_notice() -> Option<String> {
     NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
+/// Locks the vault. If an edit couldn't be saved, that is told after the next
+/// unlock.
+fn save_and_lock(g: &mut Option<Vault>) {
+    if let Err(e) = vault::lock_in(g) {
+        *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Your last edit was lost: it couldn't be saved when the vault locked ({e:#})."));
+    }
+}
+
 /// How long nobody used the app: the longer of the two clocks. A calendar clock
 /// that was set back says nothing.
 fn idle_time(running: Duration, last_seen: SystemTime, now: SystemTime) -> Duration {
@@ -107,7 +115,7 @@ pub fn watch_windows_lock(ctx: egui::Context) {
         if winsec::workstation_locked() {
             let mut g = vault::guard();
             if g.as_ref().is_some_and(|v| v.lock_with_windows()) {
-                *g = None;
+                save_and_lock(&mut g);
                 drop(g);
                 audit::log("vault.locked", if cfg!(windows) { "reason=windows-locked" } else { "reason=screen-locked" });
                 ctx.request_repaint();
@@ -539,7 +547,7 @@ impl VaultGate {
         let minutes = vault::with(|v| v.auto_lock_minutes()).unwrap_or(0);
         if minutes > 0 {
             if idle_time(self.last_activity.elapsed(), self.last_seen, SystemTime::now()) >= Duration::from_secs(minutes as u64 * 60) {
-                vault::lock();
+                save_and_lock(&mut vault::guard());
                 audit::log("vault.locked", "reason=idle");
                 self.go_locked();
                 return true;
@@ -560,7 +568,7 @@ impl VaultGate {
     /// Lock immediately (e.g. from a menu).
     #[allow(dead_code)]
     pub fn lock_now(&mut self) {
-        vault::lock();
+        save_and_lock(&mut vault::guard());
         self.go_locked();
     }
 
@@ -697,7 +705,7 @@ pub fn settings_section(ui: &mut egui::Ui) {
         None => false,
     };
     if lock {
-        *guard = None;
+        save_and_lock(&mut guard);
         audit::log("vault.locked", "reason=manual");
     }
 }
@@ -1448,7 +1456,7 @@ mod tests {
             let bytes = std::fs::read(f.path()).unwrap();
             assert!(!bytes.windows(pw.len()).any(|w| w == pw.as_bytes()), "password found in {:?}", f.path());
         }
-        vault::lock();
+        vault::lock().unwrap();
 
         // A vault without a lock: made with a click, then open at the next start.
         // (On a Mac this would write to the real keychain.)
@@ -1475,10 +1483,10 @@ mod tests {
         let code = gate.code.clone().unwrap();
         assert!(submit(&ctx, &mut gate).is_some(), "no lock: {:?}", gate.error);
         assert_eq!(vault::with(|v| v.lock_off()), Some(true));
-        vault::lock();
+        vault::lock().unwrap();
         let mut gate = VaultGate::new();
         assert!(submit(&ctx, &mut gate).is_some(), "opens by itself: {:?}", gate.error);
-        vault::lock();
+        vault::lock().unwrap();
         assert!(Vault::open(&dir2, &code).is_ok(), "the recovery code opens it too");
         }
 

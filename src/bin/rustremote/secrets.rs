@@ -16,7 +16,7 @@ pub fn credential_key(id: &str) -> String {
 }
 
 /// "session:ab12" -> "session=ab12".
-fn audit_key(key: &str) -> String {
+pub fn audit_key(key: &str) -> String {
     key.replacen(':', "=", 1)
 }
 

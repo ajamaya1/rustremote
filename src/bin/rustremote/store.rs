@@ -321,11 +321,7 @@ impl Store {
 
     /// Persist into the (unlocked) vault file.
     pub fn save(&self) -> Result<()> {
-        crate::vault::with(|v| {
-            *v.store_mut() = self.clone();
-            v.save()
-        })
-        .ok_or_else(|| anyhow!("the vault is locked"))?
+        crate::vault::with(|v| v.save_store(self.clone())).ok_or_else(|| anyhow!("the vault is locked"))?
     }
 
     pub fn credential(&self, id: &str) -> Option<&Credential> {

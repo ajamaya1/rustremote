@@ -301,27 +301,52 @@ impl App {
     }
 
     fn autosave_session(&mut self) {
-        let Some(s) = self.edit_session.clone() else { return };
-        let saved = self.store.sessions.iter().find(|x| x.id == s.id).map(json);
-        let worth = match &saved {
-            Some(old) => *old != json(&s) || !self.pw_buffer.is_empty(),
-            None => !s.host.trim().is_empty() && s.protocol != Protocol::CloudPc,
-        };
-        if worth {
+        if let Some(s) = self.unsaved_session() {
             self.save_session(&s);
         }
     }
 
     fn autosave_credential(&mut self) {
-        let Some(c) = self.edit_cred.clone() else { return };
+        if let Some(c) = self.unsaved_credential() {
+            self.save_credential(&c);
+        }
+    }
+
+    fn unsaved_session(&self) -> Option<Session> {
+        let s = self.edit_session.as_ref()?;
+        let worth = match self.store.sessions.iter().find(|x| x.id == s.id).map(json) {
+            Some(old) => old != json(s) || !self.pw_buffer.is_empty(),
+            None => !s.host.trim().is_empty() && s.protocol != Protocol::CloudPc,
+        };
+        worth.then(|| s.clone())
+    }
+
+    fn unsaved_credential(&self) -> Option<Credential> {
+        let c = self.edit_cred.as_ref()?;
         let typed = !self.pw_buffer.is_empty();
         let worth = match self.store.credential(&c.id) {
             Some(old) => typed || (&old.name, &old.username, &old.domain) != (&c.name, &c.username, &c.domain),
             None => typed || !c.username.trim().is_empty() || !c.domain.trim().is_empty() || c.name != Credential::default().name,
         };
-        if worth {
-            self.save_credential(&c);
-        }
+        worth.then(|| c.clone())
+    }
+
+    /// What `autosave` would save now, for a vault that locks by itself.
+    fn draft(&self) -> Option<crate::vault::Draft> {
+        let mut d = crate::vault::Draft::default();
+        let key = match self.selection {
+            Selection::Session(_) => {
+                d.session = Some(self.unsaved_session()?);
+                d.session.as_ref().filter(|s| s.credential_id.is_none()).map(|s| secrets::session_key(&s.id))
+            }
+            Selection::Credential(_) => {
+                d.credential = Some(self.unsaved_credential()?);
+                d.credential.as_ref().map(|c| secrets::credential_key(&c.id))
+            }
+            _ => return None,
+        };
+        d.password = key.filter(|_| !self.pw_buffer.is_empty()).map(|k| (k, self.pw_buffer.clone().into()));
+        Some(d)
     }
 
     /// The session as it is now: unsaved edits of it are saved first. A host
@@ -2121,6 +2146,8 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.folder_window(ctx);
+        // The vault can lock while the window isn't being drawn.
+        crate::vault::with(|v| v.set_draft(self.draft()));
 
         // Keep connection status/timers fresh.
         if !self.connections.is_empty() || !self.tabs.is_empty() {
@@ -2201,7 +2228,8 @@ mod tests {
         }
         let dir = store::data_dir();
         std::fs::create_dir_all(&dir).unwrap();
-        vault::install(Vault::create(&dir, &store::new_id().repeat(2), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap());
+        let password = store::new_id().repeat(2);
+        vault::install(Vault::create(&dir, &password, KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap());
         let mut app = App::with_window(egui::Context::default(), 0);
         let s = Session { name: "a".into(), host: "old-host".into(), ..Session::default() };
         let id = s.id.clone();
@@ -2315,6 +2343,23 @@ mod tests {
         assert_eq!(saved(&app, &id).notes, "before update");
         assert!(app.status.1 && app.status.0.contains("nothing downloaded"), "{}", app.status.0);
 
+        // What a vault that locks by itself has to save.
+        app.select(Selection::None);
+        assert!(app.draft().is_none());
+        edit(&mut app, &|_| {});
+        assert!(app.draft().is_none(), "nothing was changed");
+        edit(&mut app, &|e| e.notes = "unsaved".into());
+        app.pw_buffer = "typed".into();
+        vault::with(|v| v.set_draft(app.draft()));
+        vault::lock().unwrap();
+        app.wipe();
+        assert!(app.pw_buffer.is_empty() && app.edit_session.is_none());
+        vault::install(Vault::open(&dir, &password).ok().unwrap());
+        app.store = Store::load().unwrap();
+        assert_eq!(saved(&app, &id).notes, "unsaved");
+        assert_eq!(secrets::get(&secrets::session_key(&id)).as_deref(), Some("typed"));
+        secrets::delete(&secrets::session_key(&id));
+
         // Locking forgets the queue.
         app.queue.push_back(stale);
         let store = app.store.clone();
@@ -2331,7 +2376,7 @@ mod tests {
         // Deleting a session closes its tab.
         app.apply(Action::DeleteSession(id.clone()));
         assert!(app.tabs.is_empty() && app.store.sessions.is_empty() && app.prompt.is_none());
-        vault::lock();
+        vault::lock().unwrap();
     }
 }
 
