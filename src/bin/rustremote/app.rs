@@ -164,6 +164,7 @@ pub struct App {
     tailscale: crate::tailscale::Tailscale,
     nearby: crate::nearby::Nearby,
     sync: crate::sync_ui::Sync,
+    key_box: crate::ssh_key_ui::KeyBox,
     #[cfg(windows)]
     last_frame: std::time::Instant,
     ctx: egui::Context,
@@ -235,7 +236,7 @@ fn ssh_options(ui: &mut egui::Ui, s: &mut Session) {
     let field = |ui: &mut egui::Ui, name: &str, about: &str, hint: &str, text: &mut String| {
         theme::row(ui, name, about, 300.0, |ui| theme::Field::new(text, name).hint(hint).width(300.0).show(ui));
     };
-    field(ui, "Key file", "Optional.", if on_windows() { "C:\\Users\\you\\.ssh\\id_ed25519" } else { "/Users/you/.ssh/id_ed25519" }, &mut o.identity_file);
+    field(ui, "Key file", "Optional. Stays on this computer, and is used instead of a key in the vault.", if on_windows() { "C:\\Users\\you\\.ssh\\id_ed25519" } else { "/Users/you/.ssh/id_ed25519" }, &mut o.identity_file);
     field(ui, "Jump host", "Optional.", "me@bastion.example.com", &mut o.jump_host);
     ui.add_space(6.0);
     theme::above(ui, "Port forwards, one per line");
@@ -413,6 +414,7 @@ impl App {
             tailscale: Default::default(),
             nearby: Default::default(),
             sync: Default::default(),
+            key_box: Default::default(),
             #[cfg(windows)]
             last_frame: std::time::Instant::now(),
             ctx,
@@ -602,6 +604,7 @@ impl App {
         self.queue.clear();
         self.folder_dialog = None;
         self.transfer = Transfer::default();
+        self.key_box = Default::default();
         self.selection = Selection::None;
     }
 
@@ -665,7 +668,7 @@ impl App {
             return;
         }
         // SSH with a key file (or agent) needs no password prompt.
-        if !force_prompt && session.protocol == Protocol::Ssh && !session.ssh.identity_file.trim().is_empty() {
+        if !force_prompt && session.protocol == Protocol::Ssh && (!session.ssh.identity_file.trim().is_empty() || secrets::ssh_key_for(&session).is_some()) {
             self.launch(&session, ResolvedCreds { username, domain, password: String::new() });
             return;
         }
@@ -1895,7 +1898,10 @@ impl App {
             match s.protocol {
                 Protocol::CloudPc => self.cloud_options(ui, s, is_saved),
                 Protocol::Vnc => vnc_options(ui, s),
-                Protocol::Ssh => ssh_options(ui, s),
+                Protocol::Ssh => {
+                    self.key_box.show(ui, &secrets::session_ssh_key(&s.id), is_saved);
+                    ssh_options(ui, s);
+                }
                 Protocol::Rdp => self.rdp_options(ui, s),
             }
             ui.add_space(12.0);
@@ -2174,6 +2180,9 @@ impl App {
                 self.password_field(ui, &mut f, has_pw, &key);
                 f.field(ui, "Domain", false, |ui, w| theme::Field::new(&mut c.domain, "Domain").hint("optional (RDP)").width(w).show(ui));
                 f.end(ui);
+                if theme::fold(ui, "SSH key") {
+                    self.key_box.show(ui, &secrets::credential_ssh_key(&c.id), is_saved);
+                }
                 let users: Vec<&str> = self.store.sessions.iter().filter(|s| s.credential_id.as_deref() == Some(&c.id)).map(|s| s.name.as_str()).collect();
                 if !users.is_empty() {
                     ui.add_space(10.0);
@@ -2225,7 +2234,7 @@ impl App {
             return (false, false);
         }
         let key = secrets::credential_key(&c.id);
-        if !self.forget_password(&key) {
+        if !self.forget_password(&key) || !self.forget_password(&secrets::credential_ssh_key(&c.id)) {
             return (false, false);
         }
         // Or "Remember password" would save it for a credential that is gone.
@@ -2537,7 +2546,7 @@ impl App {
                     self.prompt = None; // or it would still connect
                 }
                 // Without the session there would be no way left to remove it.
-                if !self.forget_password(&secrets::session_key(&id)) {
+                if !self.forget_password(&secrets::session_key(&id)) || !self.forget_password(&secrets::session_ssh_key(&id)) {
                     return;
                 }
                 #[cfg(any(windows, target_os = "macos"))]

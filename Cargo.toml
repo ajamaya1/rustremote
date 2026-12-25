@@ -49,6 +49,8 @@ vt100 = "0.18.1"
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
+# SSH keys kept in the vault (src/ssh_key.rs); on an iPad, all of SSH.
+russh = { version = "0.67.1", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 # Sync between the owner's devices (src/sync): Noise connections, and the code
 # typed when a device is added.
@@ -88,6 +90,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros", "io-util"] }
 # Random-input tests of the protocol parsers (tests/fuzz_*.rs).
 proptest = { version = "1", default-features = false, features = ["std"] }
 

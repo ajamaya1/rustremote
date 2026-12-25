@@ -398,6 +398,9 @@ struct Launch {
     reports_login: bool,
     /// The session's SSH settings, for a jump host.
     options: Option<crate::store::SshOptions>,
+    /// Has the key from the vault, for as long as the tab connects.
+    #[allow(dead_code)]
+    agent: Option<crate::ssh_agent::Agent>,
 }
 
 /// The saved password is only typed this soon after ssh starts. Later on, a
@@ -606,6 +609,10 @@ impl SshTab {
                 args.push(a);
             }
         }
+        let agent = crate::ssh_agent::for_session(s, &c.username)?;
+        if let Some(a) = &agent {
+            a.fit(&mut args);
+        }
         let reports_login = launch::add_login_report(&mut args, s);
         let cmdline = conpty::command_line(&ssh.to_string_lossy(), &args);
         Ok(Self::launch(Launch {
@@ -615,13 +622,14 @@ impl SshTab {
             auto_reconnect: s.ssh.auto_reconnect,
             target: Some((ssh, args, s.host.clone())),
             options: Some(s.ssh.clone()),
+            agent,
         }, ctx))
     }
 
     /// Runs an arbitrary command line (e.g. a local shell) in the terminal.
     #[allow(dead_code)]
     pub fn start_command(cmdline: &[&str], ctx: &egui::Context) -> Self {
-        Self::launch(Launch { cmdline: cmdline.iter().map(|a| a.to_string()).collect(), password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false, options: None }, ctx)
+        Self::launch(Launch { cmdline: cmdline.iter().map(|a| a.to_string()).collect(), password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false, options: None, agent: None }, ctx)
     }
 
     fn launch(cfg: Launch, ctx: &egui::Context) -> Self {
@@ -1321,7 +1329,7 @@ mod tests {
             let pause = if wait { "printf 'ready '; read x; " } else { "" };
             vec!["/bin/sh".into(), "-c".into(), format!("echo '{message}'; {pause}exit 255")]
         };
-        SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: true, target: None, reports_login: true, options: None }, ctx)
+        SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: true, target: None, reports_login: true, options: None, agent: None }, ctx)
     }
 
     fn shows(tab: &SshTab, want: &str) {
@@ -1368,7 +1376,7 @@ mod tests {
         let Some(ssh) = launch::find_ssh() else { return };
         let ctx = egui::Context::default();
         let cmdline = conpty::command_line(&ssh.to_string_lossy(), &["-o".into(), "ConnectTimeout=2".into(), "test@10.255.255.1".into()]);
-        let tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false, options: None }, &ctx);
+        let tab = SshTab::launch(Launch { cmdline, password: Zeroizing::default(), auto_reconnect: false, target: None, reports_login: false, options: None, agent: None }, &ctx);
         wait_for(&tab, "close", |s| matches!(s, TabStatus::Closed(_)));
         assert!(matches!(tab.status(), TabStatus::Closed(Some(_))));
     }
@@ -1391,7 +1399,7 @@ mod tests {
         let ctx = egui::Context::default();
         let start = |extra: &[&str]| {
             let args = ["-F", "none"].iter().chain(extra).chain(&["--", "target"]).map(|a| a.to_string()).collect();
-            SshTab::launch(Launch { cmdline: cmdline.clone(), password: Zeroizing::new("sekret".into()), auto_reconnect: false, target: Some((ssh.clone(), args, "target".into())), reports_login: false, options: None }, &ctx)
+            SshTab::launch(Launch { cmdline: cmdline.clone(), password: Zeroizing::new("sekret".into()), auto_reconnect: false, target: Some((ssh.clone(), args, "target".into())), reports_login: false, options: None, agent: None }, &ctx)
         };
         let shows = |tab: &SshTab, want: &str| {
             let t = Instant::now();

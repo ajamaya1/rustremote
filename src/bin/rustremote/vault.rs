@@ -833,8 +833,11 @@ impl Import {
                 *id = crate::store::new_id();
                 seen.insert(key(id));
             }
-            if let Some(p) = old.get(&key(&was)) {
-                secrets.insert(key(id), p.clone());
+            // Its password, and its SSH key.
+            for part in ["", ":key"] {
+                if let Some(p) = old.get(&key(&format!("{was}{part}"))) {
+                    secrets.insert(key(&format!("{id}{part}")), p.clone());
+                }
             }
         };
         let mut moved = BTreeMap::new();
@@ -890,7 +893,7 @@ impl Vault {
     /// Adds what's in the file and saves. Items that exist already are only
     /// changed with `replace`. If saving fails, nothing changes.
     pub fn merge(&mut self, i: &Import, replace: bool) -> Result<Contents> {
-        use crate::secrets::{credential_key, session_key};
+        use crate::secrets::{credential_key, credential_ssh_key, session_key, session_ssh_key};
         let before = (self.store.clone(), secret_json(&self.secrets)?);
         let mut done = Contents::default();
         let mut keys = Vec::new();
@@ -901,7 +904,7 @@ impl Vault {
                 None => self.store.credentials.push(c.clone()),
             }
             done.credentials += 1;
-            keys.push(credential_key(&c.id));
+            keys.extend([credential_key(&c.id), credential_ssh_key(&c.id)]);
         }
         for s in &i.store.sessions {
             match self.store.sessions.iter_mut().find(|x| x.id == s.id) {
@@ -910,7 +913,7 @@ impl Vault {
                 None => self.store.sessions.push(s.clone()),
             }
             done.sessions += 1;
-            keys.push(session_key(&s.id));
+            keys.extend([session_key(&s.id), session_ssh_key(&s.id)]);
         }
         if !rustremote::policy::get().no_saved_passwords {
             for k in keys {

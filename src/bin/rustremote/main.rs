@@ -14,6 +14,7 @@ mod cloudpc;
 mod conpty;
 mod fonts;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod known_server;
 mod launch;
 #[cfg(target_os = "macos")]
 mod macwindow;
@@ -24,6 +25,8 @@ mod place;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
 mod secrets;
+mod ssh_agent;
+mod ssh_key_ui;
 mod store;
 mod sync_ui;
 mod sync_vault;

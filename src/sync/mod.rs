@@ -6,6 +6,7 @@
 //! - [`roster`]: which devices belong together, as signed statements.
 //! - [`wire`]: the encrypted conversation between two devices.
 //! - [`network`]: the list of Tailscale computers, for devices that can't see it.
+//! - [`words`]: what the screens say.
 //! - [`service`]: threads, timing and the interface for the screens.
 //!
 //! Lock order: the vault first, then the shelf. Never ask for the vault while
@@ -18,6 +19,7 @@ pub mod roster;
 pub mod service;
 pub mod shelf;
 pub mod wire;
+pub mod words;
 
 #[cfg(test)]
 mod tests;

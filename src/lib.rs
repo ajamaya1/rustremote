@@ -28,6 +28,7 @@ pub mod osc_cap;
 pub mod prompt;
 pub mod rfb;
 pub mod session;
+pub mod ssh_key;
 pub mod sync;
 pub mod tailnet;
 pub mod tuning;

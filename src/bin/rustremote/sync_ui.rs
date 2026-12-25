@@ -11,7 +11,8 @@ use anyhow::Result;
 use eframe::egui;
 use rustremote::sync::book::Kind as Item;
 use rustremote::sync::desk::Old;
-use rustremote::sync::service::{Around, Attention, Host, Info, Look, Service, Status};
+use rustremote::sync::service::{Around, Attention, Host, Look, Service, Status};
+use rustremote::sync::words::{ago, contact, date, days, lead, now, things, words};
 use rustremote::sync::{Id, PORT};
 use zeroize::Zeroizing;
 
@@ -356,7 +357,7 @@ impl Sync {
 
     fn invite(&mut self, ui: &mut egui::Ui, st: &Status) {
         ui.horizontal(|ui| {
-            if theme::button_if(ui, st.code.is_none() && st.reachable, Kind::Main, "Add a device").on_disabled_hover_text("Turn Tailscale on first.").clicked() {
+            if theme::button_if(ui, st.code.is_none() && st.reachable, Kind::Main, "Add a device").on_disabled_hover_text(if st.reachable { "The code is shown below." } else { "Turn Tailscale on first." }).clicked() {
                 self.act(|s| s.invite().map(|_| ()), "");
             }
             if theme::button_if(ui, st.devices.len() > 1, Kind::Normal, "Sync now").clicked() {
@@ -495,79 +496,10 @@ impl Sync {
     }
 }
 
-fn words(a: &Attention) -> String {
-    match a {
-        Attention::RemovedBy(by) => format!("This device was removed on \"{by}\". It gets no more changes. Your sessions stay here."),
-        Attention::Clock(name, minutes) => format!("The clock of \"{name}\" and the one here are {} apart. Set both to the right time, or an older change may win.", span(minutes * 60)),
-        Attention::Quiet(d) => format!("No contact with your other devices for {}.", days(*d)),
-        Attention::Newer(n) => format!("{} can't be shown yet. Update {NAME} on this device.", things(*n)),
-        Attention::Deleted(n) => format!("{} deleted on another device. You can bring them back below for 30 days.", if *n == 1 { "1 entry was".into() } else { format!("{n} entries were") }),
-        Attention::WrongCodes => "A wrong code was typed three times, so it no longer works. If that wasn't you, someone else on your Tailscale network tried.".into(),
-        Attention::Problem(p) => p.clone(),
-    }
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-fn things(n: usize) -> String {
-    if n == 1 { "1 entry".into() } else { format!("{n} entries") }
-}
-fn days(n: u64) -> String {
-    if n == 1 { "1 day".into() } else { format!("{n} days") }
-}
-fn lead(detail: &str) -> String {
-    if detail.is_empty() { String::new() } else { format!("{detail}, ") }
-}
-
-fn span(seconds: u64) -> String {
-    let some = |n: u64, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
-    match seconds {
-        0..3600 => some((seconds / 60).max(1), "minute"),
-        3600..86400 => some(seconds / 3600, "hour"),
-        _ => some(seconds / 86400, "day"),
-    }
-}
-
-fn ago(when: u64, now: u64) -> String {
-    match when {
-        // From before the device joined: nobody knows how old it is.
-        0..=1_000_000 => "earlier".into(),
-        _ if now.saturating_sub(when) < 60_000 => "just now".into(),
-        _ => format!("{} ago", span((now - when) / 1000)),
-    }
-}
-
-fn contact(d: &Info, now: u64) -> String {
-    match d.last {
-        _ if d.this => "this device".into(),
-        0 => "no contact yet".into(),
-        t => format!("last contact {}", ago(t, now)),
-    }
-}
-
-/// Days since 1970 as 2026-12-24.
-fn date(day: u64) -> String {
-    audit::format_time(day * 86400)[..10].to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn times_in_words() {
-        let now = 1_800_000_000_000;
-        assert_eq!(ago(now - 5_000, now), "just now");
-        assert_eq!(ago(now + 5_000_000, now), "just now", "a clock that is ahead");
-        assert_eq!(ago(now - 60_000, now), "1 minute ago");
-        assert_eq!(ago(now - 7_300_000, now), "2 hours ago");
-        assert_eq!(ago(now - 3 * 86_400_000, now), "3 days ago");
-        assert_eq!(ago(1, now), "earlier");
-        assert_eq!(date(20_811), "2026-12-24");
-        assert!(!computer_name().is_empty());
-    }
+    use rustremote::sync::service::Info;
 
     /// Every state can be drawn, without a service and with one.
     #[test]
@@ -600,9 +532,6 @@ mod tests {
                 });
             }
         }
-        for a in [Attention::RemovedBy("A".into()), Attention::Clock("A".into(), 90), Attention::Quiet(1), Attention::Newer(2), Attention::Deleted(1), Attention::WrongCodes, Attention::Problem("P".into())] {
-            let w = words(&a);
-            assert!(w.ends_with(['.', 'P']) && w.len() < 200, "{w}");
-        }
+        assert!(!computer_name().is_empty());
     }
 }
