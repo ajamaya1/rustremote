@@ -939,7 +939,7 @@ mod tests {
         let held = lock_verified(&p, &Sha256::digest(b"checked").into()).unwrap();
         hand_down(&held).unwrap();
         // Waits until its input is closed.
-        let mut child = Command::new(crate::winsec::system32().join("sort.exe")).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let mut child = crate::launch::unseen(crate::winsec::system32().join("sort.exe")).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         drop(held);
         assert!(std::fs::write(&p, b"swapped").is_err());
         drop(child.stdin.take());
@@ -974,7 +974,7 @@ mod tests {
         let (new, old) = (base.join("new.exe"), base.join("old.exe"));
         std::fs::copy(sys.join("whoami.exe"), &new).unwrap();
         std::fs::copy(sys.join("hostname.exe"), &old).unwrap();
-        let who = |p: &Path| String::from_utf8_lossy(&Command::new(p).output().unwrap().stdout).trim().to_string();
+        let who = |p: &Path| String::from_utf8_lossy(&crate::launch::unseen(p).output().unwrap().stdout).trim().to_string();
         let (installed, previous) = (who(&new), who(&old));
         for code in [0, 1602, 1603, 3010] {
             let (out, err) = run_installer(&sys.join("cmd.exe"), &base.join("x.msi"), &new, &old, &format!("@exit {code}\r\n"));
@@ -995,7 +995,7 @@ mod tests {
         let (setup, exe) = (dir.join("set & up.exe"), dir.join("ap %OS% p.exe"));
         std::fs::copy(sys.join("cmd.exe"), &setup).unwrap();
         std::fs::copy(sys.join("whoami.exe"), &exe).unwrap();
-        let me = String::from_utf8_lossy(&Command::new(&exe).output().unwrap().stdout).trim().to_string();
+        let me = String::from_utf8_lossy(&crate::launch::unseen(&exe).output().unwrap().stdout).trim().to_string();
         let (out, err) = run_installer(&setup, &dir.join("x.msi"), &exe, &dir.join("none.exe"), "@echo installer_ran\r\n@exit 0\r\n");
         assert!(out.contains("installer_ran"), "the installer ran: {out} {err}");
         assert!(out.lines().any(|l| l.trim() == me), "the app started: {out} {err}");

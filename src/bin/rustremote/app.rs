@@ -1,6 +1,8 @@
 //! The connection-manager window.
 
+mod full_screen;
 mod list;
+mod logins;
 mod overview;
 mod own_windows;
 mod quit;
@@ -150,6 +152,7 @@ pub struct App {
     confirm_delete: bool,
     search: String,
     list: List,
+    logins: logins::Logins,
     /// Sessions waiting to connect, one after the other ("Connect all").
     queue: std::collections::VecDeque<Session>,
     quick_proto: Protocol,
@@ -168,6 +171,8 @@ pub struct App {
     active_tab: Option<usize>,
     /// Hide the manager panels and go full screen around the active tab.
     focus_mode: bool,
+    /// The bar at the top edge in full screen.
+    edge: full_screen::Edge,
     /// "Quit?" is on screen, because sessions are open.
     asks_to_quit: bool,
     show_tree: bool,
@@ -383,6 +388,7 @@ impl App {
         #[cfg(windows)]
         {
             app.own_title = crate::wintitle::install(app.parent_hwnd, &app.ctx);
+            crate::winkeys::watch(app.parent_hwnd, &app.ctx);
             crate::place::start(app.parent_hwnd);
         }
         #[cfg(target_os = "macos")]
@@ -408,6 +414,7 @@ impl App {
             confirm_delete: false,
             search: String::new(),
             list: List::default(),
+            logins: logins::Logins::new(),
             queue: Default::default(),
             quick_proto: Protocol::Rdp,
             quick_host: String::new(),
@@ -421,6 +428,7 @@ impl App {
             tabs: Vec::new(),
             active_tab: None,
             focus_mode: false,
+            edge: Default::default(),
             asks_to_quit: false,
             show_tree: true,
             parent_hwnd,
@@ -539,7 +547,7 @@ impl App {
         let c = self.edit_cred.as_ref()?;
         let typed = !self.pw_buffer.is_empty();
         let worth = match self.store.credential(&c.id) {
-            Some(old) => typed || (&old.name, &old.username, &old.domain) != (&c.name, &c.username, &c.domain),
+            Some(old) => typed || json(old) != json(c),
             None => typed || !c.username.trim().is_empty() || !c.domain.trim().is_empty() || c.name != Credential::default().name,
         };
         worth.then(|| c.clone())
@@ -557,7 +565,7 @@ impl App {
             }
             Selection::Credential(_) => {
                 d.credential = Some(self.unsaved_credential()?);
-                d.credential.as_ref().map(|c| secrets::credential_key(&c.id))
+                d.credential.as_ref().filter(|c| c.link.is_none()).map(|c| secrets::credential_key(&c.id))
             }
             Selection::Settings if json(&self.edit_settings) != json(&self.store.settings) => {
                 d.settings = Some(self.edit_settings.clone());
@@ -596,7 +604,7 @@ impl App {
             }
         }
         if let Some(e) = self.edit_cred.as_mut() {
-            if self.store.credential(&e.id).is_some_and(|c| (&c.name, &c.username, &c.domain) == (&e.name, &e.username, &e.domain)) {
+            if self.store.credential(&e.id).is_some_and(|c| json(c) == json(e)) {
                 if let Some(new) = store.credential(&e.id) {
                     *e = new.clone();
                 }
@@ -640,6 +648,7 @@ impl App {
         self.list = List::default();
         self.list.with = with;
         self.status = Default::default();
+        self.logins.wipe();
         self.transfer = Transfer::default();
         self.key_box = Default::default();
         self.selection = Selection::None;
@@ -733,7 +742,13 @@ impl App {
         }
         let saved = self.store.sessions.iter().any(|s| s.id == session.id);
         let (username, domain, key) = match self.credential_for(&session) {
-            Some(c) => (c.username.clone(), c.domain.clone(), Some(secrets::credential_key(&c.id))),
+            Some(c) => match c.link.clone().filter(|_| !force_prompt) {
+                Some(link) => {
+                    let (user, domain) = (c.username.clone(), c.domain.clone());
+                    return self.connect_linked(session, user, domain, link);
+                }
+                None => (c.username.clone(), c.domain.clone(), c.link.is_none().then(|| secrets::credential_key(&c.id))),
+            },
             None => (session.username.clone(), session.domain.clone(), saved.then(|| secrets::session_key(&session.id))),
         };
         // Live video logs in with a Mac account: ask for its name.
@@ -801,6 +816,7 @@ impl App {
             return;
         }
         audit::log("session.opened", &what);
+        self.logins.restarted(&s.id);
         if needs_tab(s) || self.store.settings.open_in_tabs {
             match self.open_tab(&with, &creds) {
                 Ok(inner) => {
@@ -812,8 +828,7 @@ impl App {
                             i
                         }
                         None => {
-                            // On Windows the option is for sessions in a window of their own.
-                            if cfg!(not(windows)) && s.protocol == Protocol::Rdp && s.rdp.fullscreen {
+                            if s.protocol == Protocol::Rdp && s.rdp.fullscreen {
                                 self.set_focus_mode(true);
                             }
                             self.tabs.push(tab);
@@ -996,6 +1011,7 @@ impl App {
         let mut log = None;
         let mut select: Option<Option<usize>> = None;
         let mut change_place = None;
+        let mut full = None;
         let mut menus = false;
         let mut actions = Vec::new();
         let gap = if theme::mac_skin() { 4.0 } else { 0.0 };
@@ -1025,6 +1041,10 @@ impl App {
                         close = Some(i);
                     }
                     menus |= theme::menu(&r, |ui| {
+                        let here = self.focus_mode && self.active_tab == Some(i);
+                        if !own && theme::menu_item(ui, if here { "Exit full screen" } else { "Full screen" }) {
+                            full = Some((i, !here));
+                        }
                         if own_windows::menu(ui, t) {
                             change_place = Some(i);
                         }
@@ -1050,6 +1070,11 @@ impl App {
                 None => self.active_tab = None,
             }
         }
+        if let Some((i, on)) = full {
+            self.autosave();
+            self.front(i);
+            self.set_focus_mode(on);
+        }
         self.menu_open |= menus;
         self.tab_log = log.or(self.tab_log);
         if let Some(i) = change_place {
@@ -1070,7 +1095,7 @@ impl App {
         let Some(t) = self.tabs.get(i) else { return };
         let (st, note, to) = (t.inner.status(), t.inner.note(), address(&t.session));
         let full = Self::status_text(&st);
-        let (mut end, mut again, mut toggle) = (false, None, false);
+        let (mut end, mut again, mut toggle, mut fill) = (false, None, false, false);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let mac = theme::mac_skin();
@@ -1084,7 +1109,8 @@ impl App {
                 end = ui.add(Button::new(kind, "Disconnect").icon(Icon::Power)).on_hover_text("End this connection").clicked();
             }
             let label = if self.focus_mode { "Exit full screen" } else { "Full screen" };
-            toggle = ui.add(Button::new(kind, label).icon(if self.focus_mode { Icon::Window } else { Icon::Full })).on_hover_text("Fill the screen with this session, or go back").clicked();
+            toggle = ui.add(Button::new(kind, label).icon(if self.focus_mode { Icon::Window } else { Icon::Full })).on_hover_text(if on_windows() { "Fill the screen with this session, or go back (F11)" } else { "Fill the screen with this session, or go back" }).clicked();
+            fill = self.fill_button(ui, &st);
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if mac || self.focus_mode {
@@ -1116,6 +1142,9 @@ impl App {
         });
         if toggle {
             self.set_focus_mode(!self.focus_mode);
+        }
+        if fill {
+            self.toggle_fill(i);
         }
         let id = self.tabs[i].session.id.clone();
         match again {
@@ -1557,6 +1586,7 @@ impl App {
 
     fn central(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let (t, mac) = (theme::of(ctx), theme::mac_skin());
+        let full = self.full(ctx);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.page)).show(ctx, |ui| {
             if !mac && !self.focus_mode && self.show_tree {
                 // A soft edge towards the list.
@@ -1564,13 +1594,15 @@ impl App {
                 ui.painter().line_segment([r.left_top(), r.left_bottom()], egui::Stroke::new(1.0_f32, t.line));
             }
             ui.spacing_mut().item_spacing.y = 0.0;
-            if self.focus_mode || (mac && !self.tabs.is_empty()) {
+            if full.is_some_and(|f| !f.bar) {
+                // The session has all of it.
+            } else if self.focus_mode || (mac && !self.tabs.is_empty()) {
                 let (fill, edge) = if mac { (t.page, egui::Margin { left: 8, right: 8, top: 2, bottom: 8 }) } else { (t.top, egui::Margin { left: 8, right: 8, top: 4, bottom: 0 }) };
                 egui::Frame::new().fill(fill).inner_margin(edge).show(ui, |ui| {
                     ui.set_height(32.0);
                     let all = ui.max_rect();
                     let ended = self.active_tab.and_then(|i| self.tabs.get(i)).is_some_and(|t| matches!(t.inner.status(), TabStatus::Closed(_)));
-                    let beside = if ended { 500.0 } else if self.active_tab.is_some() || self.focus_mode { 420.0 } else { 0.0 };
+                    let beside = if ended { 500.0 } else if self.active_tab.is_some() || self.focus_mode { 530.0 } else { 0.0 };
                     let room = (all.width() - beside).max(120.0);
                     let (tabs, rest) = all.split_left_right_at_x(all.left() + room);
                     self.tab_strip(&mut ui.new_child(egui::UiBuilder::new().max_rect(tabs)), room);
@@ -1598,7 +1630,7 @@ impl App {
                 let r = strip.response.rect;
                 ui.painter().line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0_f32, t.line));
             }
-            let host = TabHost { parent_hwnd: self.parent_hwnd, pixels_per_point: ctx.pixels_per_point() };
+            let host = TabHost { parent_hwnd: self.parent_hwnd, pixels_per_point: ctx.pixels_per_point(), full };
             let active = self.active_tab;
             for (i, t) in self.tabs.iter_mut().enumerate() {
                 if Some(i) != active {
@@ -1638,6 +1670,16 @@ impl App {
         });
     }
 
+    /// From a session back to the Home screen, ready to search.
+    fn go_home(&mut self, ctx: &egui::Context) {
+        self.active_tab = None;
+        self.show_tree = true;
+        if self.focus_mode {
+            self.set_focus_mode(false);
+        }
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("session-search")));
+    }
+
     /// Is something open that lies over the window's content?
     fn covered(&self, ctx: &egui::Context) -> bool {
         self.asking() || self.tab_log.is_some() || self.log_view.is_some() || self.menu_open || ctx.memory(|m| m.any_popup_open())
@@ -1645,7 +1687,7 @@ impl App {
 
     /// Is a question on screen that has to be answered first?
     fn asking(&self) -> bool {
-        self.asks_to_quit || self.prompt.is_some() || self.list.ask.is_some() || self.transfer.is_open()
+        self.asks_to_quit || self.prompt.is_some() || self.list.ask.is_some() || self.transfer.is_open() || self.logins.is_open()
     }
 
     fn home(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -2109,6 +2151,7 @@ impl App {
     }
 
     fn save_credential(&mut self, c: &Credential) {
+        self.drop_linked_password(c);
         let failed = self.save_password(secrets::credential_key(&c.id));
         match self.store.credentials.iter_mut().find(|x| x.id == c.id) {
             Some(existing) => *existing = c.clone(),
@@ -2129,7 +2172,7 @@ impl App {
         };
         let old = self.store.credential(&c.id);
         let is_saved = old.is_some();
-        let changed = old.is_none_or(|o| (&o.name, &o.username, &o.domain) != (&c.name, &c.username, &c.domain)) || !self.pw_buffer.is_empty();
+        let changed = old.is_none_or(|o| json(o) != json(&c)) || !self.pw_buffer.is_empty();
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
             self.save_credential(&c);
         }
@@ -2162,7 +2205,9 @@ impl App {
                 let mut f = Form::new(ui);
                 f.field(ui, "Name", false, |ui, w| theme::Field::new(&mut c.name, "Name").width(w).show(ui));
                 f.field(ui, "User name", false, |ui, w| theme::Field::new(&mut c.username, "User name").width(w).show(ui));
-                self.password_field(ui, &mut f, has_pw, &key);
+                if c.link.is_none() {
+                    self.password_field(ui, &mut f, has_pw, &key);
+                }
                 f.field(ui, "Domain", false, |ui, w| theme::Field::new(&mut c.domain, "Domain").hint("optional (RDP)").width(w).show(ui));
                 f.end(ui);
                 if theme::fold(ui, "SSH key") {
@@ -2174,6 +2219,7 @@ impl App {
                     theme::wrap(ui);
                     theme::quiet(ui, format!("Used by: {}", users.join(", ")));
                 }
+                self.credential_link(ui, &mut c);
             });
         });
         if deleted || cancelled {
@@ -2262,6 +2308,11 @@ impl App {
             });
         });
         theme::line(ui);
+        ui.add_enabled_ui(on_windows(), |ui| {
+            let about = if on_windows() { "Pictures, recordings and shared screens don't show the app's windows, yours included." } else { ONLY_WINDOWS };
+            theme::switch_row(ui, "Hide from screenshots and screen sharing", about, &mut self.edit_settings.hide_from_capture);
+        });
+        theme::line(ui);
         if look != self.look {
             self.look = look;
             look.apply(ui.ctx());
@@ -2271,6 +2322,7 @@ impl App {
         }
 
         self.engine_settings(ui);
+        self.managers_settings(ui);
         vault_ui::settings_section(ui);
         self.transfer.buttons(ui);
         self.sync.section(ui, &self.store, &self.tailscale);
@@ -2286,12 +2338,13 @@ impl App {
     /// Settings save themselves; a path once it is typed.
     fn save_settings(&mut self, ctx: &egui::Context) {
         let same = |a: &Settings, b: &Settings| serde_json::to_string(a).ok() == serde_json::to_string(b).ok();
-        if same(&self.edit_settings, &self.store.settings) || ctx.memory(|m| m.has_focus(path_field())) {
+        if same(&self.edit_settings, &self.store.settings) || ctx.memory(|m| m.has_focus(path_field()) || crate::pw_ui::path_fields().iter().any(|f| m.has_focus(*f))) {
             return;
         }
-        self.store.settings = self.edit_settings.clone();
+        let old = std::mem::replace(&mut self.store.settings, self.edit_settings.clone());
         if self.save_store() {
             audit::log("settings.saved", "");
+            self.managers_changed(&old);
         }
     }
 
@@ -2699,6 +2752,17 @@ impl App {
         }
         self.menu_open = false;
         self.own_windows(ctx);
+        #[cfg(windows)]
+        {
+            self.app_keys(ctx);
+            if !self.focus_mode && ctx.input(|i| i.viewport().fullscreen) == Some(false) {
+                full_screen::refit(self.parent_hwnd);
+            }
+            if self.gate.is_unlocked() {
+                crate::wincover::leave_out(self.store.settings.hide_from_capture);
+            }
+            crate::wincover::set(self.parent_hwnd, !crate::vault::is_unlocked(), theme::of(ctx).locked);
+        }
         #[cfg(target_os = "macos")]
         self.mac_frame(ctx);
         #[cfg(not(target_os = "macos"))]
@@ -2746,12 +2810,7 @@ impl App {
             // The way back from a session that takes every key.
             let (m, k) = if cfg!(target_os = "macos") { (egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Escape) } else { (egui::Modifiers::CTRL | egui::Modifiers::ALT, egui::Key::Home) };
             if pressed(m, k) {
-                self.active_tab = None;
-                self.show_tree = true;
-                if self.focus_mode {
-                    self.set_focus_mode(false);
-                }
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("session-search")));
+                self.go_home(ctx);
             }
         }
         if !self.focus_mode {
@@ -2772,9 +2831,13 @@ impl App {
                 self.bottom_panel(ctx);
             }
         }
+        self.fill_shortcut(ctx);
+        let keys = self.logins.hold_keys(ctx);
         self.central(ctx, &mut actions);
+        logins::Logins::give_keys(ctx, keys);
         self.login_prompt(ctx);
         self.ask_window(ctx);
+        self.login_windows(ctx, frame);
         self.log_window(ctx);
         self.tab_log_window(ctx);
         if let Some(msg) = self.transfer.show(ctx, frame) {
@@ -2791,7 +2854,7 @@ impl App {
         }
 
         // "Connect all": the next one once no login prompt is waiting.
-        if self.prompt.is_none() && self.connect_queued() {
+        if self.prompt.is_none() && !self.logins.is_open() && self.connect_queued() {
             ctx.request_repaint();
         }
         if self.prompt.is_none() && self.queue.is_empty() {

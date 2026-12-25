@@ -283,6 +283,10 @@ pub struct Credential {
     pub name: String,
     pub username: String,
     pub domain: String,
+    /// The login in a password manager that has the password. Then none is
+    /// kept here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<crate::pw::Link>,
     /// See [`Extra`].
     #[serde(flatten)]
     pub other: Extra,
@@ -290,7 +294,7 @@ pub struct Credential {
 
 impl Default for Credential {
     fn default() -> Self {
-        Self { id: new_id(), name: "New login".into(), username: String::new(), domain: String::new(), other: Extra::new() }
+        Self { id: new_id(), name: "New login".into(), username: String::new(), domain: String::new(), link: None, other: Extra::new() }
     }
 }
 
@@ -330,8 +334,12 @@ pub struct Settings {
     pub rdp_args_via_stdin: bool,
     /// Open sessions as tabs inside the main window (false = separate windows).
     pub open_in_tabs: bool,
+    /// Leave the app's windows out of screenshots and shared screens (Windows).
+    pub hide_from_capture: bool,
     /// A double-click on the session that is on screen ends it.
     pub double_click_ends: bool,
+    /// Which password managers are used, and where they are on this computer.
+    pub managers: crate::pw::Config,
     /// See [`Extra`].
     #[serde(flatten)]
     pub other: Extra,
@@ -339,7 +347,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { rdp_engine: RdpEngine::Windows, freerdp_path: String::new(), rdp_args_via_stdin: true, open_in_tabs: true, double_click_ends: true, other: Extra::new() }
+        Self { rdp_engine: RdpEngine::Windows, freerdp_path: String::new(), rdp_args_via_stdin: true, open_in_tabs: true, double_click_ends: true, hide_from_capture: false, managers: Default::default(), other: Extra::new() }
     }
 }
 

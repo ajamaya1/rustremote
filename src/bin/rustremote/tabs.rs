@@ -5,7 +5,14 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Context, Ui, ViewportId};
+use eframe::egui::{Context, Rect, Sense, Ui, Vec2, ViewportId};
+
+use rustremote::fill::{Fill, Target};
+
+/// Why nothing is typed into a session that isn't up.
+pub const NOT_CONNECTED: &str = "This session isn't connected.";
+/// The session isn't the one the login was picked for.
+pub const LINK_CHANGED: &str = "The connection dropped in the meantime, so nothing was typed. Try again.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabStatus {
@@ -116,6 +123,32 @@ pub struct TabHost {
     pub parent_hwnd: isize,
     /// Physical pixels per egui point (for positioning native child windows).
     pub pixels_per_point: f32,
+    /// Set in full screen where the bar at the top comes and goes.
+    pub full: Option<Full>,
+}
+
+/// The session fills the screen. While the bar is there the session only moves
+/// down, past the bottom edge: another size would change the remote screen.
+#[derive(Clone, Copy, Debug)]
+pub struct Full {
+    /// The whole screen, in points.
+    pub size: Vec2,
+    /// The bar is there now, and the session's own buttons belong below it.
+    pub bar: bool,
+}
+
+impl TabHost {
+    /// Show the session's own buttons above it?
+    pub fn tools(&self) -> bool {
+        self.full.is_none_or(|f| f.bar)
+    }
+
+    /// Takes the place of the session itself: what is left, or a whole screen.
+    pub fn area(&self, ui: &mut Ui) -> Rect {
+        let left = ui.available_rect_before_wrap();
+        ui.allocate_rect(left, Sense::hover());
+        self.full.map_or(left, |f| Rect::from_min_size(left.min, f.size))
+    }
 }
 
 pub trait TabSession {
@@ -134,6 +167,16 @@ pub trait TabSession {
     fn status(&self) -> TabStatus;
     /// Ends the connection. The tab may still be shown afterwards with Closed status.
     fn disconnect(&mut self);
+    /// Whether a login can be typed into this session right now, and how. The
+    /// error says why not, in the user's words.
+    fn fill_target(&mut self) -> Result<Target, String> {
+        Err("This kind of session can't be filled in from here.".into())
+    }
+    /// Types a login into this session: all of it, or nothing and an error.
+    /// Refuses unless `fill_target` still gives this `link`.
+    fn type_login(&mut self, _: Fill, _link: u64) -> Result<(), String> {
+        self.fill_target().map(|_| ())
+    }
     /// A word about the connection to show beside its state, e.g. "Live video".
     fn note(&self) -> Option<&'static str> {
         None

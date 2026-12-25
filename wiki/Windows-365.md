@@ -15,6 +15,8 @@ A kept sign-in is stored by Microsoft Edge (Mac: by macOS), **outside** the vaul
 
 **Back**, **Load the page again** and **My Cloud PCs**. The site you're on is always shown. If signing in opens an extra window, it is hidden when you switch tabs or the vault locks.
 
+On Windows, calls and files work as in Microsoft Edge: the page asks before it uses your microphone or camera. Your location, notifications and links to other programs are blocked.
+
 ## Not on a Mac
 
 The Mac page uses Apple's WebKit, the engine of Safari.

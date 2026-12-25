@@ -1,7 +1,7 @@
 //! The system's own ssh logs in with a key that only exists in memory, at a
 //! server inside the test. Everything stays on this computer.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,8 +66,7 @@ fn ssh(s: &Session, user: &str, agent: &Agent) -> (String, String) {
     let c = ResolvedCreds { username: user.into(), domain: String::new(), password: String::new() };
     let mut args = launch::ssh_args(s, &c);
     agent.fit(&mut args);
-    let mut run = Command::new(launch::find_ssh().unwrap());
-    launch::no_console(&mut run);
+    let mut run = launch::unseen(launch::find_ssh().unwrap());
     let out = run.args(&args).stdin(Stdio::null()).output().unwrap();
     (String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into())
 }

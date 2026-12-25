@@ -148,11 +148,6 @@ impl Shared {
     fn is_main(&self, v: &WKWebView) -> bool {
         self.view.borrow().as_ref().is_some_and(|m| std::ptr::eq::<WKWebView>(&***m, v))
     }
-    fn say(&self, text: impl Into<String>) {
-        let text = text.into();
-        self.log(text.clone());
-        *self.notice.borrow_mut() = Some(text);
-    }
 
     /// Sign-in windows go with their tab: on top of it, or out of sight.
     fn show_popups(&self, on: bool) {
@@ -208,8 +203,6 @@ fn is_attachment(r: &NSURLResponse) -> bool {
     header.is_some_and(|h| h.to_string().trim_start().to_ascii_lowercase().starts_with("attachment"))
 }
 
-const NO_DOWNLOADS: &str = "A download was blocked: files can't be saved from this tab.";
-
 define_class!(
     // SAFETY: NSObject has no rules for subclasses, and there is no Drop.
     #[unsafe(super(NSObject))]
@@ -229,9 +222,9 @@ define_class!(
             let mut ok = false;
             if let Some(sh) = self.ivars().upgrade().filter(|s| !s.closed.get()) {
                 if download {
-                    sh.say(NO_DOWNLOADS);
+                    sh.say(rules::NO_DOWNLOADS);
                 } else if main == Some(true) && !allowed(&url) {
-                    sh.say("Blocked a page that isn't encrypted (https).");
+                    sh.say(rules::NOT_ENCRYPTED);
                 } else {
                     ok = true; // no frame: a new window, see `new_window` below
                 }
@@ -244,7 +237,7 @@ define_class!(
             // SAFETY: plain reads of a live object.
             let ok = unsafe { answer.canShowMIMEType() && !is_attachment(&answer.response()) };
             if let (false, Some(sh)) = (ok, self.ivars().upgrade()) {
-                sh.say(NO_DOWNLOADS);
+                sh.say(rules::NO_DOWNLOADS);
             }
             decide.call((if ok { WKNavigationResponsePolicy::Allow } else { WKNavigationResponsePolicy::Cancel },));
         }
@@ -306,7 +299,7 @@ define_class!(
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
         fn no_camera(&self, _view: &WKWebView, _from: &WKSecurityOrigin, _frame: &WKFrameInfo, _what: WKMediaCaptureType, decide: &DynBlock<dyn Fn(WKPermissionDecision)>) {
             if let Some(sh) = self.ivars().upgrade() {
-                sh.say("The microphone and camera can't be used in this tab.");
+                sh.say(rules::NO_CAMERA);
             }
             decide.call((WKPermissionDecision::Deny,));
         }
@@ -314,7 +307,7 @@ define_class!(
         #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
         fn no_uploads(&self, _view: &WKWebView, _what: &WKOpenPanelParameters, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>) {
             if let Some(sh) = self.ivars().upgrade() {
-                sh.say("Files can't be sent from this tab.");
+                sh.say(rules::NO_UPLOADS);
             }
             done.call((std::ptr::null_mut(),));
         }
@@ -365,7 +358,7 @@ impl Guard {
             let (w, h) = (features.width(), features.height());
             match new_window(&url, w.is_some() || h.is_some()) {
                 NewWindow::Block => {
-                    sh.say("Blocked a window that isn't encrypted (https).");
+                    sh.say(rules::NOT_ENCRYPTED_WINDOW);
                     None
                 }
                 NewWindow::ThisTab => {

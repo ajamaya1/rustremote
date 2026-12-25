@@ -895,8 +895,9 @@ impl Vault {
 
     fn export_under(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
         let store = Store { settings: Default::default(), ..self.store.clone() };
-        // The keys for sync stay out: they are for the owner's own devices.
-        let secrets = self.secrets().filter(|(k, _)| with_passwords && *k != SYNC_KEY).collect();
+        // The keys for sync are for the owner's own devices, and the password of
+        // a KeePass file is for this computer only.
+        let secrets = self.secrets().filter(|(k, _)| with_passwords && (k.starts_with("session:") || k.starts_with("credential:"))).collect();
         let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None, other: &Extra::new() };
         secret_json(&p)
     }
