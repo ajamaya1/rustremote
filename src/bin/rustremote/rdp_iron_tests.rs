@@ -2,15 +2,18 @@
 //! a throwaway certificate and password.
 
 use super::*;
-use crate::store::Protocol;
+use crate::audit;
+use crate::store::{Protocol, RdpOptions};
 use ironrdp::connector::DesktopSize;
+use ironrdp::displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp::pdu::input::fast_path::KeyboardFlags;
 use ironrdp::pdu::rdp::capability_sets::server_codecs_capabilities;
 use ironrdp::server::{
-    BitmapUpdate, Credentials, DisplayContext, DisplayUpdate, KeyboardEvent, MouseEvent, PixelFormat, RdpServer, RdpServerDisplay,
+    GfxServerFactory,     BitmapUpdate, Credentials, DisplayContext, DisplayUpdate, KeyboardEvent, MouseEvent, PixelFormat, RdpServer, RdpServerDisplay,
     RdpServerDisplayUpdates, RdpServerInputHandler, ServerResult, TlsIdentityCtx,
 };
 use std::num::{NonZeroU16, NonZeroUsize};
+use std::path::{Path, PathBuf};
 
 // ------------------------------------------------------------- keyboard --
 
@@ -98,11 +101,39 @@ fn sizes_and_screen_updates() {
     assert_eq!(remote_size(Vec2::new(10.0, 99999.0), 1.0, false), (200, 8192, 100));
     let mut s = Screen::default();
     s.update(4, 3, 0, 0, 4, 3, &[1; 12]);
-    s.damage = None;
-    s.update(4, 3, 1, 1, 2, 1, &[7, 8]);
-    assert_eq!((s.damage, s.px[5], s.px[6], s.px[7]), (Some((1, 1, 3, 2)), 7, 8, 1));
+    assert_eq!(s.take_damage(), [(0, 0, 4, 3)]);
+    s.update(4, 3, 1, 1, 2, 1, &[7, 0x102030]);
+    assert_eq!((s.px[5], s.px[6], s.px[7]), ([0, 0, 7, 255], [0x10, 0x20, 0x30, 255], [0, 0, 1, 255]));
+    assert_eq!(s.take_damage(), [(1, 1, 3, 2)]);
     s.update(4, 3, 3, 1, 2, 1, &[9, 9]); // outside: ignored
-    assert_eq!(s.px[7], 1);
+    assert_eq!(s.px[7], [0, 0, 1, 255]);
+    assert!(s.take_damage().is_empty());
+    let img = screen_image(&s, (1, 1, 3, 2), 1);
+    assert_eq!((img.size, img.pixels), ([2, 1], vec![Color32::from_rgb(0, 0, 7), Color32::from_rgb(0x10, 0x20, 0x30)]));
+    assert_eq!(screen_image(&s, (0, 0, 4, 3), 3).size, [2, 1]);
+}
+
+#[test]
+fn changes_far_apart_stay_apart() {
+    let mut s = Screen::default();
+    let px = vec![5; 1000 * 1000];
+    s.update(1000, 1000, 0, 0, 1000, 1000, &px);
+    s.take_damage();
+    s.update(1000, 1000, 0, 0, 10, 10, &px);
+    s.update(1000, 1000, 990, 990, 10, 10, &px);
+    s.update(1000, 1000, 0, 10, 10, 10, &px); // next to the first
+    let mut d = s.take_damage();
+    d.sort();
+    assert_eq!(d, [(0, 0, 10, 20), (990, 990, 1000, 1000)]);
+    // Many small ones: every one is covered, by a short list.
+    for i in 0..300 {
+        s.update(1000, 1000, i * 37 % 990, i * 91 % 990, 5, 5, &px);
+    }
+    let d = s.take_damage();
+    assert!(d.len() <= 16);
+    for (x, y) in (0..300).map(|i| (i * 37 % 990, i * 91 % 990)) {
+        assert!(d.iter().any(|a| a.0 <= x && a.1 <= y && a.2 >= x + 5 && a.3 >= y + 5), "{x} {y}");
+    }
 }
 
 #[test]
@@ -126,10 +157,14 @@ const H: u16 = 480;
 /// What the test server shows, as 0x00RRGGBB.
 const COLOR: u32 = 0x2266CC;
 
+type Asked = (u32, u32, Option<u32>);
+
 #[derive(Clone, Default)]
 struct Pc {
     keys: Arc<Mutex<Vec<String>>>,
     mouse: Arc<Mutex<Vec<String>>>,
+    /// Sizes the client asked for while connected: width, height, scale.
+    asked: Arc<Mutex<Vec<Asked>>>,
 }
 impl RdpServerInputHandler for Pc {
     fn keyboard(&mut self, e: KeyboardEvent) {
@@ -139,31 +174,48 @@ impl RdpServerInputHandler for Pc {
         lock(&self.mouse).push(format!("{e:?}"));
     }
 }
-struct Frames;
+/// The pictures; the PC's own size, or the one asked for last.
+struct Frames(Pc, (u16, u16));
 #[async_trait::async_trait]
 impl RdpServerDisplayUpdates for Frames {
     async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
         tokio::time::sleep(Duration::from_millis(50)).await;
+        let size = self.0.now();
+        if size != self.1 {
+            self.1 = size;
+            return Ok(Some(DisplayUpdate::Resize(DesktopSize { width: size.0, height: size.1 })));
+        }
         let [_, r, g, b] = COLOR.to_be_bytes();
-        let data = [b, g, r, 255].repeat(W as usize * H as usize);
+        let data = [b, g, r, 255].repeat(size.0 as usize * size.1 as usize);
         Ok(Some(DisplayUpdate::Bitmap(BitmapUpdate {
             x: 0,
             y: 0,
-            width: NonZeroU16::new(W).unwrap(),
-            height: NonZeroU16::new(H).unwrap(),
+            width: NonZeroU16::new(size.0).unwrap(),
+            height: NonZeroU16::new(size.1).unwrap(),
             format: PixelFormat::BgrA32,
             data: data.into(),
-            stride: NonZeroUsize::new(W as usize * 4).unwrap(),
+            stride: NonZeroUsize::new(size.0 as usize * 4).unwrap(),
         })))
     }
 }
 #[async_trait::async_trait]
 impl RdpServerDisplay for Pc {
     async fn size(&mut self) -> DesktopSize {
-        DesktopSize { width: W, height: H }
+        let (width, height) = self.now();
+        DesktopSize { width, height }
     }
     async fn updates(&mut self, _: DisplayContext) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
-        Ok(Box::new(Frames))
+        Ok(Box::new(Frames(self.clone(), self.now())))
+    }
+    fn request_layout(&mut self, layout: DisplayControlMonitorLayout) {
+        let m = &layout.monitors()[0];
+        let (w, h) = m.dimensions();
+        lock(&self.asked).push((w, h, m.desktop_scale_factor()));
+    }
+}
+impl Pc {
+    fn now(&self) -> (u16, u16) {
+        lock(&self.asked).last().map_or((W, H), |a| (a.0 as u16, a.1 as u16))
     }
 }
 
@@ -203,8 +255,20 @@ impl TestServer {
 
     /// `nla`: with Network Level Authentication, else TLS only.
     fn start_with(port: u16, cert: &(PathBuf, PathBuf), password: &str, pc: &Pc, nla: bool) -> Self {
+        Self::run(port, cert, password, pc.clone(), pc.clone(), None, nla)
+    }
+
+    fn run(
+        port: u16,
+        cert: &(PathBuf, PathBuf),
+        password: &str,
+        input: Pc,
+        display: impl RdpServerDisplay + 'static,
+        gfx: Option<Box<dyn GfxServerFactory>>,
+        nla: bool,
+    ) -> Self {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let (cert, pc, password) = (cert.clone(), pc.clone(), password.to_string());
+        let (cert, password) = (cert.clone(), password.to_string());
         let thread = std::thread::Builder::new()
             .stack_size(8 << 20)
             .spawn(move || {
@@ -216,8 +280,9 @@ impl TestServer {
                     let builder = RdpServer::builder().with_addr(([127, 0, 0, 1], port));
                     let builder = if nla { builder.with_hybrid(acceptor, id.pub_key) } else { builder.with_tls(acceptor) };
                     let mut server = builder
-                        .with_input_handler(pc.clone())
-                        .with_display_handler(pc)
+                        .with_input_handler(input)
+                        .with_display_handler(display)
+                        .with_gfx_factory(gfx)
                         // RemoteFX, as real Windows PCs use; not the server library's own codecs.
                         .with_bitmap_codecs(server_codecs_capabilities(&["remotefx:on", "qoi:off", "qoiz:off"]).unwrap())
                         .build();
@@ -259,10 +324,15 @@ fn tab(port: u16, user: &str, password: &str, known: &Path, f: impl FnOnce(&mut 
 }
 
 fn frame(ctx: &Context, t: &mut RdpTab, events: Vec<Event>) {
-    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 560.0));
-    let raw = egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() };
+    frame_at(ctx, t, events, Vec2::new(700.0, 560.0), 1.0);
+}
+
+fn frame_at(ctx: &Context, t: &mut RdpTab, events: Vec<Event>, size: Vec2, ppp: f32) {
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let mut raw = egui::RawInput { screen_rect: Some(screen), events, focused: true, max_texture_side: Some(16384), ..Default::default() };
+    raw.viewports.entry(raw.viewport_id).or_default().native_pixels_per_point = Some(ppp);
     let _ = ctx.run(raw, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: 1.0 }));
+        egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: ppp }));
     });
 }
 
@@ -280,7 +350,7 @@ fn until(ctx: &Context, t: &mut RdpTab, answer: Option<Answer>, what: &str, mut 
             return;
         }
         if began.elapsed() > Duration::from_secs(20) {
-            let seen = t.sh.as_ref().map(|s| lock(&s.screen)).map(|s| (s.w, s.h, s.px.iter().copied().find(|p| *p != 0)));
+            let seen = t.sh.as_ref().map(|s| lock(&s.screen)).map(|s| (s.w, s.h, s.px.iter().copied().find(|p| *p != [0, 0, 0, 255])));
             panic!("waiting for {what}: {:?} {:#?} screen {seen:x?}", t.status(), t.log());
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -295,8 +365,10 @@ fn closed(t: &RdpTab) -> bool {
 }
 fn shows_color(t: &RdpTab) -> bool {
     let sc = lock(&t.sh.as_ref().unwrap().screen);
-    let near = |p: u32| p.to_be_bytes().iter().zip(COLOR.to_be_bytes()).all(|(a, b)| a.abs_diff(b) < 10);
     sc.w == W as usize && sc.h == H as usize && near(sc.px[sc.w * 100 + 100]) && near(sc.px[sc.w * 400 + 600])
+}
+fn near(p: [u8; 4]) -> bool {
+    p[..3].iter().zip(&COLOR.to_be_bytes()[1..]).all(|(a, b)| a.abs_diff(*b) < 10)
 }
 
 #[test]
@@ -393,9 +465,9 @@ fn hostile_screen_sizes_are_ignored() {
     s.update(65535, 65535, 0, 0, 1, 1, &[1]);
     s.update(4, 4, 3, 0, 2, 1, &[1, 1]);
     s.update(4, 4, 0, 0, 4, 4, &[1]);
-    assert!((s.w, s.h) == (0, 0) && s.damage.is_none());
+    assert!((s.w, s.h) == (0, 0) && s.take_damage().is_empty());
     s.update(4, 4, 3, 3, 1, 1, &[7]);
-    assert_eq!(s.px[15], 7);
+    assert_eq!(s.px[15], [0, 0, 7, 255]);
 }
 
 #[test]
@@ -451,3 +523,59 @@ fn a_tls_only_server_is_refused_unless_allowed() {
     t.params.as_mut().unwrap().allow_no_nla = true;
     until(&ctx, &mut t, None, "the allowed connection", |t| t.status() == TabStatus::Connected);
 }
+
+/// The window's size on a Retina screen reaches the PC, with its scale, and the
+/// PC's new picture arrives without connecting again.
+#[test]
+fn the_remote_screen_follows_the_window() {
+    let d = temp_dir();
+    let cert = make_cert(&d.0, "a");
+    let password = crate::store::new_id();
+    let (port, pc, ctx) = (free_port(), Pc::default(), Context::default());
+    let _server = TestServer::start(port, &cert, &password, &pc);
+    let mut t = tab(port, "tester", &password, &d.0.join("known.txt"), |o| o.ignore_cert = true);
+    until(&ctx, &mut t, None, "the picture", shows_color);
+    let began = Instant::now();
+    loop {
+        frame_at(&ctx, &mut t, vec![], Vec2::new(900.0, 650.0), 2.0);
+        let sc = lock(&t.sh.as_ref().unwrap().screen);
+        if sc.w > 1700 && near(sc.px[sc.w * 1000 + 1500]) {
+            break;
+        }
+        drop(sc);
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?} {:#?} {:?}", t.status(), t.log(), lock(&pc.asked));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let asked = lock(&pc.asked).clone();
+    let (w, h, scale) = asked[asked.len() - 1];
+    assert!((1700..1800).contains(&w) && (1200..1300).contains(&h) && scale == Some(200), "{asked:?}");
+    assert!(!t.log().join("\n").contains("reconnecting"), "{:#?}", t.log());
+}
+
+/// Two small changes in opposite corners: one box around both, against each on its own.
+/// cargo test --release -- --ignored --nocapture corners_speed
+#[test]
+#[ignore = "measures"]
+fn corners_speed() {
+    let (w, h) = (3840, 2160);
+    let mut s = Screen::default();
+    s.update(w, h, 0, 0, w, h, &vec![0x102030; w * h]);
+    s.take_damage();
+    let small = vec![7; 200 * 40];
+    s.update(w, h, 0, 0, 200, 40, &small);
+    s.update(w, h, w - 200, h - 40, 200, 40, &small);
+    let parts = s.take_damage();
+    for (what, areas) in [("one box", vec![(0, 0, w, h)]), ("apart", parts)] {
+        let t = Instant::now();
+        for _ in 0..50 {
+            for a in &areas {
+                std::hint::black_box(screen_image(&s, *a, 1));
+            }
+        }
+        println!("{what}: {:.3} ms to copy", t.elapsed().as_secs_f64() * 1000.0 / 50.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[path = "rdp_gfx_tests.rs"]
+mod gfx;

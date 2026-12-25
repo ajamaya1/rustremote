@@ -2618,12 +2618,15 @@ dependencies = [
  "ironrdp-cliprdr",
  "ironrdp-connector",
  "ironrdp-core",
+ "ironrdp-displaycontrol",
+ "ironrdp-dvc",
  "ironrdp-graphics",
  "ironrdp-input",
  "ironrdp-mstsgu",
  "ironrdp-pdu",
  "ironrdp-server",
  "ironrdp-session",
+ "ironrdp-svc",
 ]
 
 [[package]]
@@ -3177,6 +3180,7 @@ dependencies = [
  "ironrdp-displaycontrol",
  "ironrdp-dvc",
  "ironrdp-echo",
+ "ironrdp-egfx",
  "ironrdp-error",
  "ironrdp-graphics",
  "ironrdp-pdu",
@@ -5354,6 +5358,8 @@ dependencies = [
  "hmac 0.12.1",
  "ironrdp",
  "ironrdp-cliprdr-native",
+ "ironrdp-egfx",
+ "ironrdp-server",
  "ironrdp-tls",
  "keyring",
  "libc",

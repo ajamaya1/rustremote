@@ -504,6 +504,10 @@ impl App {
                             i
                         }
                         None => {
+                            // On Windows the option is for sessions in a window of their own.
+                            if cfg!(not(windows)) && s.protocol == Protocol::Rdp && s.rdp.fullscreen {
+                                self.set_focus_mode(true);
+                            }
                             self.tabs.push(tab);
                             self.tabs.len() - 1
                         }
@@ -1490,9 +1494,7 @@ impl App {
                 if cfg!(windows) && self.store.settings.rdp_engine == RdpEngine::FreeRdp {
                     ui.checkbox(&mut r.h264, "H.264 graphics (far less data; needs FreeRDP built with H.264)");
                 }
-                if cfg!(windows) {
-                    ui.checkbox(&mut r.fullscreen, "Full screen");
-                }
+                ui.checkbox(&mut r.fullscreen, "Full screen");
                 ui.add_enabled_ui(!cfg!(windows) || !r.fullscreen, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(if cfg!(windows) { "Window size" } else { "Fixed size" });
@@ -1505,6 +1507,8 @@ impl App {
                 ui.checkbox(&mut r.dynamic_resolution, "Resize remote desktop with the window");
                 if cfg!(windows) {
                     ui.checkbox(&mut r.multimon, "Use all monitors");
+                } else {
+                    ui.weak("Using all monitors: Windows only for now.");
                 }
                 ui.checkbox(&mut r.clipboard, "Share clipboard");
                 ui.checkbox(&mut r.sound, "Play remote sound here");
