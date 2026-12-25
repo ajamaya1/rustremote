@@ -1,4 +1,3 @@
-<!-- pending: branch ipad -->
 # What's different on Windows, Mac and iPad
 
 The iPad app is still in TestFlight testing.
@@ -12,7 +11,7 @@ The iPad app is still in TestFlight testing.
 | Live video from a Mac | Yes, with a suitable graphics card or HEVC Video Extensions | Yes, with Apple silicon | Where the iPad can show it |
 | Windows 365 | Yes | Yes, without passkeys, microphone, camera and files | Like the Mac |
 | Use all monitors (RDP) | Yes | No | No |
-| Quick connect | Yes | Yes | No |
+| Quick connect | Yes | Yes | Yes |
 | Shared logins | Yes | Yes | Yes |
 | Fill login, 1Password, KeePass | Yes | Yes | No |
 | Tailscale list | From the Tailscale app | From the Tailscale app | Sign in once in LabCommander |

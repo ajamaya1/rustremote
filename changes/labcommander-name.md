@@ -1,6 +1,0 @@
-- **RustRemote is now called LabCommander.** Same app: your sessions, passwords and settings stay as they are.
-- Click **Check for updates** in RustRemote to get it. Every download is also posted under the old name, because older versions look for that.
-- RustRemote 0.6.8 on Windows finds the update but can't install it ("unexpected characters in a file path"). Download the LabCommander `.msi` and open it, once.
-- Windows: the Start menu and Installed apps say LabCommander. A pin on the taskbar keeps working, but may show the old name until you pin it again.
-- Mac: the app shows as LabCommander. After an update its folder on disk stays `RustRemote.app`, so a Dock pin keeps working.
-- The data folder, keychain and Credential Manager entries, policies and `rustremote.exe` keep the old name on purpose, so nothing gets lost.

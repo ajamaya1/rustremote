@@ -1,4 +1,0 @@
-- iPad: company rules now work. Your organisation sets them with device management (managed app configuration), with the same names as on a Mac.
-- iPad: what a rule turns off is greyed out with "Your organization's policy doesn't allow this.", and Settings lists the rules in force.
-- iPad: with password saving turned off, passwords and SSH keys saved earlier are no longer used.
-- iPad: Settings now lists honestly what is not on iPad yet.

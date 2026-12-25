@@ -1,6 +1,0 @@
-- iPad: change your master password, make new recovery codes, and always ask for Face ID or Touch ID, as on a computer.
-- iPad: export to the same encrypted file as on Windows and Mac. Importing first shows what will be added, what differs and what stays.
-- iPad: SSH keys saved on an iPad travel along in an export.
-- iPad: see the security log in Settings.
-- iPad: the vault is left out of the iPad's backups unless you turn that on in Settings.
-- iPad: typing and mouse use now also count as using the app, so it no longer locks while you type.

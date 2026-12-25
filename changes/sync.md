@@ -1,9 +1,0 @@
-- Your devices: set up sessions and logins once and have them on every computer (Settings > Your devices). They pass changes directly to each other over Tailscale, encrypted. No account, and off until you turn it on.
-- A new device is added with an 8-digit code. A lost one can be removed; change the passwords it had.
-- A computer that is always on passes changes along while the app is open there, also with a locked vault.
-- Bring back what was deleted in the last 30 days, an earlier version of a session or login, or everything as it was on an earlier day.
-- Folders, their logins, favorites and links to 1Password or KeePass go along. SSH key files, extra command options, window sizes, passkeys, lock settings and remembered keys of computers stay on each device.
-- SSH keys can be kept in the vault, for a session or a login: add a key file, or make a new key. They go along too, so an SSH session works on every computer without a key file.
-- Any of your devices can remove the others.
-- A company rule against saving passwords or against exports also blocks this.
-- Fixed: an older version no longer deletes settings that a newer version added when it saves the vault, and passes them on untouched when syncing.
