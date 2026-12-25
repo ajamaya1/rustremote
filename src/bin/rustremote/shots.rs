@@ -154,6 +154,9 @@ impl TabSession for Fake {
     fn note(&self) -> Option<&'static str> {
         self.1
     }
+    fn fill_target(&mut self) -> Result<rustremote::fill::Target, String> {
+        Ok(rustremote::fill::Target { link: 1, way: rustremote::fill::Way::Characters, asks: true })
+    }
     fn disconnect(&mut self) {}
 }
 
@@ -299,6 +302,16 @@ impl Studio {
     }
 }
 
+/// A session to type into, and a password manager that isn't one.
+fn fill_scene(s: &mut Studio, slow: Option<Duration>) {
+    use logins::tests::{item, login, pretend, Script};
+    let items = vec![item("Domain admin", "alex.admin", "IT"), item("Router", "admin", "Home"), item("Build server", "deploy", "IT")];
+    s.app.store.credentials[0].link = Some(items[0].link.clone());
+    pretend(&mut s.app, Script { items, login: Some(login("alex", "made-up")), slow: slow.unwrap_or_default(), ..Default::default() });
+    s.open("Office PC", TabStatus::Connected, None);
+    s.app.active_tab = Some(0);
+}
+
 type Scene = (&'static str, f32, fn(&mut Studio));
 
 const TALL: f32 = 1500.0;
@@ -395,6 +408,37 @@ const SCENES: &[Scene] = &[
     ("login", 760.0, |s| {
         s.pick("Media PC");
         let m = s.app.edit_session.clone().unwrap();
+        s.app.connect(m);
+    }),
+    ("fill", 760.0, |s| {
+        fill_scene(s, None);
+        s.app.toggle_fill(0);
+        s.frame(vec![]);
+        let at = s.find("Show logins from 1Password");
+        s.click(at, egui::PointerButton::Primary);
+        std::thread::sleep(Duration::from_millis(100));
+    }),
+    ("fill-asks", 760.0, |s| {
+        fill_scene(s, Some(Duration::from_secs(5)));
+        let at = s.find("Fill login");
+        s.click(at, egui::PointerButton::Primary);
+        let at = s.find("Work login");
+        s.click(at, egui::PointerButton::Primary);
+        let at = s.find("Type the password");
+        s.click(at, egui::PointerButton::Primary);
+    }),
+    ("linked-login", 760.0, |s| {
+        fill_scene(s, None);
+        s.app.tabs.clear();
+        s.app.active_tab = None;
+        let id = s.app.store.credentials[0].id.clone();
+        s.app.select(Selection::Credential(id));
+    }),
+    ("connect-linked", 760.0, |s| {
+        fill_scene(s, Some(Duration::from_secs(5)));
+        s.pick("Office PC");
+        let m = s.app.edit_session.clone().unwrap();
+        s.app.tabs.clear();
         s.app.connect(m);
     }),
     ("export", 760.0, |s| {

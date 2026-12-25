@@ -40,6 +40,55 @@ impl Kind {
     }
 }
 
+/// What to do when 1Password's program finds no account.
+pub const TURN_ON_1PASSWORD: &str = if cfg!(windows) {
+    "Open 1Password and unlock it. In its Settings, turn on Security > \"Unlock using Windows Hello\" and Developer > \"Integrate with 1Password CLI\". Then try again."
+} else {
+    "Open 1Password and unlock it. In its Settings, turn on Security > \"Touch ID\" and Developer > \"Integrate with 1Password CLI\". Then try again."
+};
+
+/// Which managers are used, and where they are on this computer.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub one_password: bool,
+    /// The chosen account's id, for people with more than one.
+    pub account: String,
+    pub keepass: String,
+    pub key_file: String,
+}
+
+impl Config {
+    pub fn on(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::OnePassword => self.one_password,
+            Kind::KeePass => !self.keepass.trim().is_empty(),
+        }
+    }
+
+    /// Nothing changed that matters to this manager.
+    pub fn same(&self, other: &Self, kind: Kind) -> bool {
+        match kind {
+            Kind::OnePassword => self.account == other.account,
+            Kind::KeePass => (&self.keepass, &self.key_file) == (&other.keepass, &other.key_file),
+        }
+    }
+
+    /// None if it doesn't exist on this kind of computer.
+    pub fn manager(&self, kind: Kind) -> Option<Manager> {
+        match kind {
+            #[cfg(any(windows, target_os = "macos"))]
+            Kind::OnePassword => Some(Manager::new(onepassword::OnePassword::new(&self.account))),
+            #[cfg(not(any(windows, target_os = "macos")))]
+            Kind::OnePassword => None,
+            Kind::KeePass => {
+                let key = Some(self.key_file.trim()).filter(|k| !k.is_empty()).map(Into::into);
+                Some(Manager::new(keepass::KeePassFile::new(self.keepass.trim().into(), key)))
+            }
+        }
+    }
+}
+
 /// Which login in which manager. Saved in the vault; holds no secret.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]

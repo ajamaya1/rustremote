@@ -21,6 +21,8 @@ pub struct Policies {
     pub no_clipboard: bool,
     pub no_public_vnc: bool,
     pub no_saved_passwords: bool,
+    /// No password managers, and no typing of saved logins into sessions.
+    pub no_password_managers: bool,
     pub no_legacy_ssh: bool,
     pub no_export: bool,
     pub no_update_check: bool,
@@ -37,6 +39,7 @@ impl Policies {
             no_clipboard: on("DisableClipboard"),
             no_public_vnc: on("BlockPublicVnc"),
             no_saved_passwords: on("DisablePasswordSaving"),
+            no_password_managers: on("DisablePasswordManagers"),
             no_legacy_ssh: on("BlockLegacySsh"),
             no_export: on("DisableExport"),
             no_update_check: on("DisableUpdateCheck"),

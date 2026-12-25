@@ -4,12 +4,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::{clean, run, signed, Item, Link, Login, Problem, Provider, Result, Secret, Stop, Want};
+use super::{clean, run, TURN_ON_1PASSWORD as TURN_ON, signed, Item, Link, Login, Problem, Provider, Result, Secret, Stop, Want};
 
 /// Who signs it (from 1Password's documentation).
 const MAKERS: &[&str] = if cfg!(windows) { &["Agilebits", "AgileBits Inc."] } else { &["2BUA8C4S2C"] };
@@ -17,11 +16,6 @@ const MAKERS: &[&str] = if cfg!(windows) { &["Agilebits", "AgileBits Inc."] } el
 const LIST: usize = 32 << 20;
 const ONE: usize = 256 << 10;
 
-pub const TURN_ON: &str = if cfg!(windows) {
-    "Open 1Password and unlock it. In its Settings, turn on Security > \"Unlock using Windows Hello\" and Developer > \"Integrate with 1Password CLI\". Then try again."
-} else {
-    "Open 1Password and unlock it. In its Settings, turn on Security > \"Touch ID\" and Developer > \"Integrate with 1Password CLI\". Then try again."
-};
 const GET: &str = "Install \"1Password CLI\" from 1Password's website (1password.com/downloads/command-line), then try again.";
 
 /// The places its installers use. Not the PATH: anybody can put a program
@@ -299,13 +293,6 @@ impl Provider for OnePassword {
     }
 
     fn lock(&mut self) {} // nothing is kept here; 1Password locks itself
-}
-
-/// Whether 1Password's program was there when the app first asked; for showing
-/// or hiding things, without looking at the disk on every repaint.
-pub fn seems_there() -> bool {
-    static THERE: OnceLock<bool> = OnceLock::new();
-    *THERE.get_or_init(|| places().iter().any(|p| p.exists()))
 }
 
 #[cfg(test)]

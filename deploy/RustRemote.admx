@@ -26,6 +26,10 @@
       <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
       <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
     </policy>
+    <policy name="DisablePasswordManagers" class="Both" displayName="$(string.DisablePasswordManagers)" explainText="$(string.DisablePasswordManagers_Help)" key="Software\Policies\RustRemote" valueName="DisablePasswordManagers">
+      <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
+      <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>
+    </policy>
     <policy name="RequireValidRdpCertificate" class="Both" displayName="$(string.RequireValidRdpCertificate)" explainText="$(string.RequireValidRdpCertificate_Help)" key="Software\Policies\RustRemote" valueName="RequireValidRdpCertificate">
       <parentCategory ref="RustRemote" /><supportedOn ref="SUPPORTED_RustRemote" />
       <enabledValue><decimal value="1" /></enabledValue><disabledValue><decimal value="0" /></disabledValue>

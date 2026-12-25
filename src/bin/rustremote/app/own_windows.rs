@@ -16,8 +16,9 @@ use eframe::egui::{self, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportI
 
 use super::{address, App, OpenTab, SHORT};
 use crate::store::{Protocol, Session};
-use crate::tabs::{no_more_turns, take_turn, TabHost, TabSession, TabStatus, BEAT};
+use crate::tabs::{no_more_turns, take_turn, TabHost, TabSession, TabStatus, BEAT, NOT_CONNECTED};
 use crate::theme::{self, Button, Icon, Kind, NAME};
+use rustremote::fill::{Fill, Target};
 
 /// A window not drawn for this long is minimised or fully covered.
 const UNSEEN: Duration = Duration::from_millis(1500);
@@ -40,6 +41,8 @@ enum Ask {
     BackToTab,
     Reconnect,
     ReconnectAs,
+    /// The box to pick a login opens in the main window.
+    Fill,
     MainWindow,
 }
 
@@ -101,6 +104,10 @@ pub(super) fn last_used() -> Option<Duration> {
     WINDOWS.with_borrow_mut(|w| w.used.take()).map(|t| t.elapsed())
 }
 
+fn can_fill() -> bool {
+    !rustremote::policy::get().no_password_managers
+}
+
 /// The session's window that has the keyboard, for the Mac's menu bar.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn with_keyboard() -> Option<ViewportId> {
@@ -141,6 +148,12 @@ impl TabSession for InWindow {
         if let Some(t) = &mut self.1.borrow_mut().inner {
             t.disconnect();
         }
+    }
+    fn fill_target(&mut self) -> Result<Target, String> {
+        self.1.borrow_mut().inner.as_mut().map_or(Err(NOT_CONNECTED.into()), |t| t.fill_target())
+    }
+    fn type_login(&mut self, fill: Fill, link: u64) -> Result<(), String> {
+        self.1.borrow_mut().inner.as_mut().map_or(Err(NOT_CONNECTED.into()), |t| t.type_login(fill, link))
     }
     fn note(&self) -> Option<&'static str> {
         self.with(|t| t.note()).flatten()
@@ -306,6 +319,9 @@ impl Own {
             if (full || !ended) && ui.add(Button::new(Kind::Quiet, name).icon(if full { Icon::Window } else { Icon::Full })).clicked() {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
             }
+            if *status == TabStatus::Connected && can_fill() && super::logins::fill_button(ui) {
+                self.ask = Some(Ask::Fill);
+            }
             if ended {
                 if theme::button(ui, Kind::Quiet, "Reconnect as…").on_hover_text("Type the username/password again").clicked() {
                     self.ask = Some(Ask::ReconnectAs);
@@ -376,6 +392,9 @@ pub(super) fn draw(ctx: &egui::Context, id: ViewportId) {
     let t = theme::of(ctx);
     let Some(mut inner) = own.inner.take() else { return };
     if crate::vault::is_unlocked() {
+        if can_fill() && super::logins::shortcut(ctx) {
+            own.ask = Some(Ask::Fill);
+        }
         let host = TabHost { parent_hwnd: own.handle(&info, ctx.pixels_per_point()), pixels_per_point: ctx.pixels_per_point() };
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.page)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -428,6 +447,10 @@ impl App {
                 // The rest needs what is in the vault.
                 Some(_) if !self.gate.is_unlocked() => {}
                 Some(Ask::BackToTab) => self.back_to_tab(i),
+                Some(Ask::Fill) => {
+                    self.raise_main();
+                    self.toggle_fill(i);
+                }
                 Some(a) => {
                     self.reconnect_tab(i, a == Ask::ReconnectAs);
                     if self.prompt.is_some() {

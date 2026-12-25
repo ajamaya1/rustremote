@@ -21,7 +21,7 @@ pub fn audit_key(key: &str) -> String {
 }
 
 fn in_vault(key: &str) -> bool {
-    key.starts_with("session:") || key.starts_with("credential:")
+    key.starts_with("session:") || key.starts_with("credential:") || key.starts_with("keepass:")
 }
 
 fn entry(key: &str) -> Result<Entry> {

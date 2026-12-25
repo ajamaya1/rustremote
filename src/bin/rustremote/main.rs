@@ -20,6 +20,7 @@ mod fill_keys;
 mod macwindow;
 mod nearby;
 mod passkey;
+mod pw_ui;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
 mod secrets;

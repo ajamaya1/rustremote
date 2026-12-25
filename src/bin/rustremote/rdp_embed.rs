@@ -1242,7 +1242,9 @@ impl TabSession for RdpTab {
     fn hidden(&mut self) {
         // Keys picked for a session that is no longer on screen are dropped.
         self.picked = None;
-        self.login = None;
+        if self.login.take().is_some() {
+            self.notice = Some("Nothing was typed: something covered the session. Try again.");
+        }
         if let Some(l) = &mut self.live {
             l.hide();
         }
