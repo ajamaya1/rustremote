@@ -2,6 +2,7 @@
 # Walks through the app in the simulator and takes pictures.
 #   run.sh <device id> <RustRemote.app> <script> <folder for pictures>
 # Commands in the script: see walk.m; and here: shot|name, dark, light, away,
+# pick|name (that file, given in $FILE), turn|side or turn|up,
 # finger (a match on the simulated Touch ID), enroll (turn that on).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -10,7 +11,7 @@ id=com.ajamaya.rustremote
 sim() { xcrun simctl "$@" 2>&1 | grep -v "^Install " || true; }
 export WALK_DIR=${TMPDIR:-/tmp}/rustremote-walk-$device
 rm -rf "$WALK_DIR"; mkdir -p "$WALK_DIR" "$pictures"
-cp "$script" "$WALK_DIR/script"; : > "$WALK_DIR/walk.log"
+cp "$script" "$WALK_DIR/script"; [ -z "${FILE:-}" ] || cp "$FILE" "$WALK_DIR/";  : > "$WALK_DIR/walk.log"
 xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.5 -fobjc-arc -dynamiclib -w \
     -framework UIKit -framework Foundation -framework CoreGraphics -o "$WALK_DIR/walk.dylib" "$here/walk.m"
 sim terminate "$device" $id >/dev/null

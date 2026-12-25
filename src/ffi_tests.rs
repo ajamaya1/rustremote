@@ -360,6 +360,19 @@ fn mac(at: &str) -> (u16, Receiver<Vec<u8>>) {
 
 /// For trying the app in the simulator: a Mac on port 5999 that says what it hears.
 #[test]
+#[ignore = "writes a file to import in the app, to the path in RR_EXPORT_TO"]
+fn an_export_to_try() {
+    let _home = home();
+    create(MASTER, FAST).unwrap();
+    for (name, kind, folder) in [("Office PC", "rdp", "Work"), ("Web server", "ssh", "Work"), ("Studio Mac", "vnc", "")] {
+        let j = json!({ "name": name, "protocol": kind, "host": "192.0.2.7", "group": folder, "username": "someone" }).to_string();
+        ok(unsafe { rr_session_save(s(&j), s("not a real password")) });
+    }
+    let file = vault::with(|v| vault::seal_export(&v.export_plain(true).unwrap(), "purple ladder", FAST).unwrap()).unwrap();
+    std::fs::write(std::env::var("RR_EXPORT_TO").unwrap(), file).unwrap();
+}
+
+#[test]
 #[ignore = "runs until it is stopped"]
 fn stand_in() {
     let (port, heard) = mac("127.0.0.1:5999");

@@ -237,6 +237,9 @@ struct ImportView: View {
                         return try Core.take(Core.with(password) { p in Core.with(code) { rr_import_open(f, p, $0) } })
                     }
                 }
+                // Empty before it goes, or iOS offers to save it in its own app.
+                (self.password, self.code) = ("", "")
+                try? await Task.sleep(for: .milliseconds(60))
                 found = try Core.decode(Found.self, body)
             } catch {
                 if (error as? Core.Failure)?.kind == .needsCode { needsCode = true }

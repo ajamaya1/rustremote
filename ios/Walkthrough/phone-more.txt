@@ -56,3 +56,38 @@ shot|more-phone-05-delete
 tap|Delete
 sleep|1.5
 shot|more-phone-06-deleted
+tap|Settings
+sleep|1.5
+shot|more-phone-07-settings
+tap|New login
+sleep|1
+shot|more-phone-08-new-login
+tap|Cancel
+sleep|1
+tap|Tailscale
+sleep|1.5
+shot|more-phone-09-tailscale
+tap|Settings
+sleep|1.5
+tap|Import from your computer
+pick|walk.rrexport
+wait|Password of the file
+tap|Password of the file
+type|purple ladder
+hide
+sleep|0.5
+shot|more-phone-10-import
+tap|Open
+wait|Add
+sleep|1
+shot|more-phone-11-found
+tap|Add
+sleep|1.5
+tap|Done
+sleep|1.5
+shot|more-phone-12-imported
+turn|side
+sleep|2
+shot|more-phone-13-side
+turn|up
+sleep|2

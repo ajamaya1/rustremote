@@ -220,6 +220,25 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         if ([what isEqualToString:@"tap"]) return touch(p, p, 0.05, 1, next);
         return touch(p, p, 0.05, 1, ^{ after(0.05, ^{ touch(p, p, 0.05, 2, next); }); });
     }
+    if ([what isEqualToString:@"pick"]) { // the choice of a file is another program's: answer for it
+        for (UIWindow *x in windows()) for (UIViewController *c = x.rootViewController; c; c = c.presentedViewController)
+            if ([c isKindOfClass:UIDocumentPickerViewController.class]) {
+                UIDocumentPickerViewController *p = (id)c;
+                id<UIDocumentPickerDelegate> d = p.delegate;
+                NSURL *file = [NSURL fileURLWithPath:[@(getenv("WALK_DIR")) stringByAppendingPathComponent:arg]];
+                [p.presentingViewController dismissViewControllerAnimated:YES completion:^{ [d documentPicker:p didPickDocumentsAtURLs:@[ file ]]; next(); }];
+                return;
+            }
+        if (tries >= 50) return say(@"FAILED: no choice of files");
+        return after(0.1, ^{ run(lines, at, tries + 1); });
+    }
+    if ([what isEqualToString:@"turn"]) {
+        UIInterfaceOrientationMask m = [arg isEqualToString:@"side"] ? UIInterfaceOrientationMaskLandscapeRight : UIInterfaceOrientationMaskPortrait;
+        for (UIScene *x in UIApplication.sharedApplication.connectedScenes) if ([x isKindOfClass:UIWindowScene.class])
+            [(UIWindowScene *)x requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:m]
+                errorHandler:^(NSError *e) { say([NSString stringWithFormat:@"not turned: %@", e.localizedDescription]); }];
+        return next();
+    }
     if ([what isEqualToString:@"gone"]) {
         if (!find(arg)) return next();
         if (tries >= 100) return say(@"FAILED: still there");
@@ -228,6 +247,7 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
     if ([what isEqualToString:@"type"] || [what isEqualToString:@"delete"]) {
         UIResponder *r = nil;
         for (UIWindow *x in windows().reverseObjectEnumerator) if ((r = first(x))) break;
+        if ([r isKindOfClass:UISearchBar.class]) r = ((UISearchBar *)r).searchTextField;
         if (![r conformsToProtocol:@protocol(UIKeyInput)]) return say([NSString stringWithFormat:@"FAILED: nowhere to type (%@)", r]);
         if ([what isEqualToString:@"delete"]) {
             for (int i = 0; i < arg.intValue; i++) [(id<UIKeyInput>)r deleteBackward];
