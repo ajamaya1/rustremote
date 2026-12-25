@@ -20,7 +20,7 @@ use super::srtp::u16_at;
 use super::MakeDecoder;
 use crate::decode::{check_size, Cursor};
 use crate::login::{Limit, Timed};
-use crate::net::{NetEvent, Out, Shared};
+use crate::net::{Flood, NetEvent, Out, Shared};
 use crate::rfb::{self, read_u16, read_u32, read_u8, read_vec, skip};
 
 /// The Mac announces its video within this time.
@@ -364,6 +364,7 @@ pub(super) fn serve<R: Read>(
     let mut screen = (first.0 as usize, first.1 as usize);
     let mut known = false;
     let mut shapes = Shapes::default();
+    let mut flood = Flood::new(2 * MAX_CLIPBOARD as u64);
     let started = Instant::now();
 
     let mut encodings = vec![2u8, 0];
@@ -468,7 +469,9 @@ pub(super) fn serve<R: Read>(
                 }
             }
             2 => {
-                let _ = tx.send(NetEvent::Bell);
+                if flood.bell() {
+                    let _ = tx.send(NetEvent::Bell);
+                }
             }
             3 => {
                 skip(r, 3)?;
@@ -497,7 +500,7 @@ pub(super) fn serve<R: Read>(
                 let Some((_, text)) = found.iter().find(|(name, _)| name == TEXT) else { continue };
                 if h[1] & 1 == 1 {
                     shared.send_exact(&[0x0b, 0, 0, 0, 0, 0, 0, 0]);
-                } else {
+                } else if flood.clipboard(text.len() as u64) {
                     let _ = tx.send(NetEvent::Clipboard(String::from_utf8_lossy(text).into_owned()));
                 }
             }

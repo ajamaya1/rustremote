@@ -269,6 +269,34 @@ fn a_decoder_that_takes_nothing_gets_a_limited_amount() {
     assert_eq!(units.try_iter().count(), 1);
 }
 
+/// Events wait until the window takes them.
+#[test]
+fn a_flood_of_bells_and_clipboards_is_held_back() {
+    let clips = link::clipboard(&"x".repeat(1 << 20)).repeat(100);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let shared = Arc::new(Shared::new(64, 64, tcp.try_clone().unwrap()));
+    let records = Mutex::new(Records::new(&[1; 16]));
+    let (tx, events) = channel();
+    let watch = Arc::new(Watch { ended: AtomicBool::new(false), shared: OnceLock::new(), until: Mutex::new(None) });
+    let scale = link::Scale(Arc::default());
+    let start = ((64, 64), 4, super::decoder as super::MakeDecoder);
+    let began = Instant::now();
+    let stream = [vec![2; 100_000], clips].concat();
+    assert!(link::serve(&mut &stream[..], &tcp, &records, &shared, &tx, &scale, &mut None, &watch, start).is_err());
+    let (mut bells, mut texts) = (0, 0);
+    for e in events.try_iter() {
+        match e {
+            crate::net::NetEvent::Bell => bells += 1,
+            crate::net::NetEvent::Clipboard(_) => texts += 1,
+            _ => {}
+        }
+    }
+    let windows = began.elapsed().as_secs() + 1;
+    assert!(bells >= 1 && bells <= 10 * windows, "{bells} in {windows} s");
+    assert!(texts >= 1 && texts <= 20 * windows, "{texts} in {windows} s");
+}
+
 #[test]
 fn a_clipboard_of_countless_kinds_is_refused() {
     let list = |n: u32| [&n.to_be_bytes()[..], &vec![0; 16 * n as usize]].concat();
