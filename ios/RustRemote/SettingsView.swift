@@ -17,6 +17,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                ManagedSection()
                 Section("Vault") {
                     Toggle("Unlock with \(Device.unlock)", isOn: .init(get: { here != nil }, set: setPasskey))
                         .tint(Look.accent).disabled(isBusy || (here == nil && model.vault.passkeyUnavailable != nil))
@@ -46,6 +47,7 @@ struct SettingsView: View {
                             signsIn = true
                             dismiss()
                         }
+                        .managed(Managed.rules.noSavedPasswords)
                     }
                 } footer: { Text(model.tailnet.hasKey ? "Your Tailscale computers show in the list." : "Shows the computers on your Tailscale network in the list.") }
                 Section {
@@ -54,7 +56,7 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Version", value: "\(info("CFBundleShortVersionString")) (\(info("CFBundleVersion")))")
                     NavigationLink("Licences") { Licences() }
-                } footer: { Text("Not on iPad yet: Windows 365.") }
+                } footer: { Text(NotYet.sentence) }
             }
             .scrollContentBackground(.hidden).background(Look.side)
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
@@ -68,7 +70,10 @@ struct SettingsView: View {
         }
     }
 
-    private var minutes: [Int] { Array(Set([0, 1, 5, 15, 30, 60, model.vault.open?.autoLockMinutes ?? 0])).sorted() }
+    private var minutes: [Int] {
+        let max = Managed.rules.maxAutoLock
+        return Set([0, 1, 5, 15, 30, 60, max ?? 0, model.vault.open?.autoLockMinutes ?? 0]).sorted().filter { m in max.map { m >= 1 && m <= $0 } ?? true }
+    }
     private func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
 
     private func setPasskey(_ on: Bool) {
@@ -110,6 +115,7 @@ private struct LoginEditor: View {
                     TextField("Name", text: $login.name, prompt: Text("Name, such as Office")).softField()
                     TextField("User name", text: $login.username).exact().softField()
                     SecureField("Password", text: $password, prompt: Text(login.hasPassword ? "Password (saved)" : "Password")).secret().softField()
+                        .managed(Managed.rules.noSavedPasswords)
                 }
                 .padding(24)
             }
@@ -165,6 +171,9 @@ struct ImportView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if let found {
                         Text("In this file: \(count(found.sessions, "session")), \(count(found.credentials, "shared login")) and \(count(found.passwords, "password")).")
+                        if Managed.rules.noSavedPasswords, found.passwords > 0 {
+                            Text("Your organization doesn't allow saved passwords, so they are left out.")
+                        }
                         if found.existing > 0 {
                             Text(found.existing == 1 ? "One of them is here already." : "\(found.existing) of them are here already.")
                             Toggle("Replace what is here", isOn: $replace).tint(Look.accent)

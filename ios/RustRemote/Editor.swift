@@ -112,6 +112,8 @@ struct Fields: View {
     @State private var isNaming = false
     @State private var folder = ""
 
+    private var rules: Managed.Rules { Managed.rules }
+
     private var folders: [String] {
         Set(model.sessions.map(\.group) + [session.group]).subtracting([""]).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
@@ -151,7 +153,8 @@ struct Fields: View {
                 line("User name") { TextField("User name", text: $session.username, prompt: Text("Ask when connecting")).exact().softField().accessibilityLabel("User name") }
                 line("Password") {
                     HStack {
-                        SecureField("Password", text: $password, prompt: Text(session.hasPassword ? "Saved" : "Ask when connecting")).secret().accessibilityLabel("Password")
+                        SecureField("Password", text: $password, prompt: Text(session.hasPassword && !rules.noSavedPasswords ? "Saved" : "Ask when connecting")).secret().accessibilityLabel("Password")
+                            .disabled(rules.noSavedPasswords)
                         if session.hasPassword {
                             Button("Forget") {
                                 model.forgetPassword(session)
@@ -162,6 +165,7 @@ struct Fields: View {
                     }
                     .softField()
                 }
+                if rules.noSavedPasswords { note(Managed.blocked) }
             }
             if session.protocol == .ssh { keyLine }
             Divider().overlay(Look.line).padding(.vertical, 6)
@@ -195,25 +199,31 @@ struct Fields: View {
             if session.protocol == .vnc {
                 option("Live video", "For Macs with Apple silicon. Needs your Mac user name. Off: the standard mode.", $session.vnc.live)
                 option("Only watch", "Your touches and keys are not sent.", $session.vnc.viewOnly)
-                option("Share the clipboard", nil, $session.vnc.clipboard)
+                option("Share the clipboard", nil, $session.vnc.clipboard.held(rules.noClipboard, at: false)).managed(rules.noClipboard)
                 if !session.vnc.live {
                     option("Allow the old login", "For older Macs. It can't check that it really is your Mac.", $session.vnc.allowOldLogin)
                 }
-                option("Allow addresses on the internet", "Without a VPN others could read along.", $session.vnc.allowPublic)
+                option("Allow addresses on the internet", "Without a VPN others could read along.", $session.vnc.allowPublic.held(rules.noPublicVnc, at: false))
+                    .managed(rules.noPublicVnc)
             }
             if session.protocol == .rdp {
-                option("Share the clipboard", nil, $session.rdp.clipboard)
+                option("Share the clipboard", nil, $session.rdp.clipboard.held(rules.noClipboard, at: false)).managed(rules.noClipboard)
                 option("Play sound", nil, $session.rdp.sound)
                 line("Gateway") { TextField("Gateway", text: $session.rdp.gateway, prompt: Text("Only for some companies")).keyboardType(.URL).exact().softField() }
-                option("Only trusted certificates", "Never ask about a PC that can't prove who it is.", $session.rdp.strictCert)
-                option("Allow the old login", "The PC gets your password before it has proved who it is.", $session.rdp.allowNoNla)
+                option("Only trusted certificates", "Never ask about a PC that can't prove who it is.", $session.rdp.strictCert.held(rules.validRdpCertificate, at: true))
+                    .managed(rules.validRdpCertificate)
+                option("Allow the old login", "The PC gets your password before it has proved who it is.", $session.rdp.allowNoNla.held(rules.validRdpCertificate, at: false))
+                    .managed(rules.validRdpCertificate)
                 option("Admin session", nil, $session.rdp.admin)
             }
             if session.protocol == .ssh {
                 line("Jump host") { TextField("Jump host", text: $session.ssh.jumpHost, prompt: Text("name@server")).keyboardType(.URL).exact().softField() }
+                    .managed(rules.noLegacySsh && session.ssh.jumpHost.isEmpty)
+                if rules.noLegacySsh, !session.ssh.jumpHost.isEmpty { note("\(Managed.blocked) Remove the jump host to connect.") }
                 line("tmux") { TextField("tmux session", text: $session.ssh.tmuxSession, prompt: Text("Keeps your shell when you leave")).exact().softField() }
                 option("Reconnect by itself", nil, $session.ssh.autoReconnect)
-                option("Allow old, weak algorithms", "For old routers and switches.", $session.ssh.legacyAlgorithms)
+                option("Allow old, weak algorithms", "For old routers and switches.", $session.ssh.legacyAlgorithms.held(rules.noLegacySsh, at: false))
+                    .managed(rules.noLegacySsh)
                 if session.isSaved {
                     Button("Forget the server's key") { model.forgetServer(session) }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     Text("Only if you know why it changed, for example after a reinstall.").font(.footnote).foregroundStyle(Look.ink2)
@@ -235,7 +245,7 @@ struct Fields: View {
                         model.forgetKey(session)
                         session.hasKey = false
                     }
-                } else {
+                } else if !rules.noSavedPasswords {
                     // Apple's own button: it may read the clipboard without asking.
                     PasteButton(payloadType: String.self) { texts in
                         Task { @MainActor in key = texts.first ?? "" }
@@ -246,13 +256,14 @@ struct Fields: View {
             }
             .font(.callout).softField()
         }
+        if rules.noSavedPasswords { note(Managed.blocked) }
         if !session.ssh.identityFile.isEmpty, !session.hasKey, key.isEmpty {
             note("On your computer this uses a key file. To use it here, add the private key.")
         }
     }
 
     private var isPublic: Bool {
-        session.protocol == .vnc && !session.vnc.allowPublic && !Core.with(session.host) { rr_host_is_private($0) }
+        session.protocol == .vnc && (!session.vnc.allowPublic || rules.noPublicVnc) && !Core.with(session.host) { rr_host_is_private($0) }
     }
 
     private func line(_ name: String, @ViewBuilder _ field: () -> some View) -> some View {

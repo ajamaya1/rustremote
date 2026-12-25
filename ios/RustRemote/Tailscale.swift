@@ -51,6 +51,7 @@ struct TailscaleRows<Row: View>: View {
     var body: some View {
         if !model.tailnet.hasKey {
             Button("Sign in to Tailscale", action: model.signInToTailscale).foregroundStyle(Look.accentInk).frame(minHeight: 28)
+                .managed(Managed.rules.noSavedPasswords)
         } else {
             if model.isTailscaleOff, !hidesOff, !isSearching {
                 VStack(alignment: .leading, spacing: 4) {

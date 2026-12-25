@@ -220,10 +220,12 @@ final class Model {
     init() {
         Self.protectFiles()
         rr_start()
+        Managed.shared.read() // before the vault: rules count from the start
         vault = Self.readState()
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.lockWhenIdle() }
         }
+        Managed.shared.watch(self)
     }
 
     var isOpen: Bool { vault.open != nil }
