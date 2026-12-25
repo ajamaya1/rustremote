@@ -415,7 +415,7 @@ fn a_hanging_decoder_ends_the_session_quickly() {
     let sess = session::start(Link::Live(Box::new(c)), info, None).unwrap();
     let t = Instant::now();
     match sess.events.recv_timeout(Duration::from_secs(10)) {
-        Ok(Event::Closed(Some(why))) => assert!(why.contains("stopped decoding"), "{why}"),
+        Ok(Event::Closed(Some(why))) => assert!(why.contains("decoder stopped"), "{why}"),
         _ => panic!("still running after {:?}", t.elapsed()),
     }
     println!("ended after {:?}", t.elapsed());

@@ -21,14 +21,12 @@ RustRemote uses the Mac's built-in **Screen Sharing** (VNC). This works from Win
 
 **Live video (high performance).** Smooth, encrypted 60 pictures a second. It is on by default (**Live video** tick box) and needs **all** of this:
 
-- you connect from a **Windows** PC with an NVIDIA graphics card (RTX 20 series or newer),
-- the Mac has Apple silicon, macOS 14 or newer and one screen,
+- you connect from a **Mac** with Apple silicon, or from a **Windows** PC with an NVIDIA graphics card (RTX 20 series or newer),
+- the Mac you connect to has Apple silicon, macOS 14 or newer and one screen,
 - you log in with a Mac account,
-- UDP ports 5900 and 5901 are open between the two, and not used by another live session on your PC.
+- UDP ports 5900 and 5901 are open between the two, and not used by another live session on your computer. If you connect from a Mac, nobody can be viewing that Mac's own screen live over the same network at that moment. Having Screen Sharing turned on is fine.
 
 If it can't start, the tab tells you why. It does **not** switch to standard mode by itself: untick **Live video** in the session. There's no sound yet.
-
-**Mac:** when you connect from a Mac, you get the standard mode.
 
 ## Other options
 
