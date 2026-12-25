@@ -161,21 +161,28 @@ static NSString *nameOf(NSObject *o) {
     return o.accessibilityLabel ?: @"";
 }
 
-/// The one in front: the last in the topmost window that has it.
+/// Looks in what is in front first: the topmost window, and its last sheet.
 static NSObject *find(NSString *name) {
     CGRect screen = UIScreen.mainScreen.bounds;
+    NSMutableArray<UIView *> *places = [NSMutableArray array];
     for (UIWindow *w in windows().reverseObjectEnumerator) {
         if (w.hidden) continue;
+        UIViewController *front = w.rootViewController;
+        while (front.presentedViewController && !front.presentedViewController.isBeingDismissed) front = front.presentedViewController;
+        if (front.viewIfLoaded) [places addObject:front.view];
+        [places addObject:w];
+    }
+    for (UIView *place in places) {
         NSMutableArray *found = [NSMutableArray array];
-        visit(w, [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality], found);
-        NSObject *whole = nil, *part = nil;
+        visit(place, [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality], found);
+        NSObject *part = nil;
         for (NSObject *o in found) {
             CGRect f = o.accessibilityFrame;
             if (CGRectIsEmpty(f) || !CGRectContainsPoint(screen, CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)))) continue;
-            if ([nameOf(o) isEqualToString:name]) whole = o;
-            else if ([nameOf(o) hasPrefix:name]) part = o;
+            if ([nameOf(o) isEqualToString:name]) return o;
+            if (!part && [nameOf(o) hasPrefix:name]) part = o;
         }
-        if (whole || part) return whole ?: part;
+        if (part) return part;
     }
     return nil;
 }
