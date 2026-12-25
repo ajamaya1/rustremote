@@ -78,7 +78,7 @@ Off by default. Sessions, logins and passwords go directly between your own devi
 - **Not carried over**: passkeys, lock settings, trusted certificates and keys of computers, paths of key files, settings of password managers, the password of a KeePass file, and extra command options, which can start programs.
 - **While a code is shown**, the computer's name and Tailscale address are announced on the local network through the system's Bonjour service.
 - **For an iPad**, a computer also passes on the list of Tailscale computers it sees. It is kept in memory only and never decides which saved login is used.
-- **Open**: `spake2` hasn't been independently audited, and it needs `curve25519-dalek` 4, which has RUSTSEC-2026-0620. That flaw is only in code that a nightly Rust compiler builds for some Intel/AMD processors. Releases are built with stable Rust and don't contain it.
+- **Open**: `spake2` hasn't been independently audited. It runs on `curve25519-dalek` 5.1 here (`vendor/spake2`), without the fault of RUSTSEC-2026-0620.
 
 ## On an iPad
 

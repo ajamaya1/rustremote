@@ -65,7 +65,7 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `mac_app`, `macwindow` | The Mac menu and window behaviour. |
 | `wintitle`, `wincursor`, `winsec` | Tabs in the Windows title bar; the remote pointer as a real cursor; permissions and system paths. |
 
-`vendor/ironrdp-rdpsnd-native` is the published crate with Opus off by default. `vendor/keepass` is the published crate with limits against hostile files.
+`vendor/ironrdp-rdpsnd-native` is the published crate with Opus off by default. `vendor/keepass` is the published crate with limits against hostile files. `vendor/spake2` is the published crate on a newer `curve25519-dalek`; its own tests passed (known answers included).
 
 ## From click to picture
 

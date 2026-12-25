@@ -122,6 +122,8 @@ lto = "thin"
 overflow-checks = true
 
 [patch.crates-io]
+# On curve25519-dalek 5.1, without the fault of RUSTSEC-2026-0620; otherwise unchanged.
+spake2 = { path = "vendor/spake2" }
 # With a limit on how far a file may unpack and how deep it may nest
 # (compression.rs, xml_db/protected.rs), and without its command-line tools.
 keepass = { path = "vendor/keepass" }
