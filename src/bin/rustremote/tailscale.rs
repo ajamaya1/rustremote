@@ -345,3 +345,7 @@ mod tests {
         assert_eq!(parse(b"not json"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "tailscale_more_tests.rs"]
+mod more_tests;

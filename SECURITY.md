@@ -1,6 +1,6 @@
-# RustRemote security
+# LabCommander security
 
-What the app does to protect your logins and sessions, how that lines up with NIST and CIS guidance, and what it doesn't cover.
+LabCommander's desktop builds still call themselves RustRemote, and this page uses that name. What the app does to protect your logins and sessions, how that lines up with NIST and CIS guidance, and what it doesn't cover.
 
 The table describes the Windows version; [On a Mac](#on-a-mac) lists the differences.
 
@@ -42,13 +42,16 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 | Exploit protection | ASLR, DEP, Control Flow Guard, shadow stack; DLLs only from System32; no remote DLLs or legacy injection points | SI-16, CM-7 | 10.5 | Yes |
 | Security log | Unlocks, failures, locks, setting changes and session starts/ends, in UTC, chained so edits show; no hosts, user names or passwords | AU-2, AU-3, AU-8, AU-9 | 8.2, 8.5 | Partly: the chain has no secret key, removed last lines or a removed file don't show, and the log isn't sent anywhere |
 | Administrator policies | Group Policy / Intune, or a configuration profile on a Mac, can enforce locking, password saving, certificate, clipboard, VNC, SSH and update rules; users can't override them in the app | CM-6, CM-7 | 4.1 | Option |
+| Updates | Installed only if the release's hash list is signed with the key built into the app and the download matches it; newer versions only; HTTPS from GitHub only | SI-7, CM-14 | 2.5 | Yes, can be turned off by policy. See [Releasing](docs/RELEASING.md) |
 | Windows 365 | Microsoft's web client in Edge WebView2 (on a Mac: Apple's WebKit), https only, site name always shown, private by default; RustRemote never handles the password | IA-2, SC-8 | 6.3, 12.6 | Yes. A kept sign-in is stored by Edge (on a Mac: by macOS), outside the vault |
-| Dependencies | Exact versions locked; `release.ps1` checks them against known vulnerabilities and writes a parts list and hashes | CM-8, SI-2, SR-4 | 16.4, 16.5, 16.11 | Yes, whenever you run it |
+| Dependencies | Exact versions locked; `release.ps1` checks them against known vulnerabilities and writes a parts list and hashes; `cargo deny` checks licences and sources | CM-8, SI-2, SR-4 | 16.4, 16.5, 16.11 | Yes, whenever you run it |
 | Testing | Automated tests for every item marked Yes that can be tested without a real server | SA-11 | 16.12 | Partly: no outside penetration test |
 
 ## On a Mac
 
 - **Same**: the vault, password rules, locking, the log, VNC and SSH rules, input checks, locked dependency versions (`release-mac.sh` does the vulnerability check and parts list).
+- **Closing the window** hides it; the app and its sessions keep running, and the vault still locks after the idle time.
+- **Server input**: Remote Desktop pictures and live video are decoded by Apple's VideoToolbox.
 - **File access**: the data folder and its files are readable only by your account (and administrators).
 - **Locking**: follows the Mac's screen lock and switching users.
 - **Unlock with this Mac** (off by default): the vault key is encrypted with a random key that sits in your login keychain. Neither the file nor the keychain entry opens the vault alone.
@@ -58,8 +61,13 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 - **Administrator policies** on a Mac: only values forced by a configuration profile count, never a user's own `defaults write`.
 - **While an RDP session is open**, its password stays in memory, so the session can reconnect by itself. The RDP library keeps copies that the app can't wipe.
 - **Exploit protection**: hardened runtime, address randomisation, no crash dumps, no debugger attachment.
+- **Debug switches**: `SSLKEYLOGFILE` is ignored, so no library writes connection keys to a file.
 - **Signing**: the app is only signed "ad hoc", so macOS can't show who made it.
-- **RDP library**: IronRDP is young and adds about 240 packages. None has a known vulnerability. `heapless`, which it pulls in for smart cards (not used here), has "unsound code" notes.
+- **RDP library**: IronRDP is young, and it is most of why the Mac build has about 410 packages where Windows has about 190. `heapless`, which it pulls in for smart cards (not used here), has advisories that no update can reach yet; they are listed, with the reason, in `deny.toml`.
+
+## On an iPad
+
+The iPad app is still on the `ipad` branch and in testing. It uses the same vault format and rules, opens it with Face ID or Touch ID through the Secure Enclave, locks when it leaves the screen and is covered in the app switcher. SSH is built in there (the `russh` library): a server's key is asked about once and a changed key ends the connection. The Tailscale list needs a credential that can only read the list of devices; it is kept in the vault. It has no in-app updater.
 
 ## Known gaps
 
@@ -69,7 +77,8 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 - **VNC's own login methods are old** (DES; MD5 with AES-ECB for the old macOS login, which is off unless you allow it). They're fixed by the protocol. Mac accounts log in with SRP instead, where the Mac must prove that it knows the account. Live video also encrypts everything, and never switches to the standard mode by itself. Its control messages use Apple's AES-CBC with SHA-1. Use a VPN or SSH tunnel.
 - **A program running as you** while the vault is open can read the app's memory. No desktop password manager fully prevents this.
 - **No central log**: the security log stays on the PC.
-- **Unmaintained packages**: `paste` and `ttf-parser`, pulled in by the window toolkit, have no known vulnerability but no longer get updates. `ttf-parser` only reads the fonts built into the app.
+- **Unmaintained packages** (no known vulnerability, but no more updates): `ttf-parser` (window toolkit; also checks the computer's own font before the app uses it), `paste` (Windows accessibility), `pin-utils` (Mac, under the RDP library) and `rustls-pemfile` (tests only).
+- **A withdrawn package version**: `owned_ttf_parser`, under the window toolkit, is marked "yanked" by its author; an update is due.
 
 ## The log
 
