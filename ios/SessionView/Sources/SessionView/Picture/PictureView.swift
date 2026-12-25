@@ -160,11 +160,14 @@ public final class PictureView: KeyInputView, CAMetalDisplayLinkDelegate, UIPoin
         let pixels = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
         guard pixels.width > 0, pixels.height > 0 else { return }
         if metal.drawableSize != pixels { metal.drawableSize = pixels }
+        let area = fitArea ?? bounds.size
+        // Moving the pointer's picture lays out too; that mustn't stop a zoom.
+        guard bounds.size != viewport.view || area != viewport.fitArea || scale != viewport.displayScale else { return }
+        finishZoom()
         let shrank = bounds.height < viewport.view.height
-        viewport.setView(bounds.size, fitArea: fitArea ?? bounds.size, displayScale: scale)
+        viewport.setView(bounds.size, fitArea: area, displayScale: scale)
         // The keyboard came up: keep the spot being worked on in view.
         if shrank, viewport.isReady { viewport.reveal(controller.pointer) }
-        zooming = nil
         viewportChanged()
         report()
     }
