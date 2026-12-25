@@ -280,6 +280,9 @@ pub struct Windows {
     time: i64,
     /// Nothing decoded since the start or the last reset.
     fresh: bool,
+    /// It offered pictures of a kind that isn't wanted. From then on it can
+    /// hang, even after a flush, so it has to be replaced.
+    refused: bool,
     // Last: everything above has to be gone before Media Foundation is.
     session: Session,
 }
@@ -316,12 +319,22 @@ impl Windows {
 
     /// `proven`: it decoded a picture correctly before.
     fn with(session: Session, card: Option<Card>, proven: bool) -> Result<Self> {
+        let transform = Self::prepare(&session, &card)?;
+        let mut me = Self { transform, card, area: Area::default(), stride: 0, sample: None, time: 0, fresh: true, refused: false, session };
+        if proven {
+            return Ok(me);
+        }
+        me.prove().context("Windows' HEVC decoder can't decode a Mac's video (4:4:4). Update \"HEVC Video Extensions\" in the Microsoft Store, then restart RustRemote")?;
+        Ok(me)
+    }
+
+    fn prepare(session: &Session, card: &Option<Card>) -> Result<IMFTransform> {
         let transform = session.decoder(MFVideoFormat_HEVC)?;
         // SAFETY: plain calls on objects that live through them. The decoder
         // keeps its own reference to the device manager.
         unsafe {
             transform.GetAttributes()?.SetUINT32(&MF_LOW_LATENCY, 1)?;
-            if let Some(c) = &card {
+            if let Some(c) = card {
                 transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, c.manager.as_raw() as usize).context("handing over the graphics card")?;
             }
             let input = session.media_type()?;
@@ -333,12 +346,7 @@ impl Windows {
             // has seen the video's description.
             transform.SetOutputType(0, &transform.GetOutputAvailableType(0, 0)?, 0)?;
         }
-        let mut me = Self { transform, card, area: Area::default(), stride: 0, sample: None, time: 0, fresh: true, session };
-        if proven {
-            return Ok(me);
-        }
-        me.prove().context("Windows' HEVC decoder can't decode a Mac's video (4:4:4). Update \"HEVC Video Extensions\" in the Microsoft Store, then restart RustRemote")?;
-        Ok(me)
+        Ok(transform)
     }
 
     /// Decodes a picture whose colours are known.
@@ -392,7 +400,11 @@ impl Windows {
                 let sample = ManuallyDrop::take(&mut o[0].pSample);
                 drop(ManuallyDrop::take(&mut o[0].pEvents));
                 match done {
-                    Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => self.agree()?,
+                    Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                        self.refused = true;
+                        self.agree()?;
+                        self.refused = false;
+                    }
                     Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => bail!("the video data had no picture"),
                     Err(e) => return Err(e).context("decoding"),
                     Ok(()) => {
@@ -437,6 +449,7 @@ impl Decoder for Windows {
     }
 
     fn decode(&mut self, data: &[u8], out: &mut Picture) -> Result<()> {
+        ensure!(!self.refused, "unexpected video format");
         // The decoder would quietly wait, or make something up.
         ensure!(!self.fresh || stands_alone(data), "a picture came before the video's description");
         let len = data.len() + END.len();
@@ -461,6 +474,11 @@ impl Decoder for Windows {
 
     fn reset(&mut self) -> Result<()> {
         self.fresh = true;
+        if self.refused {
+            self.transform = Self::prepare(&self.session, &self.card)?;
+            self.refused = false;
+            return Ok(());
+        }
         // SAFETY: a plain call.
         unsafe { self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0).context("restarting the video decoder") }
     }
@@ -470,7 +488,7 @@ impl Decoder for Windows {
 pub mod tests {
     use std::process::Command;
 
-    use super::super::decoder_tests::strips;
+    use super::super::decoder_tests::{self, strips};
     use super::*;
 
     const ROUTE: &str = "RR_DECODER";
@@ -526,6 +544,25 @@ pub mod tests {
         let Ok(s) = Session::start() else { return eprintln!("skipped: no Media Foundation here") };
         let e = format!("{:#}", s.decoder(GUID::from_u128(0x5ca1ab1e)).unwrap_err());
         assert!(e.contains("Install \"HEVC Video Extensions\""), "{e}");
+    }
+
+    /// Such a video as the very first thing once made the decoder hang.
+    #[test]
+    fn starts_with_a_foreign_video() {
+        let other = decoder_tests::areas()[2];
+        for _ in 0..2 {
+            for mut dec in Windows::on_card().into_iter().chain(Windows::on_processor().ok()) {
+                let mut p = Picture::default();
+                for _ in 0..2 {
+                    let e = dec.decode(other, &mut p).unwrap_err().to_string();
+                    assert!(e.contains("unexpected video format"), "{e}");
+                    assert!(dec.decode(strips()[0], &mut p).is_err(), "not before a reset");
+                    dec.reset().unwrap();
+                    dec.decode(strips()[0], &mut p).unwrap();
+                    dec.reset().unwrap();
+                }
+            }
+        }
     }
 
     #[test]
