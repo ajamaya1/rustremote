@@ -132,7 +132,10 @@ fn run(pc: &GfxPc) -> Running {
     let password = crate::store::new_id();
     let (port, input, ctx) = (free_port(), Pc::default(), Context::default());
     let server = TestServer::run(port, &cert, &password, input.clone(), pc.clone(), Some(Box::new(pc.clone())), true);
-    let tab = tab(port, "tester", &password, &dir.0.join("known.txt"), |o| o.ignore_cert = true);
+    let tab = tab(port, "tester", &password, &dir.0.join("known.txt"), |o| {
+        o.ignore_cert = true;
+        o.auto_reconnect = false; // changing the kind of picture must work anyway
+    });
     Running { tab, ctx, input, _server: server, _dir: dir }
 }
 

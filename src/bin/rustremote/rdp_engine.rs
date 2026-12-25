@@ -3,6 +3,14 @@
 //! Knows nothing about windows or drawing, so other apps can use it too:
 //! `run_session` runs on a thread of its own and calls `Shared::wake` when
 //! there is something new to look at.
+//!
+//! Left out on purpose, as of IronRDP 0.19:
+//! - UDP: only the reliable kind, which waits for lost packets as TCP does, so
+//!   it gains little; and the session ends when the UDP side drops.
+//! - Several monitors: the library can ask for them, but the app would need a
+//!   full screen window on each one.
+//! - The picture cache kept on disk: it would store parts of the remote screen
+//!   unencrypted.
 
 use crate::audit;
 use crate::store::{RdpNetwork, RdpOptions};
@@ -557,6 +565,11 @@ async fn one_connection(client: RdpClient, rx: &mut OutputEventReceiver, sh: &Sh
     let mut end = None;
     let mut failing: Option<Instant> = None;
     loop {
+        if failures.load(Ordering::Relaxed) == 0 {
+            failing = None;
+        } else if failing.get_or_insert_with(Instant::now).elapsed() > FAILING_LIMIT {
+            return End::Lost(BAD_PICTURES.into());
+        }
         let ev = tokio::select! {
             biased;
             ev = rx.recv() => match ev {
@@ -576,11 +589,6 @@ async fn one_connection(client: RdpClient, rx: &mut OutputEventReceiver, sh: &Sh
                 }
                 if !running && end.is_some() {
                     break;
-                }
-                if failures.load(Ordering::Relaxed) == 0 {
-                    failing = None;
-                } else if failing.get_or_insert_with(Instant::now).elapsed() > FAILING_LIMIT {
-                    return End::Lost(BAD_PICTURES.into());
                 }
                 continue;
             }
@@ -704,7 +712,8 @@ pub fn run_session(p: Params, sh: Arc<Shared>, clip: Option<ClipFactory>) {
             pictures = Pictures::Simple;
             sh.log("asking for simpler pictures from now on");
         }
-        if !p.opts.auto_reconnect || attempt > MAX_RECONNECTS {
+        // Bad pictures: we hung up ourselves, so that isn't a drop.
+        if (!p.opts.auto_reconnect && why != BAD_PICTURES) || attempt > MAX_RECONNECTS {
             break Some(format!("The connection was lost: {why}"));
         }
         sh.set(TabStatus::Reconnecting(format!("attempt {attempt} of {MAX_RECONNECTS}")));
