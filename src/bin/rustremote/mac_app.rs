@@ -4,12 +4,12 @@
 
 use std::cell::Cell;
 
-use eframe::egui::{self, Event, Key, Modifiers, ThemePreference, ViewportCommand};
+use eframe::egui::{self, Event, Key, Modifiers, ThemePreference, ViewportCommand, ViewportId};
 use objc2::MainThreadMarker;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustremote::mac_menu::{self, Command, Edit, State};
 
-use super::{Action, App, Selection, TabStatus};
+use super::{own_windows, Action, App, Selection, TabStatus};
 
 thread_local! {
     /// The next close ends the app: an update starts the new version.
@@ -48,12 +48,27 @@ pub fn closing_quits() {
 /// Edit menu clicks, as the key presses they stand for. They go where the
 /// keyboard goes: into a text box, or to the connected computer.
 pub fn edit_menu(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    if !mac_menu::edits_waiting() {
+        return;
+    }
+    let here = raw.viewport_id;
+    match edits_go_to(here, raw.viewport().focused, own_windows::with_keyboard()) {
+        Some(id) if id == here => {}
+        Some(id) => return ctx.request_repaint_of(id),
+        None => return drop(mac_menu::take_edits()),
+    }
     for e in mac_menu::take_edits() {
         let paste = || arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok();
         add_edit(raw, e, paste);
         // The next frame lets go of Cmd again.
-        ctx.request_repaint();
+        ctx.request_repaint_of(here);
     }
+}
+
+/// Which window gets the Edit menu clicks, asked when `here` is drawn. Only
+/// ever one with the keyboard: a paste must not end up in another session.
+fn edits_go_to(here: ViewportId, focused: Option<bool>, session: Option<ViewportId>) -> Option<ViewportId> {
+    if focused == Some(false) { session.filter(|id| *id != here) } else { Some(here) }
 }
 
 fn add_edit(raw: &mut egui::RawInput, e: Edit, clipboard: impl Fn() -> Option<String>) {
@@ -92,14 +107,9 @@ impl App {
         if WAS_FULL.replace(full) && !full {
             self.focus_mode = false;
         }
-        let theme = ctx.options(|o| o.theme_preference);
-        if THEME.replace(Some(theme)) != Some(theme) {
-            ctx.send_viewport_cmd(ViewportCommand::SetTheme(match theme {
-                ThemePreference::Dark => egui::SystemTheme::Dark,
-                ThemePreference::Light => egui::SystemTheme::Light,
-                ThemePreference::System => egui::SystemTheme::SystemDefault,
-            }));
-        }
+        let mut told = THEME.get();
+        crate::theme::title_bar(ctx, &mut told);
+        THEME.set(told);
         for c in mac_menu::take_commands() {
             self.mac_command(ctx, c, full);
         }
@@ -113,18 +123,24 @@ impl App {
 
     pub(super) fn mac_menu_state(&self, ctx: &egui::Context) {
         let unlocked = self.gate.is_unlocked();
+        let own = own_windows::with_keyboard();
         mac_menu::update(State {
             unlocked,
-            session_in_front: unlocked && self.active_tab.is_some(),
+            session_in_front: unlocked && (own.is_some() || self.active_tab.is_some()),
+            session_window: own.is_some(),
             busy: self.mac_busy(),
             can_export: !rustremote::policy::get().no_export,
             session_list: self.show_tree && !self.focus_mode,
-            full_screen: ctx.input(|i| i.viewport().fullscreen) == Some(true),
+            full_screen: ctx.input_for(own.unwrap_or(ViewportId::ROOT), |i| i.viewport().fullscreen) == Some(true),
             open_sessions: self.tabs.iter().filter(|t| !matches!(t.inner.status(), TabStatus::Closed(_))).count(),
         });
     }
 
     fn mac_command(&mut self, ctx: &egui::Context, c: Command, full: bool) {
+        if let (Command::FullScreen, Some(id)) = (c, own_windows::with_keyboard()) {
+            let full = ctx.input_for(id, |i| i.viewport().fullscreen) == Some(true);
+            return ctx.send_viewport_cmd_to(id, ViewportCommand::Fullscreen(!full));
+        }
         match c {
             Command::Help => return ctx.open_url(egui::OpenUrl::new_tab(format!("https://github.com/{}/wiki", crate::update::REPO))),
             Command::FullScreen if full && !self.focus_mode => return ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false)),
@@ -199,6 +215,18 @@ mod tests {
         let (ev, m) = events(Edit::Redo, None);
         assert!(ev.len() == 2 && m.shift && m.command);
         assert!(matches!(ev[0], Event::Key { key: Key::Z, pressed: true, modifiers, .. } if modifiers == m));
+    }
+
+    #[test]
+    fn a_paste_only_goes_where_the_keyboard_is() {
+        let (main, a, b) = (ViewportId::ROOT, ViewportId::from_hash_of("a"), ViewportId::from_hash_of("b"));
+        assert_eq!(edits_go_to(main, Some(true), None), Some(main));
+        assert_eq!(edits_go_to(main, Some(false), Some(a)), Some(a), "the session's window is asked next");
+        assert_eq!(edits_go_to(b, Some(false), Some(a)), Some(a));
+        assert_eq!(edits_go_to(a, Some(true), Some(a)), Some(a));
+        // It has just lost the keyboard: to nobody, rather than to the wrong one.
+        assert_eq!(edits_go_to(a, Some(false), Some(a)), None);
+        assert_eq!(edits_go_to(main, Some(false), None), None);
     }
 
     /// Runs the edit menu against a real text box.

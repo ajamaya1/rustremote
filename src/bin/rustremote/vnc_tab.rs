@@ -22,7 +22,7 @@ use rustremote::{keys, rfb};
 use crate::theme;
 use crate::launch::ResolvedCreds;
 use crate::store::Session as StoredSession;
-use crate::tabs::{TabHost, TabSession, TabStatus};
+use crate::tabs::{TabHost, TabSession, TabStatus, Wake};
 
 const MAX_LOG: usize = 200;
 /// Live video: points per notch of the wheel.
@@ -632,6 +632,10 @@ impl CustomCombo {
 
 pub struct VncTab {
     ctx: Context,
+    wake: Wake,
+    /// The window whose pointer shape this tab may have changed.
+    #[cfg(windows)]
+    cursor_on: isize,
     host: String,
     status: TabStatus,
     log: Arc<Mutex<Vec<String>>>,
@@ -669,6 +673,7 @@ struct Speed {
 impl VncTab {
     pub fn start(s: &StoredSession, c: &ResolvedCreds, ctx: &Context) -> Self {
         let (tx, rx) = mpsc::channel();
+        let wake = Wake::new(ctx);
         let cancel = Arc::new(AtomicBool::new(false));
         let live = s.vnc.live && rustremote::hp::SUPPORTED;
         let log = Arc::new(Mutex::new(vec![format!("Connecting to {}:{} ...", s.host, s.port)]));
@@ -681,12 +686,15 @@ impl VncTab {
             s.vnc.allow_public,
             s.vnc.allow_old_login,
             live,
-            ctx.clone(),
+            wake.clone(),
             tx,
             cancel.clone(),
         );
         Self {
             ctx: ctx.clone(),
+            wake,
+            #[cfg(windows)]
+            cursor_on: 0,
             host: format!("{}:{}", s.host, s.port),
             status: TabStatus::Connecting,
             log,
@@ -981,7 +989,7 @@ fn spawn_connect(
     allow_public: bool,
     allow_old_login: bool,
     live: bool,
-    ctx: Context,
+    ctx: Wake,
     tx: Sender<Msg>,
     cancel: Arc<AtomicBool>,
 ) {
@@ -1006,8 +1014,7 @@ fn spawn_connect(
         };
         let session::Session { shared, events } = sess;
         let c2 = ctx.clone();
-        // egui draws twice for a request without any delay.
-        shared.set_wake(Arc::new(move || c2.request_repaint_after(Duration::from_nanos(1))));
+        shared.set_wake(Arc::new(move || c2.request_repaint()));
         if cancel.load(Ordering::Acquire) {
             shared.close(); // disconnected while still connecting
         }
@@ -1036,7 +1043,7 @@ impl Drop for VncTab {
 impl TabSession for VncTab {
     fn ui(&mut self, ui: &mut egui::Ui, _host: &TabHost) {
         #[cfg(windows)]
-        crate::wincursor::release(); // until it turns out to be over the screen
+        crate::wincursor::release(self.cursor_on); // until it turns out to be over the screen
         self.pump();
 
         theme::tool_row(ui, |ui| {
@@ -1196,6 +1203,7 @@ impl TabSession for VncTab {
                     if c.native.as_ref().is_none_or(|n| n.scale != scale * ppp) {
                         c.native = crate::wincursor::NativeCursor::new(&c.shape, scale * ppp);
                     }
+                    self.cursor_on = _host.parent_hwnd;
                     c.native.as_ref().filter(|_| _host.parent_hwnd != 0).map(|n| n.show(_host.parent_hwnd)).is_some()
                 };
                 #[cfg(not(windows))]
@@ -1233,6 +1241,8 @@ impl TabSession for VncTab {
     }
 
     fn hidden(&mut self) {
+        #[cfg(windows)]
+        crate::wincursor::release(self.cursor_on);
         self.pump();
         if let Some(sh) = &self.shared {
             sh.set_hidden(true);
@@ -1245,6 +1255,11 @@ impl TabSession for VncTab {
             }
         }
         self.was_focused = false;
+    }
+
+    fn moved(&mut self, to: egui::ViewportId) {
+        self.wake.move_to(to);
+        self.focus_requested = false; // each window has a keyboard focus of its own
     }
 
     fn status(&self) -> TabStatus {

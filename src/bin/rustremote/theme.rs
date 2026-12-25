@@ -343,6 +343,20 @@ impl Look {
     }
 }
 
+/// A title bar that the system draws follows the look too. `told`: what this
+/// window heard last.
+pub fn title_bar(ctx: &egui::Context, told: &mut Option<egui::ThemePreference>) {
+    use egui::{SystemTheme, ThemePreference};
+    let look = ctx.options(|o| o.theme_preference);
+    if told.replace(look) != Some(look) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(match look {
+            ThemePreference::Dark => SystemTheme::Dark,
+            ThemePreference::Light => SystemTheme::Light,
+            ThemePreference::System => SystemTheme::SystemDefault,
+        }));
+    }
+}
+
 /// Fonts, colours and sizes for egui. Call once, before the first picture.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts::definitions());
@@ -1879,6 +1893,7 @@ mod tests {
     fn colours_are_named_only_here() {
         for (file, text) in [
             ("app.rs", include_str!("app.rs")),
+            ("own_windows.rs", include_str!("app/own_windows.rs")),
             ("vault_ui.rs", include_str!("vault_ui.rs")),
             ("transfer.rs", include_str!("transfer.rs")),
             ("cloudpc.rs", include_str!("cloudpc.rs")),

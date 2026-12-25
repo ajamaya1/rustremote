@@ -56,6 +56,8 @@ pub struct State {
     pub unlocked: bool,
     /// A connected session is on screen: shortcuts belong to that computer.
     pub session_in_front: bool,
+    /// It is in a window of its own.
+    pub session_window: bool,
     /// A question is on screen that has to be answered first.
     pub busy: bool,
     pub can_export: bool,
@@ -96,7 +98,7 @@ struct Ui {
 
 thread_local! {
     static UI: RefCell<Ui> = RefCell::default();
-    static STATE: Cell<State> = const { Cell::new(State { unlocked: false, session_in_front: false, busy: false, can_export: false, session_list: false, full_screen: false, open_sessions: 0 }) };
+    static STATE: Cell<State> = const { Cell::new(State { unlocked: false, session_in_front: false, session_window: false, busy: false, can_export: false, session_list: false, full_screen: false, open_sessions: 0 }) };
     static COMMANDS_CLICKED: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
     static EDITS_CLICKED: RefCell<Vec<Edit>> = const { RefCell::new(Vec::new()) };
     /// Close the window once it is out of full screen.
@@ -165,6 +167,8 @@ fn run(c: Command, mtm: MainThreadMarker) {
         }
         Command::ShowWindow => return show_window(),
         Command::Help => {}
+        // Of the session's own window, not the main one.
+        Command::FullScreen if STATE.get().session_window => {}
         _ => show_window(),
     }
     COMMANDS_CLICKED.with(|q| q.borrow_mut().push(c));
@@ -184,6 +188,11 @@ fn about(mtm: MainThreadMarker) {
 /// Menu clicks since the last call.
 pub fn take_commands() -> Vec<Command> {
     COMMANDS_CLICKED.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+/// Was anything in the Edit menu clicked?
+pub fn edits_waiting() -> bool {
+    EDITS_CLICKED.with(|q| !q.borrow().is_empty())
 }
 
 /// Edit menu clicks since the last call.

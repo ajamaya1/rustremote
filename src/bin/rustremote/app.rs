@@ -1,5 +1,7 @@
 //! The connection-manager window.
 
+mod own_windows;
+
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
@@ -609,7 +611,7 @@ impl App {
             if matches!(self.tabs[i].inner.status(), TabStatus::Closed(_)) {
                 self.reconnect_tab(i, false);
             } else {
-                self.active_tab = Some(i);
+                self.front(i);
             }
             return;
         }
@@ -676,6 +678,7 @@ impl App {
         if needs_tab(s) || self.store.settings.open_in_tabs {
             match self.open_tab(s, &creds) {
                 Ok(inner) => {
+                    let inner = own_windows::keep(slot.and_then(|i| self.tabs.get(i)), s, inner);
                     let tab = OpenTab { session: s.clone(), inner, logged: "", saved_host };
                     let i = match slot {
                         Some(i) => {
@@ -691,7 +694,7 @@ impl App {
                             self.tabs.len() - 1
                         }
                     };
-                    self.active_tab = Some(i);
+                    self.front(i);
                     self.info(format!("Opened {} session \"{}\"", s.protocol.label(), s.name));
                 }
                 Err(e) => self.error(format!("{e:#}")),
@@ -864,6 +867,7 @@ impl App {
         let mut reconnect = None;
         let mut select: Option<Option<usize>> = None;
         let mut edit = None;
+        let mut change_place = None;
         let gap = if theme::mac_skin() { 4.0 } else { 0.0 };
         let home = theme::tab_width(ui, "Home", false);
         let each = ((room - home - 8.0) / self.tabs.len().max(1) as f32 - gap).max(112.0);
@@ -879,8 +883,10 @@ impl App {
                 for (i, t) in self.tabs.iter().enumerate() {
                     let st = t.inner.status();
                     let text = Self::status_text(&st);
-                    let width = theme::tab_width(ui, &t.session.name, true).clamp(112.0, 200.0).min(each);
-                    let (r, crossed) = theme::tab(ui, egui::Id::new(("tab", &t.session.id)), &t.session.name, &text, Some(Self::light(&st)), self.active_tab == Some(i), width);
+                    let own = t.inner.window().is_some();
+                    let (name, text) = if own { (format!("↗ {}", t.session.name), format!("{text}, in its own window")) } else { (t.session.name.clone(), text) };
+                    let width = theme::tab_width(ui, &name, true).clamp(112.0, 200.0).min(each);
+                    let (r, crossed) = theme::tab(ui, egui::Id::new(("tab", &t.session.id)), &name, &text, Some(Self::light(&st)), self.active_tab == Some(i), width);
                     let r = r.on_hover_text(format!("{}\n{text}", address(&t.session)));
                     if r.clicked() {
                         select = Some(Some(i));
@@ -889,6 +895,10 @@ impl App {
                         close = Some(i);
                     }
                     self.menu_open |= theme::menu(&r, |ui| {
+                        if own_windows::menu(ui, t) {
+                            change_place = Some(i);
+                        }
+                        theme::menu_line(ui);
                         if theme::menu_item(ui, "Reconnect") {
                             reconnect = Some((i, false));
                         }
@@ -911,7 +921,13 @@ impl App {
         });
         if let Some(sel) = select {
             self.autosave();
-            self.active_tab = sel;
+            match sel {
+                Some(i) => self.front(i),
+                None => self.active_tab = None,
+            }
+        }
+        if let Some(i) = change_place {
+            self.change_place(i);
         }
         if let Some((i, ask)) = reconnect {
             self.reconnect_tab(i, ask);
@@ -2434,7 +2450,9 @@ impl App {
             Action::ConnectAs(s) => self.connect_with(s, true),
             Action::Show(id) => {
                 self.autosave();
-                self.active_tab = self.tab_of(&id);
+                if let Some(i) = self.tab_of(&id) {
+                    self.front(i);
+                }
             }
             Action::Move(id, group) => self.move_session(&id, &group),
             Action::ConnectAll(group) => {
@@ -2562,6 +2580,9 @@ impl eframe::App for App {
 impl App {
     /// One picture of the window. Without `frame` there is no real window.
     fn draw(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
+        if let Some(ago) = own_windows::last_used() {
+            self.gate.active_ago(ago);
+        }
         if self.gate.tick(ctx) {
             self.wipe();
             // Text boxes keep undo history, which may hold passwords.
@@ -2598,6 +2619,7 @@ impl App {
             }
         }
         self.menu_open = false;
+        self.own_windows(ctx);
         #[cfg(target_os = "macos")]
         self.mac_frame(ctx);
         if !self.gate.is_unlocked() {

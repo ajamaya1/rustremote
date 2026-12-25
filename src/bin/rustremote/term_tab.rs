@@ -15,7 +15,7 @@ use crate::theme;
 use crate::conpty::{self, Pty};
 use crate::launch::{self, ResolvedCreds};
 use crate::store::Session;
-use crate::tabs::{TabHost, TabSession, TabStatus};
+use crate::tabs::{TabHost, TabSession, TabStatus, Wake};
 use rustremote::{osc_cap::OscCap, NAME};
 
 const SCROLLBACK: usize = 5000;
@@ -354,14 +354,14 @@ impl Shared {
         lock(&self.cap).feed(data, |d| parser.process(d));
     }
     /// Writes text straight into the terminal (not to ssh).
-    fn print(&self, ctx: &egui::Context, text: &str) {
+    fn print(&self, ctx: &Wake, text: &str) {
         self.show(&mut lock(&self.parser), text.as_bytes());
         ctx.request_repaint();
     }
     /// There is new output to draw. After a pause (a typed letter coming
     /// back) at once, during a flood 60 times a second, and not at all while
     /// nobody can see it.
-    fn new_output(&self, ctx: &egui::Context) {
+    fn new_output(&self, wake: &Wake) {
         if self.hidden.load(Ordering::SeqCst) {
             return;
         }
@@ -374,10 +374,7 @@ impl Shared {
         };
         *redraw = Some(due);
         drop(redraw);
-        // egui shortens a delay by one frame, and draws twice if it is zero.
-        let frame = Duration::from_secs_f32(ctx.input(|i| i.predicted_dt).clamp(0.0, 0.1));
-        let wait = due - now;
-        ctx.request_repaint_after(if wait.is_zero() { Duration::from_nanos(1) } else { wait + frame });
+        wake.request_repaint_after(due - now);
     }
     fn kill(&self) {
         if let Some(p) = lock(&self.pty).take() {
@@ -410,7 +407,7 @@ const PASSWORD_WINDOW: Duration = Duration::from_secs(120);
 /// Reads the pseudo console until it closes; types the saved password once.
 /// Returns what went wrong, going by what ssh said last, and whether the login
 /// succeeded (only known with `reports_login`).
-fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -> (Option<Problem>, bool) {
+fn pump(sh: &Shared, ctx: &Wake, pty: &Pty, cfg: &Launch, host: &str) -> (Option<Problem>, bool) {
     let started = Instant::now();
     let mut rd = pty.reader();
     let mut buf = [0u8; 8192];
@@ -476,7 +473,7 @@ fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -
     (diagnose(&text), logged_in)
 }
 
-fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
+fn supervise(sh: Arc<Shared>, ctx: Wake, mut cfg: Launch) {
     let mut attempt = 0u32;
     let mut was_connected = false;
     let mut host = String::new();
@@ -583,6 +580,7 @@ fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
 
 pub struct SshTab {
     sh: Arc<Shared>,
+    wake: Wake,
     tx: Sender<Vec<u8>>,
     id: egui::Id,
     sel: Option<((u16, u16), (u16, u16))>,
@@ -627,11 +625,12 @@ impl SshTab {
     }
 
     fn launch(cfg: Launch, ctx: &egui::Context) -> Self {
+        let wake = Wake::new(ctx);
         let (cols, rows) = INITIAL_SIZE;
         let sh = shared(cols, rows);
         {
-            let (sh, ctx) = (sh.clone(), ctx.clone());
-            std::thread::spawn(move || supervise(sh, ctx, cfg));
+            let (sh, wake) = (sh.clone(), wake.clone());
+            std::thread::spawn(move || supervise(sh, wake, cfg));
         }
         // Input goes through a thread so the UI never blocks on a full pipe.
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -649,6 +648,7 @@ impl SshTab {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         SshTab {
             sh,
+            wake,
             tx,
             id: egui::Id::new(("rustremote-term", NEXT.fetch_add(1, Ordering::Relaxed))),
             sel: None,
@@ -1004,6 +1004,12 @@ impl TabSession for SshTab {
         self.sh.hidden.store(true, Ordering::SeqCst);
     }
 
+    fn moved(&mut self, to: egui::ViewportId) {
+        self.wake.move_to(to);
+        *lock(&self.sh.redraw) = None; // one that is due is for the old window
+        self.focused_once = false; // each window has a keyboard focus of its own
+    }
+
     fn status(&self) -> TabStatus {
         lock(&self.sh.status).clone()
     }
@@ -1039,13 +1045,13 @@ mod tests {
         ctx.set_request_repaint_callback(move |i| lock(&log).push(i.delay));
         let _ = ctx.run(egui::RawInput::default(), |_| {});
         let _ = ctx.run(egui::RawInput::default(), |_| {});
-        let sh = shared(80, 24);
+        let (sh, wake) = (shared(80, 24), Wake::new(&ctx));
         let count = || std::mem::take(&mut *lock(&asked)).len();
         count();
-        sh.new_output(&ctx);
+        sh.new_output(&wake);
         assert_eq!(count(), 1, "the first at once");
         let _ = ctx.run(egui::RawInput::default(), |_| {});
-        (0..50).for_each(|_| sh.new_output(&ctx));
+        (0..50).for_each(|_| sh.new_output(&wake));
         let due = lock(&sh.redraw).unwrap();
         assert!(due > Instant::now() - REDRAW, "the rest together, later");
         assert_eq!(count(), 1);
@@ -1054,7 +1060,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |_| {});
         sh.hidden.store(true, Ordering::SeqCst);
         count();
-        sh.new_output(&ctx);
+        sh.new_output(&wake);
         assert_eq!(count(), 0);
         assert!(lock(&sh.redraw).is_none());
     }
@@ -1423,7 +1429,8 @@ pub mod term_speed {
     fn tab(cols: u16, rows: u16) -> SshTab {
         let sh = shared(cols, rows);
         sh.set_status(TabStatus::Connected);
-        SshTab { sh, tx: mpsc::channel().0, id: egui::Id::new("speed"), sel: None, scroll_acc: 0.0, applied: (cols, rows), pending: None, laid_out: false, focused_once: false }
+        let wake = Wake::new(&egui::Context::default());
+        SshTab { sh, wake, tx: mpsc::channel().0, id: egui::Id::new("speed"), sel: None, scroll_acc: 0.0, applied: (cols, rows), pending: None, laid_out: false, focused_once: false }
     }
 
     /// Like a build log or `ls --color`: many short coloured pieces.

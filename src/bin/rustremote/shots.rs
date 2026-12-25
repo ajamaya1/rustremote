@@ -216,6 +216,8 @@ struct Studio {
     size: egui::Vec2,
     scale: f32,
     time: f64,
+    /// Draw this session's own window instead of the main one.
+    own: Option<egui::ViewportId>,
 }
 
 impl Studio {
@@ -230,15 +232,18 @@ impl Studio {
         app.store = vault::with(|v| v.store().clone()).unwrap();
         app.edit_settings = app.store.settings.clone();
         app.shown_tailscale = Some(devices());
-        Self { app, ctx, screen: Screen::default(), size, scale, time: 0.0 }
+        Self { app, ctx, screen: Screen::default(), size, scale, time: 0.0, own: None }
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         self.time += 0.5;
         let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), events, focused: true, ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.scale);
-        let app = &mut self.app;
-        let out = self.ctx.run(input, |ctx| app.draw(ctx, None));
+        let (app, own) = (&mut self.app, self.own);
+        let out = self.ctx.run(input, |ctx| match own {
+            Some(id) => own_windows::draw(ctx, id),
+            None => app.draw(ctx, None),
+        });
         self.screen.load(&out.textures_delta);
         out
     }
@@ -281,6 +286,16 @@ impl Studio {
     fn open(&mut self, name: &str, status: TabStatus, note: Option<&'static str>) {
         let session = self.app.store.sessions.iter().find(|s| s.name == name).unwrap().clone();
         self.app.tabs.push(OpenTab { saved_host: session.host.clone(), session, inner: Box::new(Fake(status, note)), logged: "" });
+    }
+}
+
+impl Studio {
+    /// A session in its own window.
+    fn own_window(&mut self, status: TabStatus, note: Option<&'static str>) {
+        self.open("Mac mini", status, note);
+        let last = self.app.tabs.len() - 1;
+        self.app.change_place(last);
+        self.own = self.app.tabs[last].inner.window();
     }
 }
 
@@ -339,6 +354,19 @@ const SCENES: &[Scene] = &[
         s.open("Mac mini", TabStatus::Connected, None);
         s.app.active_tab = Some(1);
         s.app.focus_mode = true;
+    }),
+    ("own-window", 560.0, |s| s.own_window(TabStatus::Connected, Some("Live video"))),
+    ("own-window-ended", 560.0, |s| s.own_window(TabStatus::Closed(Some("The computer didn't answer. Is it on, and on this network?".into())), None)),
+    ("own-window-locked", 560.0, |s| {
+        s.own_window(TabStatus::Connected, None);
+        vault::lock().unwrap();
+    }),
+    ("own-window-tab", 760.0, |s| {
+        s.open("Build box", TabStatus::Connected, None);
+        s.own_window(TabStatus::Connected, None);
+        (s.own, s.app.active_tab) = (None, Some(0));
+        let at = s.find("↗ Mac mini");
+        s.click(at, egui::PointerButton::Secondary);
     }),
     ("unlock", 760.0, |s| s.app.gate.pretend(false)),
     ("settings", 760.0, |s| s.app.select(Selection::Settings)),
