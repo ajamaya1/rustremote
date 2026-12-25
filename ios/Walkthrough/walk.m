@@ -161,16 +161,23 @@ static NSString *nameOf(NSObject *o) {
     return o.accessibilityLabel ?: @"";
 }
 
+/// The one in front: the last in the topmost window that has it.
 static NSObject *find(NSString *name) {
-    NSObject *part = nil;
     CGRect screen = UIScreen.mainScreen.bounds;
-    for (NSObject *o in everything()) {
-        CGRect f = o.accessibilityFrame;
-        if (CGRectIsEmpty(f) || !CGRectContainsPoint(screen, CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)))) continue;
-        if ([nameOf(o) isEqualToString:name]) return o;
-        if (!part && [nameOf(o) hasPrefix:name]) part = o;
+    for (UIWindow *w in windows().reverseObjectEnumerator) {
+        if (w.hidden) continue;
+        NSMutableArray *found = [NSMutableArray array];
+        visit(w, [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality], found);
+        NSObject *whole = nil, *part = nil;
+        for (NSObject *o in found) {
+            CGRect f = o.accessibilityFrame;
+            if (CGRectIsEmpty(f) || !CGRectContainsPoint(screen, CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)))) continue;
+            if ([nameOf(o) isEqualToString:name]) whole = o;
+            else if ([nameOf(o) hasPrefix:name]) part = o;
+        }
+        if (whole || part) return whole ?: part;
     }
-    return part;
+    return nil;
 }
 
 static UIResponder *first(UIView *v) {
