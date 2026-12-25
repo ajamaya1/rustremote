@@ -80,9 +80,9 @@ tap|Type
 sleep|1
 tap|SSH
 sleep|1
-tap|User name
+tap|Ask when connecting
 type|someone
-tap|Password
+tap|Ask when connecting
 type|test-login
 hide
 sleep|0.6
