@@ -1,7 +1,9 @@
 import CoreGraphics
 import Foundation
 import Testing
+#if canImport(UIKit)
 import UIKit
+#endif
 @testable import SessionView
 
 private typealias Action = TouchEngine.Action
@@ -317,6 +319,7 @@ final class Recorder: SessionLink {
 
 @MainActor
 @Suite struct ControllerTests {
+#if canImport(UIKit)
     @Test func aQuestionGetsTheKeyboard() {
         let r = Recorder(), c = SessionController(link: r)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200)), v = KeyInputView(controller: c)
@@ -331,6 +334,7 @@ final class Recorder: SessionLink {
         v.settingsChanged()
         #expect(v.canBecomeFirstResponder)
     }
+#endif
 
     @Test func suspendLetsGoAndIgnoresInput() {
         let r = Recorder(), c = SessionController(link: r)

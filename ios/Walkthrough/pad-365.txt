@@ -109,8 +109,10 @@ narrow|off
 sleep|2
 # The on-screen keyboard pushes the page up instead of covering it
 js|window.tall = innerHeight; 1
-touch|0.05|0.2|0.4|0.2|0.4
+touch|0.05|0.4|0.4|0.4|0.4
 sleep|2.5
+shot|365-08-keyboard
+js|String(document.activeElement === $('text'))|true
 js|String(document.activeElement === $('text') && innerHeight < tall - 200) + ' ' + innerHeight + ' of ' + tall|true
 shot|365-08-keyboard
 hide

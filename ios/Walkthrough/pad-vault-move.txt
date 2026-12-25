@@ -39,7 +39,7 @@ tap|Done
 sleep|1
 tap|Studio Mac
 sleep|1.5
-tap|Mac mini
+tap|192.0.2.7
 type| here
 hide
 sleep|0.5

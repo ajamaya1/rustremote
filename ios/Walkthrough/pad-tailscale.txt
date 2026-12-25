@@ -22,7 +22,7 @@ sleep|1
 shot|tailscale-02-list
 wait|Reception
 wait|build-server
-wait|Tap me
+wait|Tapme
 gone|phone
 net|offline?name=reception
 sleep|2
@@ -36,7 +36,7 @@ sleep|1
 tap|User name
 type|tester
 tap|Password
-type|test-only
+type|test-login
 tap|Connect
 sleep|8
 shot|tailscale-04-connected
@@ -63,6 +63,7 @@ tap|Unlock
 wait|Workshop
 sleep|2
 dark
+sleep|1
 tap|Settings
 sleep|1.5
 tap|Tailscale

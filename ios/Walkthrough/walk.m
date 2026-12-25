@@ -177,14 +177,19 @@ static NSObject *find(NSString *name) {
     for (UIView *place in places) {
         NSMutableArray *found = [NSMutableArray array];
         visit(place, [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality], found);
-        NSObject *part = nil;
+        NSObject *part = nil, *heading = nil;
         BOOL keys = [NSStringFromClass((place.window ?: place).class) containsString:@"TextEffects"]; // its "Passwords" isn't "Password"
         for (NSObject *o in found) {
             CGRect f = o.accessibilityFrame;
             if (CGRectIsEmpty(f) || !CGRectContainsPoint(screen, CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)))) continue;
-            if ([nameOf(o) isEqualToString:name]) return o;
+            if ([nameOf(o) isEqualToString:name]) {
+                // "Export" is a heading as well as a button: the button is meant.
+                if (!(o.accessibilityTraits & UIAccessibilityTraitHeader)) return o;
+                if (!heading) heading = o;
+            }
             if (!part && !keys && [nameOf(o) hasPrefix:name]) part = o;
         }
+        if (heading) return heading;
         if (part) return part;
     }
     return nil;
@@ -314,7 +319,7 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
                 [p.presentingViewController dismissViewControllerAnimated:YES completion:^{ [d documentPicker:p didPickDocumentsAtURLs:@[ to ]]; next(); }];
                 return;
             }
-        if (tries >= 50) return say(@"FAILED: nothing asks where to save");
+        if (tries >= 300) return say(@"FAILED: nothing asks where to save"); // encrypting takes a while
         return after(0.1, ^{ run(lines, at, tries + 1); });
     }
     // What people do in Tailscale itself: net|online?name=x, see standin/run.

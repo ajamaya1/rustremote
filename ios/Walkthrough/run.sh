@@ -21,6 +21,9 @@ xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.5 -
     -framework UIKit -framework Foundation -framework CoreGraphics -framework WebKit -o "$WALK_DIR/walk.dylib" "$here/walk.m"
 xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.5-simulator -w -o "$WALK_DIR/turn" "$here/turn.c"; codesign -s - "$WALK_DIR/turn" 2>/dev/null || true
 sim spawn "$device" "$WALK_DIR/turn" 3 # the app is for landscape only
+# The keyboard on the screen is wanted, not the small bar beside a real one.
+sim spawn "$device" defaults write com.apple.Preferences AutomaticMinimizationEnabled -bool false
+sim spawn "$device" defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool false
 sim terminate "$device" $id >/dev/null
 [ -n "${KEEP:-}" ] || sim uninstall "$device" $id
 sim install "$device" "$app"
