@@ -21,8 +21,10 @@ const FORMAT_444F: u32 = u32::from_be_bytes(*b"444f");
 const CF_NUMBER_SINT32: isize = 3;
 const ASSURE_MEMORY_NOW: u32 = 1;
 const LOCK_READ_ONLY: u64 = 1;
-/// Parameter sets one picture may bring; a Mac sends three.
+/// Parameter sets one picture may bring, and the size of each. A Mac sends
+/// three small ones.
 const MAX_SETS: usize = 32;
+const MAX_SET: usize = u16::MAX as usize;
 
 /// CMTime.
 #[repr(C)]
@@ -356,7 +358,7 @@ impl VideoToolbox {
 
     /// Takes over the parameter sets that came with a picture.
     fn configure(&mut self, new: Vec<&[u8]>) -> Result<()> {
-        ensure!(new.len() <= MAX_SETS, "too many descriptions of the video");
+        ensure!(new.len() <= MAX_SETS && new.iter().all(|s| s.len() <= MAX_SET), "an unreasonable description of the video");
         if new.is_empty() || (self.format.is_some() && new == self.sets) {
             return Ok(());
         }
