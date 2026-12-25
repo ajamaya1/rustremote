@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use rustremote::tailnet::{self, Computer, Facts};
-use serde::Deserialize;
+use rustremote::tailnet::{self, Computer};
 
 use crate::store::{Protocol, Session};
 
@@ -47,50 +46,13 @@ pub enum State {
     On(Vec<Device>),
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Status {
-    #[serde(default)]
-    backend_state: String,
-    #[serde(default)]
-    peer: Option<std::collections::HashMap<String, Peer>>,
-    #[serde(rename = "Self", default)]
-    this: Peer,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase", default)]
-#[derive(Default)]
-struct Peer {
-    host_name: String,
-    #[serde(rename = "DNSName")]
-    dns_name: String,
-    #[serde(rename = "OS")]
-    os: String,
-    #[serde(rename = "TailscaleIPs")]
-    ips: Option<Vec<std::net::IpAddr>>,
-    online: bool,
-    #[serde(rename = "UserID")]
-    user: u64,
-}
-
 fn parse(json: &[u8]) -> Option<State> {
-    let s: Status = serde_json::from_slice(json).ok()?;
-    match s.backend_state.as_str() {
-        "Running" => {}
-        "NeedsLogin" | "NeedsMachineAuth" => return Some(State::NeedsLogin),
-        _ => return Some(State::Off),
-    }
-    let me = s.this.user;
-    let facts = s.peer.unwrap_or_default().into_values().map(|p| Facts {
-        host_name: p.host_name,
-        dns_name: p.dns_name,
-        os: p.os,
-        ips: p.ips.unwrap_or_default(),
-        online: p.online,
-        mine: me != 0 && p.user == me,
-    });
-    Some(State::On(tailnet::computers(facts).into_iter().map(Device::from).collect()))
+    let (state, computers) = tailnet::status(json)?;
+    Some(match state.as_str() {
+        "Running" => State::On(computers.into_iter().map(Device::from).collect()),
+        "NeedsLogin" | "NeedsMachineAuth" => State::NeedsLogin,
+        _ => State::Off,
+    })
 }
 
 impl From<Computer> for Device {

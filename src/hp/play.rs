@@ -18,6 +18,7 @@ use super::media::{Answer, Offer};
 use super::order::{Need, Receiver, Unit};
 use super::srtp::{self, header_len, Opened};
 use super::{MakeDecoder, Picture};
+use crate::via;
 use crate::decode::check_size;
 use crate::net::{Rect, Shared};
 
@@ -93,6 +94,8 @@ pub struct Player {
     threads: Vec<JoinHandle<()>>,
     /// Keeps the sound's port, so that the Mac's packets go nowhere quietly.
     _sound: Option<UdpSocket>,
+    /// The way through the Tailscale device inside the iPad app, if there is one.
+    _through: Option<via::Datagrams>,
 }
 
 fn bind(ip: IpAddr, port: u16) -> Result<UdpSocket> {
@@ -112,6 +115,16 @@ impl Player {
     pub fn start(shared: Arc<Shared>, tcp: &TcpStream, watch: Arc<Watch>, ports: (u16, u16), offer: &Offer, size: (usize, usize), make: MakeDecoder) -> Result<Self> {
         let (me, mut mac) = (tcp.local_addr()?.ip(), tcp.peer_addr()?);
         mac.set_port(ports.1);
+        let (socket, sound, through) = match via::peer(tcp) {
+            // That device drops the sound by itself: nobody asked for it.
+            Some(ip) => {
+                let socket = bind(me, 0)?;
+                let d = via::datagrams(ip, ports.1, ports.1, &socket)?;
+                mac = d.to;
+                (socket, None, Some(d))
+            }
+            None => (bind(me, ports.1)?, bind(me, ports.0).ok(), None),
+        };
         let control = Arc::new(Control {
             shared,
             tcp: tcp.try_clone()?,
@@ -121,7 +134,7 @@ impl Player {
             answer: Mutex::new(None),
             size: Mutex::new(size),
             back: Mutex::new(Back { srtcp: srtp::Sender::new(&offer.to_mac), to: mac, ssrc: offer.ssrc }),
-            socket: bind(me, ports.1)?,
+            socket,
             broken: AtomicU32::new(0),
             shown: AtomicU32::new(0),
             current: AtomicU32::new(1),
@@ -139,7 +152,7 @@ impl Player {
                 }
             }),
         ];
-        Ok(Self { control, threads, _sound: bind(me, ports.0).ok() })
+        Ok(Self { control, threads, _sound: sound, _through: through })
     }
 }
 

@@ -354,8 +354,10 @@ func problem(st *ipnstate.Status, url string, since time.Duration, logs bool) st
 			return "offline"
 		}
 	case ipn.Running.String():
-		if strings.Contains(health, "not connected to a network") || strings.Contains(health, "unable to connect to the Tailscale coordination server") {
-			return "offline"
+		for _, s := range []string{"the network is down", "could not connect to any relay", "Unable to connect to the Tailscale coordination"} {
+			if strings.Contains(health, s) {
+				return "offline"
+			}
 		}
 	}
 	return ""

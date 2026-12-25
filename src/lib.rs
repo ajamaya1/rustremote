@@ -40,4 +40,5 @@ pub mod policy;
 pub mod viewer;
 pub mod unlock;
 pub mod vault;
+pub mod via;
 pub mod winsec;
