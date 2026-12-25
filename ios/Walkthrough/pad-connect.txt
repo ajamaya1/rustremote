@@ -40,15 +40,15 @@ sleep|0.6
 tap|Connect
 wait|Always trust
 sleep|1
-shot|connect-phone-01-certificate
+shot|connect-01-certificate
 tap|Always trust
 wait|Connect again
 sleep|1
-shot|connect-phone-02-refused
+shot|connect-02-refused
 tap|Connect again
 wait|Remember
 sleep|1
-shot|connect-phone-03-asks-again
+shot|connect-03-asks-again
 tap|Password
 type|test-login
 hide
@@ -56,17 +56,15 @@ sleep|0.6
 tap|Connect
 wait|Show keyboard
 sleep|3
-shot|connect-phone-04-rdp
+shot|connect-04-rdp
 turn|side
 sleep|3
-shot|connect-phone-05-rdp-side
+shot|connect-05-rdp-side
 turn|up
 sleep|2
 tap|Session
 sleep|1
 tap|Disconnect
-sleep|1.5
-tap|Sessions
 sleep|1.5
 tap|New session
 wait|Cancel
@@ -92,35 +90,43 @@ delete|2
 type|2299
 hide
 sleep|0.5
-shot|connect-phone-06-new-ssh
+shot|connect-06-new-ssh
 tap|Save
 sleep|1.5
 tap|Connect
 wait|Yes, connect
 sleep|1
-shot|connect-phone-07-server-key
+shot|connect-07-server-key
 tap|Yes, connect
 wait|Go on
 sleep|1
 type|test-login
 tap|Go on
 sleep|3
-shot|connect-phone-08-terminal
+shot|connect-08-terminal
 turn|side
 sleep|2
 tap|Show keyboard
 sleep|1.5
 type|sideways
 sleep|1
-shot|connect-phone-09-side
+shot|connect-09-side
 insert|big 3
 sleep|4
-shot|connect-phone-10-flood
+shot|connect-10-flood
 turn|up
 sleep|2.5
 hide
 sleep|1.5
-shot|connect-phone-11-flood-up
+shot|connect-11-flood-up
 touch|0.3|0.5|0.3|0.5|0.7
 sleep|2
-shot|connect-phone-12-scrolled-back
+shot|connect-12-scrolled-back
+narrow
+sleep|3
+shot|connect-13-narrow
+tap|Show keyboard
+sleep|2
+shot|connect-14-narrow-keyboard
+narrow|off
+sleep|2

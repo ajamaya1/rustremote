@@ -239,6 +239,16 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
                 errorHandler:^(NSError *e) { say([NSString stringWithFormat:@"not turned: %@", e.localizedDescription]); }];
         return next();
     }
+    if ([what isEqualToString:@"narrow"]) { // about as beside another app
+        for (UIWindow *x in windows()) if ([x.rootViewController.view.window isEqual:x] && x.windowLevel == UIWindowLevelNormal) {
+            CGRect f = x.windowScene.coordinateSpace.bounds;
+            BOOL on = ![arg isEqualToString:@"off"];
+            if (on) x.traitOverrides.horizontalSizeClass = UIUserInterfaceSizeClassCompact;
+            else [x.traitOverrides removeTrait:UITraitHorizontalSizeClass.class];
+            x.frame = on ? CGRectMake(0, 0, 375, f.size.height) : f;
+        }
+        return next();
+    }
     if ([what isEqualToString:@"gone"]) {
         if (!find(arg)) return next();
         if (tries >= 100) return say(@"FAILED: still there");

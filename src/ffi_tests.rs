@@ -479,6 +479,9 @@ fn wrong_logins_and_missing_features_are_explained() {
     create(MASTER, FAST).unwrap();
     let open = |fields: Value, pw: &str| take(unsafe { rr_screen_open(s(&fields.to_string()), s("someone"), s(pw), false, no_wake, std::ptr::null_mut()) });
     for (p, what) in [("Rdp", "RDP"), ("Ssh", "SSH"), ("CloudPc", "365")] {
+        if p == "Rdp" && cfg!(not(windows)) {
+            continue; // there it works: tests/rdp_core.rs
+        }
         let (code, text) = open(json!({ "protocol": p, "host": "x" }), "x");
         assert!(code == RR_NOT_YET && text.contains(what), "{text}");
     }

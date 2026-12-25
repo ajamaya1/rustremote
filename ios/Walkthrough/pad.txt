@@ -31,6 +31,8 @@ delete|4
 type|5999
 hide
 sleep|0.5
+tap|Live video
+sleep|0.5
 shot|pad-04-new-session
 tap|Save
 sleep|1.5
