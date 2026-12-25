@@ -62,4 +62,4 @@ What changed for people who use LabCommander (called RustRemote up to 0.6.9). Th
 
 ## 0.6.5
 
-- First version in this repository: tabs for RDP, VNC, SSH and Windows 365, an encrypted vault, Windows and Mac.
+- First version in this repository: tabs for RDP, VNC, SSH and Windows 365, an encrypted vault, Windows and Mac (Windows 365 on Windows only).
