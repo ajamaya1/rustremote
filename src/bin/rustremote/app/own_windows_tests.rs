@@ -353,6 +353,17 @@ fn what_stays_in_tabs() {
     assert!(can_move(&s(Protocol::Vnc)) && can_move(&s(Protocol::Ssh)));
     assert_eq!(can_move(&s(Protocol::Rdp)), !cfg!(windows));
     assert_eq!(can_move(&s(Protocol::CloudPc)), !cfg!(windows));
+    // The menu says so.
+    for (protocol, stays) in [(Protocol::Vnc, false), (Protocol::Rdp, cfg!(windows))] {
+        let inner = Box::new(FakeTab { notes: Default::default(), status: TabStatus::Connected });
+        let t = OpenTab { session: s(protocol), inner, logged: "", saved_host: String::new() };
+        let out = Context::default().run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| assert!(!menu(ui, &t)));
+        });
+        let text = format!("{:?}", out.shapes);
+        assert!(text.contains("Move to its own window"));
+        assert_eq!(text.contains("sessions stay in tabs."), stays);
+    }
 }
 
 // ------------------------------------------------- with real windows ---

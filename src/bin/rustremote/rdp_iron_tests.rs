@@ -259,8 +259,12 @@ fn tab(port: u16, user: &str, password: &str, known: &Path, f: impl FnOnce(&mut 
 }
 
 fn frame(ctx: &Context, t: &mut RdpTab, events: Vec<Event>) {
+    frame_in(ctx, egui::ViewportId::ROOT, t, events);
+}
+
+fn frame_in(ctx: &Context, window: egui::ViewportId, t: &mut RdpTab, events: Vec<Event>) {
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 560.0));
-    let raw = egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() };
+    let raw = egui::RawInput { viewport_id: window, viewports: [(window, Default::default())].into_iter().collect(), screen_rect: Some(screen), events, focused: true, ..Default::default() };
     let _ = ctx.run(raw, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: 1.0 }));
     });
@@ -323,6 +327,31 @@ fn connects_draws_sends_input_and_reconnects() {
         let (k, m) = (lock(&pc.keys).join(" "), lock(&pc.mouse).join(" "));
         k.contains("Pressed { code: 30") && k.contains("Released { code: 30") && m.contains("Left, pressed: true") && m.contains("Left, pressed: false")
     });
+
+    // Moved to its own window with a key held down: the key is let go, the
+    // connection stays, and typing goes on there.
+    lock(&pc.keys).clear();
+    frame(&ctx, &mut t, vec![key(Key::B, Key::B, true, Modifiers::NONE)]);
+    let own = egui::ViewportId::from_hash_of("own");
+    t.hidden();
+    t.moved(own);
+    for _ in 0..3 {
+        frame_in(&ctx, own, &mut t, vec![]);
+    }
+    frame_in(&ctx, own, &mut t, vec![key(Key::C, Key::C, true, Modifiers::NONE), key(Key::C, Key::C, false, Modifiers::NONE)]);
+    let began = Instant::now();
+    loop {
+        frame_in(&ctx, own, &mut t, vec![]);
+        let k = lock(&pc.keys).join(" ");
+        if k.contains("Released { code: 48") && k.contains("Pressed { code: 46") {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "{k}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!((t.status(), t.log().iter().filter(|l| *l == "connected").count()), (TabStatus::Connected, 1));
+    t.hidden();
+    t.moved(egui::ViewportId::ROOT);
 
     // The PC goes away and comes back: same certificate, no question.
     drop(server);
