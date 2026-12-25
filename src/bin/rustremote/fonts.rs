@@ -29,7 +29,9 @@ fn with(regular: Option<Vec<u8>>, strong: Option<Vec<u8>>) -> Option<FontDefinit
     let plain = d.families.get(&FontFamily::Proportional)?.clone();
     let mut add = |name: &str, bytes: Option<Vec<u8>>, list: &mut Vec<String>| {
         if let Some(b) = bytes {
-            d.font_data.insert(name.into(), Arc::new(FontData::from_owned(b)));
+            // egui puts these a little low in buttons and boxes.
+            let up = egui::FontTweak { y_offset_factor: -0.05, ..Default::default() };
+            d.font_data.insert(name.into(), Arc::new(FontData::from_owned(b).tweak(up)));
             list.insert(0, name.into());
         }
     };

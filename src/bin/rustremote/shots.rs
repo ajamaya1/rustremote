@@ -223,6 +223,8 @@ impl Studio {
 
     fn click(&mut self, at: egui::Pos2, button: egui::PointerButton) {
         self.frame(vec![egui::Event::PointerMoved(at)]);
+        // Until the tooltip stands still.
+        (0..3).for_each(|_| drop(self.frame(vec![])));
         for pressed in [true, false] {
             self.frame(vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE }]);
         }

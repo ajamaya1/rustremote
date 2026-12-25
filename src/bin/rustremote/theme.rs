@@ -121,7 +121,7 @@ static WIN_DARK: Theme = Theme {
     on_accent: rgb(0x000000),
     link: rgb(0xa9bccb),
     ok: rgb(0x8aae91),
-    warn: rgb(0xfce100),
+    warn: rgb(0xe3c478),
     bad: rgb(0xff99a4),
     line: white(14),
     edge: white(140),
@@ -156,7 +156,7 @@ static MAC_LIGHT: Theme = Theme {
     link: rgb(0x46627b),
     ok: rgb(0x5f8a68),
     warn: rgb(0x8a5200),
-    bad: rgb(0x9c4a44),
+    bad: rgb(0x93433d),
     line: black(15),
     edge: rgb(0x4d5058),
     field: black(9),
@@ -182,8 +182,8 @@ static MAC_DARK: Theme = Theme {
     sheet: rgb(0x26272b),
     sheet_edge: white(28),
     text: rgb(0xf4f5f7),
-    text2: rgb(0xb9bcc4),
-    accent: rgb(0x55728c),
+    text2: rgb(0xc4c7ce),
+    accent: rgb(0x58768f),
     accent_hover: rgb(0x4d6980),
     accent_down: rgb(0x456074),
     on_accent: rgb(0xffffff),
@@ -711,9 +711,10 @@ pub fn title(ui: &mut Ui, text: &str) -> Response {
 /// The name of a group of settings.
 pub fn section(ui: &mut Ui, text: &str) {
     let t = of(ui.ctx());
-    ui.add_space(if t.mac { 14.0 } else { 12.0 });
+    ui.add_space(22.0);
     let f = strong_font(ui.ctx(), 14.0);
     ui.label(RichText::new(text).font(f).color(if t.mac { t.text2 } else { t.text }));
+    ui.add_space(4.0);
 }
 /// A recovery code, large enough to copy down.
 pub fn code(ui: &mut Ui, code: &str) {
@@ -882,30 +883,16 @@ fn icon_part(ui: &mut Ui, icon: Icon, name: &str, size: Vec2, icon_size: f32, on
 
 // ---------------------------------------------------------------- choices
 
-/// A switch. `name` is what it turns on or off.
-pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
-    let t = of(ui.ctx());
-    let (rect, mut r) = ui.allocate_exact_size(if t.mac { vec2(38.0, 22.0) } else { vec2(40.0, 20.0) }, Sense::click());
-    if r.clicked() {
-        *on = !*on;
-        r.mark_changed();
-    }
-    r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, name));
-    paint_switch(ui, rect, *on, r.hovered());
-    focus_ring(ui, &r, rect, CornerRadius::same(99));
-    r
-}
-
 fn paint_switch(ui: &Ui, rect: Rect, on: bool, hovered: bool) {
     let t = of(ui.ctx());
     let p = ui.painter();
     if t.mac {
-        p.rect_filled(rect, 99.0, if on { t.accent } else { t.switch_off });
+        p.rect_filled(rect, 99.0, if on { t.accent } else { t.page.blend(t.switch_off) });
         let x = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
         p.circle_filled(pos2(x, rect.center().y + 0.5), 9.3, black(40));
         p.circle_filled(pos2(x, rect.center().y), 9.0, ON_CLOSE);
     } else {
-        let edge = if on { t.accent } else { t.edge };
+        let edge = if on { t.accent } else { t.page.blend(t.edge) };
         p.rect(rect, 99.0, if on { t.accent } else { t.switch_off }, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
         let x = if on { rect.right() - 10.0 } else { rect.left() + 10.0 };
         p.circle_filled(pos2(x, rect.center().y), if hovered { 7.0 } else { 6.0 }, if on { t.on_accent } else { t.text2 });
@@ -977,7 +964,6 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, name: &str, value: &mut T, optio
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 24.0;
             ui.set_min_height(32.0);
-            ui.add_space(-20.0);
             for (v, text, about, can) in options {
                 ui.add_enabled_ui(*can, |ui| radio(ui, value, *v, text)).inner.on_hover_text(*about).on_disabled_hover_text(*about);
             }
@@ -1026,12 +1012,13 @@ pub struct Field<'a> {
     right: f32,
     left: f32,
     bad: bool,
+    round: bool,
     id: Option<Id>,
 }
 
 impl<'a> Field<'a> {
     pub fn new(text: &'a mut dyn egui::TextBuffer, name: &'a str) -> Self {
-        Self { text, name, hint: "", width: f32::INFINITY, rows: 1, password: false, right: 0.0, left: 0.0, bad: false, id: None }
+        Self { text, name, hint: "", width: f32::INFINITY, rows: 1, password: false, right: 0.0, left: 0.0, bad: false, round: false, id: None }
     }
     pub fn hint(mut self, hint: &'a str) -> Self {
         self.hint = hint;
@@ -1066,18 +1053,20 @@ impl<'a> Field<'a> {
         let width = self.width.min(ui.available_width());
         let back = ui.painter().add(Shape::Noop);
         let side = |extra: f32| (11.0 + extra).min(120.0) as i8;
-        let margin = Margin { left: side(self.left), right: side(self.right), top: 6, bottom: 6 };
+        let tall = if self.rows > 1 { 6 } else { 2 }; // a single line is centred
+        let margin = Margin { left: side(self.left), right: side(self.right), top: tall, bottom: tall };
         let mut e = if self.rows > 1 { egui::TextEdit::multiline(self.text).desired_rows(self.rows) } else { egui::TextEdit::singleline(self.text) };
-        e = e.frame(false).password(self.password).margin(margin).desired_width(width).min_size(vec2(width, t.control()));
+        e = e.frame(false).password(self.password).margin(margin).desired_width(width - margin.sum().x).min_size(vec2(width, t.control()));
         if self.rows == 1 {
             e = e.vertical_align(Align::Center);
         }
         if let Some(id) = self.id {
             e = e.id(id);
         }
-        let r = ui.add(e.hint_text(RichText::new(self.hint).color(t.text2)));
+        let mut r = ui.add(e.hint_text(RichText::new(self.hint).color(t.text2)));
+        r.rect += margin; // egui tells only where the text is
         let rect = Rect::from_min_size(r.rect.min, vec2(width, r.rect.height()));
-        ui.painter().set(back, field_shape(ui, rect, r.has_focus(), r.hovered(), self.bad));
+        ui.painter().set(back, field_shape(ui, rect, r.has_focus(), r.hovered(), self.bad, self.round));
         r.ctx.accesskit_node_builder(r.id, |n| {
             n.set_label(self.name);
             if !self.hint.is_empty() {
@@ -1089,15 +1078,16 @@ impl<'a> Field<'a> {
 }
 
 /// The soft box behind a field, marked when it has the keyboard.
-fn field_shape(ui: &Ui, rect: Rect, focus: bool, hover: bool, bad: bool) -> Shape {
+fn field_shape(ui: &Ui, rect: Rect, focus: bool, hover: bool, bad: bool, round: bool) -> Shape {
     let t = of(ui.ctx());
-    let mut all = vec![Shape::rect_filled(rect, t.corner(), if focus { t.field_focus } else if hover { t.field_hover } else { t.field })];
+    let corner = if round { CornerRadius::same(16) } else { t.corner() };
+    let mut all = vec![Shape::rect_filled(rect, corner, if focus { t.field_focus } else if hover { t.field_hover } else { t.field })];
     if t.mac {
         if focus || bad {
-            all.push(Shape::rect_stroke(rect, t.corner(), Stroke::new(if focus { 2.5_f32 } else { 1.0 }, if bad { t.bad } else { t.focus }), StrokeKind::Outside));
+            all.push(Shape::rect_stroke(rect, corner, Stroke::new(if focus { 2.5_f32 } else { 1.0 }, if bad { t.bad } else { t.focus }), StrokeKind::Outside));
         }
     } else if focus || bad {
-        all.push(Shape::rect_stroke(rect, t.corner(), Stroke::new(1.0_f32, t.button_edge), StrokeKind::Inside));
+        all.push(Shape::rect_stroke(rect, corner, Stroke::new(1.0_f32, t.button_edge), StrokeKind::Inside));
         let y = rect.bottom() - 1.0;
         all.push(Shape::line_segment([pos2(rect.left() + 2.0, y), pos2(rect.right() - 2.0, y)], Stroke::new(2.0_f32, if bad { t.bad } else { t.accent })));
     }
@@ -1145,9 +1135,18 @@ fn text_of(ui: &Ui, id: Id, value: u32, shown: &dyn Fn(u32) -> String) -> String
     ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown(value))
 }
 
+/// The mark that a list opens here.
+fn list_arrow(ui: &Ui, c: Pos2) {
+    let t = of(ui.ctx());
+    if t.mac {
+        ui.painter().add(Shape::convex_polygon(vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 3.0)], t.text2, Stroke::NONE));
+    } else {
+        Icon::Down.paint(ui.painter(), c, 12.0, t.text2);
+    }
+}
+
 /// A box that opens a list. `items` draws the list with `item`.
 pub fn pick_box<R>(ui: &mut Ui, name: &str, chosen: &str, width: f32, items: impl FnOnce(&mut Ui) -> R) -> Response {
-    let mac = mac_skin();
     let r = ui
         .scope(|ui| {
             ui.spacing_mut().interact_size.y = 32.0;
@@ -1156,15 +1155,7 @@ pub fn pick_box<R>(ui: &mut Ui, name: &str, chosen: &str, width: f32, items: imp
                 .selected_text(chosen)
                 .width(width.min(ui.available_width()))
                 .truncate()
-                .icon(move |ui, rect, _, _, _| {
-                    let t = of(ui.ctx());
-                    let c = rect.center();
-                    if mac {
-                        ui.painter().add(Shape::convex_polygon(vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 3.0)], t.text2, Stroke::NONE));
-                    } else {
-                        Icon::Down.paint(ui.painter(), c, 12.0, t.text2);
-                    }
-                })
+                .icon(|ui, rect, _, _, _| list_arrow(ui, rect.center()))
                 .show_ui(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     items(ui);
@@ -1351,6 +1342,7 @@ fn fold_id(name: &str) -> Id {
     Id::new(("fold", name))
 }
 /// Opens or closes a `fold` from outside.
+#[cfg(test)]
 pub fn set_fold(ctx: &egui::Context, name: &str, open: bool) {
     ctx.data_mut(|d| d.insert_temp(fold_id(name), open));
 }
@@ -1451,7 +1443,9 @@ pub fn note(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 /// The search box above the session list.
 pub fn search(ui: &mut Ui, text: &mut String, id: Id, hint: &str, name: &str) -> Response {
     let t = of(ui.ctx());
-    let r = Field::new(text, name).hint(hint).id(id).room(if t.mac { 22.0 } else { 0.0 }, if t.mac { 0.0 } else { 24.0 }).show(ui);
+    let mut field = Field::new(text, name);
+    field.round = t.mac;
+    let r = field.hint(hint).id(id).room(if t.mac { 22.0 } else { 0.0 }, if t.mac { 0.0 } else { 24.0 }).show(ui);
     let x = if t.mac { r.rect.left() + 21.0 } else { r.rect.right() - 20.0 };
     Icon::Find.paint(ui.painter(), pos2(x, r.rect.center().y), 16.0, t.text2);
     r
@@ -1480,6 +1474,7 @@ fn first_item() -> Id {
 /// Sizes for the inside of a menu.
 pub fn in_menu<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.set_min_width(200.0);
+    ui.set_max_width(230.0);
     ui.spacing_mut().item_spacing.y = 1.0;
     ui.spacing_mut().button_padding = vec2(10.0, 6.0);
     ui.spacing_mut().interact_size.y = 30.0;
@@ -1571,9 +1566,9 @@ pub fn passkey_button(ui: &mut Ui, text: &str) -> Response {
         let t = of(ui.ctx());
         let (rect, r) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::CLICK);
         ui.painter().circle_filled(rect.center(), 44.0, if r.hovered() { t.button_hover } else { t.field });
-        Icon::Finger.paint(ui.painter(), rect.center(), 46.0, t.link);
+        Icon::Finger.paint(ui.painter(), rect.center(), 46.0, t.text2);
         ui.add_space(12.0);
-        let b = ui.add(Button::new(Kind::Main, text).min(0.0, 36.0));
+        let b = ui.add(wide_button(ui, text));
         if r.clicked() { r } else { b }
     })
     .inner
@@ -1674,7 +1669,13 @@ pub fn field_or_pick(ui: &mut Ui, text: &mut String, name: &str, hint: &str, lis
     }
     let spot = Rect::from_center_size(pos2(r.rect.left() + width - 18.0, r.rect.center().y), vec2(28.0, 26.0));
     let mut sub = ui.new_child(UiBuilder::new().max_rect(spot).id_salt((name, "list")));
-    let open = bare_icon(&mut sub, Icon::Down, &format!("{name}: show the list"), spot.size(), 12.0, false);
+    let (at, open) = sub.allocate_exact_size(spot.size(), Sense::click());
+    open.widget_info(|| WidgetInfo::labeled(WidgetType::Button, sub.is_enabled(), format!("{name}: show the list")));
+    if open.hovered() {
+        ui.painter().rect_filled(at, of(ui.ctx()).button_corner(), of(ui.ctx()).hover);
+    }
+    focus_ring(ui, &open, at, of(ui.ctx()).button_corner());
+    list_arrow(ui, at.center());
     let popup = Id::new(("list of", name));
     if open.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup));
@@ -1773,6 +1774,11 @@ pub fn moves_window(ui: &Ui, rect: Rect) {
 pub fn small_title(ui: &mut Ui, text: &str) {
     let c = of(ui.ctx()).text2;
     ui.label(RichText::new(text).size(13.0).color(c));
+}
+
+/// The app's name in the title bar.
+pub fn title_text(ui: &Ui, x: f32, y: f32) {
+    line_at(ui, x, y, "RustRemote", FontId::proportional(12.0), of(ui.ctx()).text2, 200.0);
 }
 
 pub fn version(ui: &mut Ui) {

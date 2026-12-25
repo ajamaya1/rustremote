@@ -145,8 +145,8 @@ pub struct App {
     look: Look,
     /// The app draws the window's title bar.
     own_title: bool,
-    /// Parts of that title bar: height, tabs, start of the buttons, maximize.
-    strip: Option<(f32, (f32, f32), f32, (f32, f32))>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    strip: Option<Strip>,
     #[cfg(test)]
     shown_tailscale: Option<crate::tailscale::State>,
     transfer: Transfer,
@@ -154,6 +154,15 @@ pub struct App {
     #[cfg(windows)]
     last_frame: std::time::Instant,
     ctx: egui::Context,
+}
+
+/// Where the parts of the title bar are, from the left.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Strip {
+    height: f32,
+    tabs: (f32, f32),
+    buttons: f32,
+    maximize: (f32, f32),
 }
 
 /// The width of a form, in the middle of the window.
@@ -272,6 +281,8 @@ fn mod_key() -> &'static str {
 
 const ONLY_WINDOWS: &str = "Windows only for now.";
 const MANAGED: &str = "Your organization's policy doesn't allow this.";
+/// How much of a status fits beside the tabs, in characters.
+const SHORT: usize = 24;
 /// How long news stays on screen.
 const NEWS: Duration = Duration::from_secs(5);
 
@@ -742,7 +753,10 @@ impl App {
             let place = egui::Rect::from_min_size(egui::pos2(left, all.bottom() - 32.0), egui::vec2(room, 32.0));
             let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(place));
             let reach = if locked {
-                sub.horizontal_centered(|ui| theme::small(ui, "RustRemote")).response.rect.right()
+                {
+                theme::title_text(ui, left, all.center().y);
+                left
+            }
             } else {
                 self.tab_strip(&mut sub, room)
             };
@@ -770,7 +784,7 @@ impl App {
         if theme::window_button(ui, at(1.0), Icon::Close, "Close", false).clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.strip = Some((all.height(), tabs, at(3.0).left(), (at(2.0).left(), at(2.0).right())));
+        self.strip = Some(Strip { height: all.height(), tabs, buttons: at(3.0).left(), maximize: (at(2.0).left(), at(2.0).right()) });
     }
 
     /// Tells Windows where the title bar is. Not while something may lie over
@@ -782,11 +796,11 @@ impl App {
         }
         let ppp = ctx.pixels_per_point();
         let px = |v: f32| (v * ppp).round() as i32;
-        let areas = self.strip.take().filter(|_| !covered).map(|(h, tabs, buttons, max)| crate::wintitle::Areas {
-            height: px(h),
-            tabs: (px(tabs.0), px(tabs.1)),
-            buttons: px(buttons),
-            maximize: (px(max.0), px(max.1)),
+        let areas = self.strip.take().filter(|_| !covered).map(|s| crate::wintitle::Areas {
+            height: px(s.height),
+            tabs: (px(s.tabs.0), px(s.tabs.1)),
+            buttons: px(s.buttons),
+            maximize: (px(s.maximize.0), px(s.maximize.1)),
             edge: 0,
         });
         crate::wintitle::set(self.parent_hwnd, areas.unwrap_or_default());
@@ -870,7 +884,7 @@ impl App {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let mac = theme::mac_skin();
-            let kind = if mac { Kind::Normal } else { Kind::Quiet };
+            let kind = Kind::Quiet;
             if matches!(st, TabStatus::Closed(_)) {
                 again = theme::button(ui, kind, "Reconnect as…").on_hover_text("Type the username/password again").clicked().then_some(true);
                 if ui.add(Button::new(kind, "Reconnect").icon(Icon::Sync)).clicked() {
@@ -885,7 +899,8 @@ impl App {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if mac || self.focus_mode {
                     // Beside the tabs: at the right end, as short as it gets.
-                    let words = if full.chars().count() > 34 { full.chars().take(33).chain("…".chars()).collect() } else { full.clone() };
+                    // A long reason has its own line below.
+                    let words = if full.chars().count() > SHORT { full.split(':').next().unwrap_or_default().to_string() } else { full.clone() };
                     let width = ui.fonts(|f| f.layout_no_wrap(words.clone(), egui::FontId::proportional(14.0), theme::AS_IS).size().x) + 24.0;
                     ui.add_space((ui.available_width() - width).max(0.0));
                     theme::dot_label(ui, Self::light(&st));
@@ -894,7 +909,13 @@ impl App {
                 }
                 ui.spacing_mut().item_spacing.x = 8.0;
                 theme::dot_label(ui, Self::light(&st));
+                // The address and the rest only where they fit.
+                let long = |s: &str| ui.fonts(|f| f.layout_no_wrap(s.into(), egui::FontId::proportional(14.0), theme::AS_IS).size().x) + 8.0;
+                let fits = long(&full) + long(&to) + note.map_or(0.0, |n| long(n) + 16.0) <= ui.available_width();
                 theme::announce(&ui.add(egui::Label::new(&full).truncate()).on_hover_text(&full));
+                if !fits {
+                    return;
+                }
                 if with_address {
                     theme::quiet(ui, to);
                 }
@@ -1007,7 +1028,9 @@ impl App {
                 if mac {
                     if !locked {
                         let on_settings = self.selection == Selection::Settings;
-                        theme::small_title(ui, if self.active_tab.is_some() { "Connected" } else if on_settings { "Settings" } else { "Sessions" });
+                        let state = self.active_tab.and_then(|i| self.tabs.get(i)).map(|t| Self::status_text(&t.inner.status()));
+                        let state = state.as_deref().and_then(|s| s.split(':').next());
+                        theme::small_title(ui, state.unwrap_or(if on_settings { "Settings" } else { "Sessions" }));
                     }
                 } else {
                     self.main_tools(ui, actions);
@@ -1170,7 +1193,7 @@ impl App {
         let (t, mac) = (theme::of(ctx), theme::mac_skin());
         let frame = egui::Frame::new().fill(if mac { t.top } else { t.side });
         let frame = if mac { frame.inner_margin(egui::Margin::same(8)) } else { frame };
-        egui::SidePanel::left("tree").resizable(true).default_width(if mac { 236.0 } else { 240.0 }).width_range(200.0..=440.0).show_separator_line(false).frame(frame).show(ctx, |ui| {
+        egui::SidePanel::left("tree").resizable(true).default_width(if mac { 252.0 } else { 240.0 }).width_range(200.0..=440.0).show_separator_line(false).frame(frame).show(ctx, |ui| {
             if mac {
                 let box_ = ui.max_rect();
                 ui.painter().rect(box_, 14.0, t.side, egui::Stroke::new(1.0_f32, t.line), egui::StrokeKind::Inside);
@@ -1456,22 +1479,31 @@ impl App {
             }
             ui.spacing_mut().item_spacing.y = 0.0;
             if self.focus_mode || (mac && !self.tabs.is_empty()) {
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                    ui.set_height(34.0);
-                    ui.horizontal(|ui| {
-                        let room = ui.available_width() - if self.active_tab.is_some() || self.focus_mode { 420.0 } else { 0.0 };
-                        ui.allocate_ui(egui::vec2(room.max(120.0), 32.0), |ui| self.tab_strip(ui, room.max(120.0)));
-                        match self.active_tab {
-                            Some(i) => self.session_state(ui, i, false),
-                            None if self.focus_mode => {
-                                if ui.add(Button::new(Kind::Quiet, "Exit full screen").icon(Icon::Window)).clicked() {
-                                    self.set_focus_mode(false);
-                                }
-                            }
-                            None => {}
+                let (fill, edge) = if mac { (t.page, egui::Margin { left: 8, right: 8, top: 2, bottom: 8 }) } else { (t.top, egui::Margin { left: 8, right: 8, top: 4, bottom: 0 }) };
+                egui::Frame::new().fill(fill).inner_margin(edge).show(ui, |ui| {
+                    ui.set_height(32.0);
+                    let all = ui.max_rect();
+                    let ended = self.active_tab.and_then(|i| self.tabs.get(i)).is_some_and(|t| matches!(t.inner.status(), TabStatus::Closed(_)));
+                    let beside = if ended { 500.0 } else if self.active_tab.is_some() || self.focus_mode { 420.0 } else { 0.0 };
+                    let room = (all.width() - beside).max(120.0);
+                    let (tabs, rest) = all.split_left_right_at_x(all.left() + room);
+                    self.tab_strip(&mut ui.new_child(egui::UiBuilder::new().max_rect(tabs)), room);
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rest).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                        if let Some(i) = self.active_tab {
+                            self.session_state(ui, i, false);
+                        } else if self.focus_mode && ui.add(Button::new(Kind::Quiet, "Exit full screen").icon(Icon::Window)).clicked() {
+                            self.set_focus_mode(false);
                         }
                     });
                 });
+                // Why it ended, where the strip has no room for it.
+                let full = self.active_tab.and_then(|i| self.tabs.get(i)).map(|t| Self::status_text(&t.inner.status()));
+                if let Some(full) = full.filter(|f| f.chars().count() > SHORT) {
+                    egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 20, top: 0, bottom: 8 }).show(ui, |ui| {
+                        theme::wrap(ui);
+                        theme::quiet(ui, full);
+                    });
+                }
             } else if let Some(i) = self.active_tab {
                 let strip = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 8, top: 4, bottom: 4 }).show(ui, |ui| {
                     ui.set_height(32.0);
@@ -1579,7 +1611,7 @@ impl App {
                 ui.add_space(12.0);
                 keep = self.session_actions(ui, &mut s, changed, actions);
             }
-            ui.add_space(14.0);
+            ui.add_space(if theme::mac_skin() { 14.0 } else { 24.0 });
         });
         // By session: another one starts at its top.
         egui::ScrollArea::vertical().id_salt(("editor", &s.id)).auto_shrink(false).show(ui, |ui| page(ui, |ui| self.session_form(ui, &mut s)));
@@ -2004,7 +2036,7 @@ impl App {
                     ui.add_space(12.0);
                     (deleted, cancelled) = self.credential_actions(ui, &c, is_saved, changed, actions);
                 }
-                ui.add_space(14.0);
+                ui.add_space(if theme::mac_skin() { 14.0 } else { 24.0 });
                 let key = secrets::credential_key(&c.id);
                 let has_pw = is_saved && self.has_password(&key);
                 let mut f = Form::new(ui);
@@ -2015,6 +2047,7 @@ impl App {
                 f.end(ui);
                 let users: Vec<&str> = self.store.sessions.iter().filter(|s| s.credential_id.as_deref() == Some(&c.id)).map(|s| s.name.as_str()).collect();
                 if !users.is_empty() {
+                    ui.add_space(10.0);
                     theme::wrap(ui);
                     theme::quiet(ui, format!("Used by: {}", users.join(", ")));
                 }
@@ -2032,42 +2065,54 @@ impl App {
 
     /// Returns whether it was deleted, and whether a new one was given up.
     fn credential_actions(&mut self, ui: &mut egui::Ui, c: &Credential, is_saved: bool, changed: bool, actions: &mut Vec<Action>) -> (bool, bool) {
-        let (mut deleted, mut cancelled) = (false, false);
+        let mac = theme::mac_skin();
+        let tall = if mac { 36.0 } else { 32.0 };
+        let (mut save, mut other) = (false, false);
+        let sure = self.confirm_delete;
+        let (kind, text) = match (is_saved, sure) {
+            (false, _) => (Kind::Quiet, "Cancel"),
+            (true, true) => (Kind::Danger, "Click again to delete"),
+            (true, false) => (if mac { Kind::Danger } else { Kind::Quiet }, "Delete"),
+        };
+        let main = Button::new(Kind::Main, "Save").min(96.0, tall);
+        let second = Button::new(kind, text).min(0.0, tall);
         ui.horizontal(|ui| {
-            if ui.add_enabled(changed, Button::new(Kind::Main, "Save").min(96.0, 32.0)).clicked() {
-                self.save_credential(c);
-            }
-            if !is_saved {
-                cancelled = theme::button(ui, Kind::Quiet, "Cancel").clicked();
-                return;
-            }
-            let sure = self.confirm_delete;
-            if !theme::button(ui, if sure { Kind::Danger } else { Kind::Quiet }, if sure { "Click again to delete" } else { "Delete" }).clicked() {
-                return;
-            }
-            self.confirm_delete = true;
-            if sure {
-                let key = secrets::credential_key(&c.id);
-                secrets::delete(&key);
-                // Or "Remember password" would save it for a credential that is gone.
-                if self.prompt.as_ref().is_some_and(|p| p.remember_key.as_deref() == Some(&key)) {
-                    self.prompt = None;
-                }
-                audit::log("credential.deleted", &format!("credential={}", c.id));
-                self.pw_cache.remove(&key);
-                self.store.credentials.retain(|x| x.id != c.id);
-                for s in &mut self.store.sessions {
-                    if s.credential_id.as_deref() == Some(&c.id) {
-                        s.credential_id = None;
-                    }
-                }
-                self.save_store();
-                self.info(format!("Deleted credential \"{}\"", c.name));
-                actions.push(Action::Select(Selection::None));
-                deleted = true;
+            if mac {
+                other = ui.add(second).clicked();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| save = ui.add_enabled(changed, main).clicked());
+            } else {
+                save = ui.add_enabled(changed, main).clicked();
+                other = ui.add(second).clicked();
             }
         });
-        (deleted, cancelled)
+        if save {
+            self.save_credential(c);
+        }
+        if !other || !is_saved {
+            return (false, other);
+        }
+        self.confirm_delete = true;
+        if !sure {
+            return (false, false);
+        }
+        let key = secrets::credential_key(&c.id);
+        secrets::delete(&key);
+        // Or "Remember password" would save it for a credential that is gone.
+        if self.prompt.as_ref().is_some_and(|p| p.remember_key.as_deref() == Some(&key)) {
+            self.prompt = None;
+        }
+        audit::log("credential.deleted", &format!("credential={}", c.id));
+        self.pw_cache.remove(&key);
+        self.store.credentials.retain(|x| x.id != c.id);
+        for s in &mut self.store.sessions {
+            if s.credential_id.as_deref() == Some(&c.id) {
+                s.credential_id = None;
+            }
+        }
+        self.save_store();
+        self.info(format!("Deleted credential \"{}\"", c.name));
+        actions.push(Action::Select(Selection::None));
+        (true, false)
     }
 
     fn settings_editor(&mut self, ui: &mut egui::Ui) {

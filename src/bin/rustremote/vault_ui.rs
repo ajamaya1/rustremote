@@ -790,7 +790,7 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
     let mut win = v.windows_unlock_enabled() && !policy.no_windows_unlock;
     let can = !policy.no_windows_unlock && !v.passkey_required();
     let name = if cfg!(windows) { "Unlock with Windows on this PC" } else { "Unlock with this Mac's keychain" };
-    let about = if cfg!(target_os = "macos") { format!("No password prompt. {MAC_KEYCHAIN_NOTE}") } else { "No password prompt.".into() };
+    let about = if cfg!(target_os = "macos") { format!("No password prompt. Any program running under your account could then open the vault. {MAC_KEYCHAIN_NOTE}") } else { "No password prompt. Any program running under your account could then open the vault.".into() };
     let r = ui.add_enabled_ui(can, |ui| theme::switch_row(ui, name, &about, &mut win)).inner;
     if r.on_disabled_hover_text(if policy.no_windows_unlock { MANAGED } else { "Turn off \"Require the passkey\" first." }).changed() {
         st.asking = win;
@@ -807,7 +807,8 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
     }
     if st.asking {
         more(ui, |ui| {
-            theme::warn(ui, "Any program running under your account could then open the vault. Enter the master password to turn it on:");
+            theme::warn(ui, "Any program running under your account could then open the vault.");
+            ui.label("Enter the master password to turn it on:");
             ui.horizontal_wrapped(|ui| {
                 theme::password(ui, &mut st.old, "Master password", "Master password", 290.0, &mut st.shown);
                 if theme::button(ui, Kind::Main, "Turn on").clicked() {
