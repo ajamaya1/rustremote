@@ -332,24 +332,13 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         vpn = [arg isEqualToString:@"on"];
         return next();
     }
-    if ([what isEqualToString:@"copy"]) {
-        UIPasteboard.generalPasteboard.string = arg;
+    if ([what isEqualToString:@"link"]) { // a made-up key: the list, without a way to sign in
+        typedef struct { const char *at; size_t length; } Text;
+        typedef struct { int32_t status; uint8_t *at; size_t length; } Reply;
+        Reply (*set)(Text) = dlsym(RTLD_DEFAULT, "rr_tailnet_set_key");
+        if (!set) return say(@"FAILED: can't reach the core");
+        set((Text){ arg.UTF8String, strlen(arg.UTF8String) });
         return next();
-    }
-    if ([what isEqualToString:@"clipboard"]) { // is there still something?
-        say(UIPasteboard.generalPasteboard.hasStrings ? @"clipboard: full" : @"clipboard: empty");
-        return next();
-    }
-    if ([what isEqualToString:@"paste"]) { // Apple's button only believes real fingers
-        for (UIWindow *x in windows().reverseObjectEnumerator) {
-            UIPasteControl *c = (id)kindOf(x, @"UIPasteControl");
-            if (![c isKindOfClass:UIPasteControl.class]) continue;
-            id<UIPasteConfigurationSupporting> t = c.target;
-            if (!t) return say(@"FAILED: the paste button has no target");
-            [t pasteItemProviders:UIPasteboard.generalPasteboard.itemProviders];
-            return next();
-        }
-        return say(@"FAILED: no paste button");
     }
     if ([what isEqualToString:@"narrow"]) { // about as beside another app
         for (UIWindow *x in windows()) if ([x.rootViewController.view.window isEqual:x] && x.windowLevel == UIWindowLevelNormal) {
@@ -370,7 +359,10 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         UIResponder *r = nil;
         for (UIWindow *x in windows().reverseObjectEnumerator) if ((r = first(x))) break;
         if ([r isKindOfClass:UISearchBar.class]) r = ((UISearchBar *)r).searchTextField;
-        if (![r conformsToProtocol:@protocol(UIKeyInput)]) return say([NSString stringWithFormat:@"FAILED: nowhere to type (%@)", r]);
+        if (![r conformsToProtocol:@protocol(UIKeyInput)]) { // the first keyboard takes its time
+            if (tries < 50) return after(0.1, ^{ run(lines, at, tries + 1); });
+            return say([NSString stringWithFormat:@"FAILED: nowhere to type (%@)", r]);
+        }
         if ([what isEqualToString:@"delete"]) {
             for (int i = 0; i < arg.intValue; i++) [(id<UIKeyInput>)r deleteBackward];
             return next();
