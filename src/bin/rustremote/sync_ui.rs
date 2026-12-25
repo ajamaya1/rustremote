@@ -8,22 +8,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use eframe::egui::{self, Color32, RichText};
-use rustremote::sync::book::Kind;
+use eframe::egui;
+use rustremote::sync::book::Kind as Item;
 use rustremote::sync::desk::Old;
-use rustremote::sync::service::{Attention, Host, Info, Look, Service, Status};
-use rustremote::sync::Id;
+use rustremote::sync::service::{Around, Attention, Host, Info, Look, Service, Status};
+use rustremote::sync::{Id, PORT};
 use zeroize::Zeroizing;
 
+use crate::announce::Announcement;
 use crate::store::{self, Store};
 use crate::tailscale::{State, Tailscale};
+use crate::theme::{self, Button, Icon, Kind, NAME};
 use crate::{audit, sync_vault, vault, winsec};
 
-/// `theme::NAME` once the new screens are merged.
-const NAME: &str = "RustRemote";
-const AMBER: Color32 = Color32::from_rgb(230, 170, 60);
-const RED: Color32 = Color32::from_rgb(235, 90, 90);
-const GREEN: Color32 = Color32::from_rgb(110, 200, 120);
 /// Several changes in a row go out together.
 const SETTLE: Duration = Duration::from_secs(2);
 
@@ -47,8 +44,8 @@ impl Host for Desktop {
     fn forget(&self, data: &[u8]) {
         vault::dpapi_forget_blob(data);
     }
-    fn addresses(&self) -> Vec<IpAddr> {
-        crate::tailscale::own_addresses()
+    fn around(&self) -> Around {
+        crate::tailscale::around()
     }
     fn changed(&self) {
         self.ctx.request_repaint();
@@ -101,8 +98,10 @@ pub struct Sync {
     message: Option<(String, bool)>,
     /// Lists that need the vault, read again now and then.
     old: Option<(Instant, Vec<Old>)>,
-    item: Option<(Kind, String, String)>,
+    item: Option<(Item, String, String)>,
     versions: Vec<Old>,
+    /// While a code is shown. `None` inside: the system can't.
+    announced: Option<Option<Announcement>>,
 }
 
 impl Sync {
@@ -117,7 +116,22 @@ impl Sync {
             (self.changed, self.old, self.item) = (None, None, None);
             self.versions.clear();
             self.code.clear();
+            self.announced = None;
+            // A code nobody sees any more shouldn't work either.
+            service.cancel_invite();
             return None;
+        }
+        let st = service.status();
+        match (st.code.is_some(), st.address) {
+            (true, Some(at)) if self.announced.is_none() => {
+                let name = st.devices.iter().find(|d| d.this).map_or("", |d| &d.name);
+                self.announced = Some(Announcement::new(name, at, PORT));
+            }
+            (false, _) => self.announced = None,
+            _ => {}
+        }
+        if st.code.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
         let writes = vault::WRITES.load(Ordering::Relaxed);
         if writes != self.seen {
@@ -151,44 +165,47 @@ impl Sync {
     /// Small, and only when something needs attention. True when clicked.
     pub fn badge(&self, ui: &mut egui::Ui) -> bool {
         let Some(a) = self.status().attention else { return false };
-        ui.small_button(RichText::new("⚠ Your devices").color(AMBER)).on_hover_text(words(&a)).clicked()
+        ui.add(Button::new(Kind::Quiet, "Your devices").icon(Icon::Warning).lesser()).on_hover_text(words(&a)).clicked()
     }
 
     /// Settings > "Your devices".
     pub fn section(&mut self, ui: &mut egui::Ui, store: &Store, tailscale: &Tailscale) {
-        ui.add_space(12.0);
-        ui.strong("Your devices");
-        ui.separator();
+        theme::section(ui, "Your devices");
         if !sync_vault::allowed() {
-            ui.weak("Your organization's policy doesn't allow sharing passwords between devices.");
+            theme::small(ui, "Your organization doesn't allow sharing passwords between devices.");
             return;
         }
         self.joined(ui.ctx());
         let st = self.status();
-        if let Some(a) = &st.attention {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(AMBER, words(a));
-                if matches!(a, Attention::Deleted(_) | Attention::WrongCodes) && ui.small_button("OK").clicked() {
+        ui.scope(|ui| {
+            theme::wrap(ui);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            if let Some(a) = &st.attention {
+                theme::warn(ui, words(a));
+                if matches!(a, Attention::Deleted(_) | Attention::WrongCodes) && theme::button(ui, Kind::Quiet, "OK").clicked() {
                     self.act(|s| {
                         s.dismiss();
                         Ok(())
                     }, "");
                 }
-            });
-        }
-        let removed = matches!(st.attention, Some(Attention::RemovedBy(_)));
-        if removed {
-            self.start_over(ui);
-        } else if st.on {
-            self.devices(ui, &st);
-            self.invite(ui, &st);
-            self.ways_back(ui, store);
-        } else {
-            self.off(ui, &st, tailscale);
-        }
-        if let Some((m, bad)) = &self.message {
-            ui.colored_label(if *bad { RED } else { GREEN }, m);
-        }
+            }
+            if matches!(st.attention, Some(Attention::RemovedBy(_))) {
+                self.start_over(ui);
+            } else if st.on {
+                self.devices(ui, &st);
+                self.invite(ui, &st);
+            } else {
+                self.off(ui, &st, tailscale);
+            }
+            if let Some((m, bad)) = &self.message {
+                theme::result(ui, m, *bad);
+            }
+            ui.add_space(8.0);
+            if st.on && theme::fold(ui, "Bring something back") {
+                self.ways_back(ui, store);
+            }
+        });
+        theme::line(ui);
     }
 
     fn act(&mut self, f: impl FnOnce(&Service) -> Result<()>, done: &str) {
@@ -216,24 +233,23 @@ impl Sync {
 
     fn off(&mut self, ui: &mut egui::Ui, st: &Status, tailscale: &Tailscale) {
         ui.label("Have the same sessions and logins on all your devices. They send changes directly to each other over Tailscale, encrypted. No account needed.");
-        let ask = if cfg!(windows) { "Windows may ask if" } else { "Your Mac may ask if" };
-        ui.weak(format!("{ask} {NAME} may accept connections. Allow it, so that your other devices can reach this computer."));
-        ui.weak("SSH key files, extra command options, screen sizes and app settings stay on each device.");
+        let system = if cfg!(windows) { "Windows" } else { "Your Mac" };
+        theme::small(ui, format!("{system} may ask if {NAME} may accept connections. Allow it, so that your other devices can reach this computer."));
+        theme::small(ui, "SSH key files, extra command options, screen sizes and app settings stay on each device.");
         if self.name.is_empty() {
             self.name = computer_name();
         }
-        ui.horizontal(|ui| {
-            ui.label("Name of this device:");
-            ui.add(egui::TextEdit::singleline(&mut self.name).char_limit(60).desired_width(200.0));
-        });
+        theme::above(ui, "Name of this device");
+        theme::Field::new(&mut self.name, "Name of this device").width(260.0).show(ui);
+        self.name = self.name.chars().take(60).collect();
         let busy = self.joining.is_some();
         ui.horizontal(|ui| {
-            if ui.add_enabled(!busy && !self.name.trim().is_empty(), egui::Button::new("Turn on")).clicked() {
+            if theme::button_if(ui, !busy && !self.name.trim().is_empty(), Kind::Main, "Turn on").clicked() {
                 let name = self.name.clone();
                 self.page = Page::None;
                 self.act(|s| s.turn_on(&name), "");
             }
-            if st.devices.len() < 2 && ui.add_enabled(!busy, egui::Button::new("I have a code")).clicked() {
+            if st.devices.len() < 2 && theme::button_if(ui, !busy, Kind::Normal, "I have a code").clicked() {
                 (self.page, self.message) = (Page::Join, None);
             }
         });
@@ -243,33 +259,35 @@ impl Sync {
     }
 
     fn join(&mut self, ui: &mut egui::Ui, tailscale: &Tailscale) {
+        ui.add_space(6.0);
         ui.label("On a device that already has your sessions, open Settings > Your devices > Add a device. Then choose it here and type its code.");
-        let list = match tailscale.state(ui.ctx()).0 {
+        let list: Vec<(String, String)> = match tailscale.state(ui.ctx()).0 {
             State::On(d) => d.into_iter().filter(|d| d.mine && d.online).map(|d| (d.name, d.ip)).collect(),
             _ => Vec::new(),
         };
-        ui.horizontal(|ui| {
-            ui.label("Computer:");
-            let chosen = list.iter().find(|d| d.1 == self.computer).map_or("Choose", |d| &d.0);
-            egui::ComboBox::from_id_salt("sync-computer").selected_text(chosen).show_ui(ui, |ui| {
-                for (name, ip) in &list {
-                    ui.selectable_value(&mut self.computer, ip.clone(), name);
+        let chosen = list.iter().find(|d| d.1 == self.computer).map_or("Choose a computer", |d| &d.0);
+        theme::pick_box(ui, "Computer", chosen, 260.0, |ui| {
+            for (name, ip) in &list {
+                if theme::item(ui, *ip == self.computer, name).clicked() {
+                    self.computer = ip.clone();
                 }
-            });
-            ui.add(egui::TextEdit::singleline(&mut self.computer).hint_text("or its Tailscale address").desired_width(180.0));
+            }
         });
+        theme::Field::new(&mut self.computer, "Tailscale address").hint("or type its Tailscale address").width(260.0).show(ui);
         let busy = self.joining.is_some();
+        let r = theme::Field::new(&mut self.code, "Code").hint("Code, like 1234 5678").width(260.0).show(ui);
+        self.code = self.code.chars().take(12).collect();
+        let ready = !busy && self.code.bytes().filter(u8::is_ascii_digit).count() == 8;
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if busy {
+            theme::working(ui, "Joining…");
+            return;
+        }
         ui.horizontal(|ui| {
-            ui.label("Code:");
-            let r = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.code).hint_text("1234 5678").char_limit(12).desired_width(120.0));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let ready = !busy && self.code.bytes().filter(u8::is_ascii_digit).count() == 8;
-            if ui.add_enabled(ready, egui::Button::new("Join")).clicked() || enter && ready {
+            if theme::button_if(ui, ready, Kind::Main, "Join").clicked() || enter && ready {
                 self.start_join(ui.ctx());
             }
-            if busy {
-                ui.spinner();
-            } else if ui.button("Cancel").clicked() {
+            if theme::button(ui, Kind::Normal, "Cancel").clicked() {
                 self.page = Page::None;
                 self.code.clear();
             }
@@ -292,179 +310,174 @@ impl Sync {
     }
 
     fn devices(&mut self, ui: &mut egui::Ui, st: &Status) {
-        egui::Grid::new("sync-devices").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
-            for d in &st.devices {
-                ui.label(&d.name);
-                ui.weak(contact(d, now()));
-                if !d.this && ui.small_button("Remove").clicked() {
+        for d in &st.devices {
+            theme::row(ui, &d.name, &contact(d, now()), 100.0, |ui| {
+                if !d.this && theme::button(ui, Kind::Danger, "Remove").clicked() {
                     self.page = Page::Remove(d.id, d.name.clone());
                 }
-                ui.end_row();
-            }
-        });
+            });
+            theme::line(ui);
+        }
         if let Page::Remove(id, name) = self.page.clone() {
-            ui.colored_label(AMBER, format!("Remove \"{name}\"? It gets no more changes, but keeps what it already has. If it was lost or stolen, also change the passwords it had."));
+            theme::warn(ui, format!("Remove \"{name}\"? It gets no more changes, but keeps what it already has. If it was lost or stolen, also change the passwords it had."));
             ui.horizontal(|ui| {
-                if ui.button("Remove").clicked() {
+                if theme::button(ui, Kind::Danger, "Yes, remove it").clicked() {
                     self.page = Page::None;
                     self.act(|s| s.remove(id), &format!("\"{name}\" is removed. If it was lost or stolen, change the passwords it had."));
                 }
-                if ui.button("Cancel").clicked() {
+                if theme::button(ui, Kind::Normal, "Cancel").clicked() {
                     self.page = Page::None;
                 }
             });
         }
-        ui.weak(if st.reachable {
+        theme::small(ui, if st.reachable {
             "Your other devices can reach this computer while the app is open, also when the vault is locked."
         } else {
             "Your other devices can't reach this computer now. Is Tailscale on? Changes still come in through devices that this one can reach."
         });
         if st.odd > 0 {
-            ui.weak(format!("{} can't be shared, because they are too large.", things(st.odd)));
+            theme::small(ui, format!("{} can't be shared, because they are too large.", things(st.odd)));
         }
     }
 
     fn invite(&mut self, ui: &mut egui::Ui, st: &Status) {
         ui.horizontal(|ui| {
-            if ui.add_enabled(st.code.is_none(), egui::Button::new("Add a device")).clicked() {
+            if theme::button_if(ui, st.code.is_none() && st.reachable, Kind::Main, "Add a device").on_disabled_hover_text("Turn Tailscale on first.").clicked() {
                 self.act(|s| s.invite().map(|_| ()), "");
             }
-            if ui.add_enabled(st.devices.len() > 1, egui::Button::new("Sync now")).clicked() {
+            if theme::button_if(ui, st.devices.len() > 1, Kind::Normal, "Sync now").clicked() {
                 self.act(|s| {
                     s.sync_now();
                     Ok(())
                 }, "");
             }
-            if ui.button("Turn off").on_hover_text("Nothing is sent or received any more. What is here stays.").clicked() {
+            if theme::button(ui, Kind::Normal, "Turn off").on_hover_text("Nothing is sent or received any more. What is here stays.").clicked() {
                 self.act(|s| s.turn_off(), "");
             }
             if st.busy {
-                ui.spinner();
+                theme::spinner(ui);
             }
         });
         if let Some((code, left)) = &st.code {
+            ui.add_space(6.0);
             ui.label("On the new device, open Settings > Your devices > I have a code. Choose this computer and type:");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} {}", &code[..4], &code[4..])).monospace().size(26.0).strong());
-                ui.weak(format!("{}:{:02} left", left / 60, left % 60));
-                if ui.button("Cancel").clicked() {
-                    self.act(|s| {
-                        s.cancel_invite();
-                        Ok(())
-                    }, "");
-                }
-            });
-            ui.weak("Only type it on your own device. Whoever has it gets all your sessions and passwords.");
-            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            theme::code(ui, &format!("{} {}", &code[..4], &code[4..]));
+            theme::small(ui, format!("{}:{:02} left", left / 60, left % 60));
+            if let Some(at) = st.address {
+                ui.label("An iPad on the same Wi-Fi finds this computer by itself. Anywhere else, type this address there:");
+                theme::code(ui, &at.to_string());
+            }
+            theme::small(ui, "Only type the code on your own device. Whoever has it gets all your sessions and passwords.");
+            if theme::button(ui, Kind::Normal, "Cancel").clicked() {
+                self.act(|s| {
+                    s.cancel_invite();
+                    Ok(())
+                }, "");
+            }
         } else if let Some(name) = &st.added {
-            ui.colored_label(GREEN, format!("\"{name}\" is added."));
+            theme::result(ui, format!("\"{name}\" is added."), false);
         }
     }
 
     fn start_over(&mut self, ui: &mut egui::Ui) {
         if self.page != Page::StartOver {
-            if ui.button("Start over").clicked() {
+            if theme::button(ui, Kind::Normal, "Start over").clicked() {
                 self.page = Page::StartOver;
             }
             return;
         }
         ui.label("This forgets your other devices. Your sessions and logins stay here. After that you can add this device again.");
         ui.horizontal(|ui| {
-            if ui.button("Start over").clicked() {
+            if theme::button(ui, Kind::Main, "Yes, start over").clicked() {
                 self.page = Page::None;
                 self.act(|s| s.start_over(), "");
             }
-            if ui.button("Cancel").clicked() {
+            if theme::button(ui, Kind::Normal, "Cancel").clicked() {
                 self.page = Page::None;
             }
         });
     }
 
     fn ways_back(&mut self, ui: &mut egui::Ui, store: &Store) {
-        ui.collapsing("Bring something back", |ui| {
-            let Some(s) = self.service.clone() else { return };
-            if self.old.as_ref().is_none_or(|o| o.0.elapsed() > Duration::from_secs(5)) {
-                self.old = Some((Instant::now(), s.deleted().unwrap_or_default()));
-                if let Some((kind, id, _)) = &self.item {
-                    self.versions = s.earlier(*kind, id).unwrap_or_default();
-                }
+        let Some(s) = self.service.clone() else { return };
+        if self.old.as_ref().is_none_or(|o| o.0.elapsed() > Duration::from_secs(5)) {
+            self.old = Some((Instant::now(), s.deleted().unwrap_or_default()));
+            if let Some((kind, id, _)) = &self.item {
+                self.versions = s.earlier(*kind, id).unwrap_or_default();
             }
-            let mut back: Option<Id> = None;
-            let list = self.old.as_ref().map_or(&[][..], |o| &o.1);
-            ui.label("Deleted in the last 30 days:");
-            if list.is_empty() {
-                ui.weak("Nothing.");
-            }
-            for o in list {
-                ui.horizontal(|ui| {
-                    if ui.small_button("Bring back").clicked() {
-                        back = Some(o.version);
-                    }
-                    ui.label(&o.name);
-                    ui.weak(format!("{}deleted {} on {}, {} left", lead(&o.detail), ago(o.when, now()), o.by, days(o.days_left)));
-                });
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Earlier versions of:");
-                let chosen = self.item.as_ref().map_or("Choose", |i| &i.2).to_string();
-                let before = self.item.clone();
-                egui::ComboBox::from_id_salt("sync-item").selected_text(chosen).height(300.0).show_ui(ui, |ui| {
-                    let sessions = store.sessions.iter().map(|s| (Kind::Session, s.id.clone(), s.name.clone()));
-                    let logins = store.credentials.iter().map(|c| (Kind::Login, c.id.clone(), format!("{} (login)", c.name)));
-                    for i in sessions.chain(logins) {
-                        let text = i.2.clone();
-                        ui.selectable_value(&mut self.item, Some(i), text);
-                    }
-                });
-                if self.item != before {
-                    self.old = None;
+        }
+        let mut back: Option<Id> = None;
+        let list = self.old.as_ref().map_or(&[][..], |o| &o.1);
+        theme::strong(ui, "Deleted in the last 30 days", 14.0);
+        if list.is_empty() {
+            theme::small(ui, "Nothing.");
+        }
+        for o in list {
+            let about = format!("{}deleted {} on {}, {} left", lead(&o.detail), ago(o.when, now()), o.by, days(o.days_left));
+            theme::row(ui, &o.name, &about, 120.0, |ui| {
+                if theme::button(ui, Kind::Normal, "Bring back").clicked() {
+                    back = Some(o.version);
                 }
             });
-            if self.item.is_some() && self.old.is_some() && self.versions.is_empty() {
-                ui.weak("There is no earlier version.");
-            }
-            for o in &self.versions {
-                ui.horizontal(|ui| {
-                    if ui.small_button("Use this one").clicked() {
-                        back = Some(o.version);
-                    }
-                    ui.label(&o.name);
-                    ui.weak(format!("{}saved {} on {}", lead(&o.detail), ago(o.when, now()), o.by));
-                });
-            }
-            if let Some(v) = back {
-                self.old = None;
-                self.act(|s| s.bring_back(v), "It's back, with its password.");
-            }
-            ui.add_space(6.0);
-            let copies = s.days();
-            if !copies.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Everything as it was at the start of:");
-                    for d in &copies {
-                        if ui.small_button(date(*d)).clicked() {
-                            self.page = Page::Day(*d);
-                        }
-                    }
-                });
-            }
-            if let Page::Day(d) = self.page {
-                ui.colored_label(AMBER, format!("Go back to {}? This changes all your devices. What you added since then stays.", date(d)));
-                ui.horizontal(|ui| {
-                    if ui.button("Go back").clicked() {
-                        self.page = Page::None;
-                        self.message = Some(match s.bring_back_day(d) {
-                            Ok(n) => (format!("{} changed.", things(n)), false),
-                            Err(e) => (format!("{e:#}"), true),
-                        });
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.page = Page::None;
-                    }
-                });
+        }
+        ui.add_space(8.0);
+        theme::strong(ui, "Earlier versions", 14.0);
+        let chosen = self.item.as_ref().map_or("Choose a session or login", |i| &i.2).to_string();
+        let mut picked = None;
+        theme::pick_box(ui, "Session or login", &chosen, 300.0, |ui| {
+            let sessions = store.sessions.iter().map(|s| (Item::Session, s.id.clone(), s.name.clone()));
+            let logins = store.credentials.iter().map(|c| (Item::Login, c.id.clone(), format!("{} (login)", c.name)));
+            for i in sessions.chain(logins) {
+                if theme::item(ui, self.item.as_ref() == Some(&i), &i.2).clicked() {
+                    picked = Some(i);
+                }
             }
         });
+        if picked.is_some() {
+            self.item = picked;
+            self.versions.clear();
+            self.old = None;
+        } else if self.item.is_some() && self.versions.is_empty() {
+            theme::small(ui, "There is no earlier version.");
+        }
+        for o in &self.versions {
+            theme::row(ui, &o.name, &format!("{}saved {} on {}", lead(&o.detail), ago(o.when, now()), o.by), 120.0, |ui| {
+                if theme::button(ui, Kind::Normal, "Use this one").clicked() {
+                    back = Some(o.version);
+                }
+            });
+        }
+        if let Some(v) = back {
+            self.old = None;
+            self.act(|s| s.bring_back(v), "It's back, with its password.");
+        }
+        let copies = s.days();
+        if !copies.is_empty() {
+            ui.add_space(8.0);
+            theme::strong(ui, "Everything as it was at the start of a day", 14.0);
+            ui.horizontal_wrapped(|ui| {
+                for d in &copies {
+                    if theme::button(ui, Kind::Normal, &date(*d)).clicked() {
+                        self.page = Page::Day(*d);
+                    }
+                }
+            });
+        }
+        if let Page::Day(d) = self.page {
+            theme::warn(ui, format!("Go back to {}? This changes all your devices. What you added since then stays.", date(d)));
+            ui.horizontal(|ui| {
+                if theme::button(ui, Kind::Main, "Go back").clicked() {
+                    self.page = Page::None;
+                    self.message = Some(match s.bring_back_day(d) {
+                        Ok(n) => (format!("{} changed.", things(n)), false),
+                        Err(e) => (format!("{e:#}"), true),
+                    });
+                }
+                if theme::button(ui, Kind::Normal, "Cancel").clicked() {
+                    self.page = Page::None;
+                }
+            });
+        }
     }
 }
 
@@ -546,6 +559,7 @@ mod tests {
     #[test]
     fn every_page_draws() {
         let ctx = egui::Context::default();
+        theme::install(&ctx);
         let mut s = Sync::default();
         let mut store = Store::default();
         store.sessions.push(Default::default());
@@ -555,7 +569,7 @@ mod tests {
         let states = [
             Status::default(),
             Status { on: true, devices: vec![info(true, 0), info(false, 0), info(false, now())], code: Some(("12345678".into(), 61)), busy: true, odd: 1, ..Default::default() },
-            Status { on: true, added: Some("Pad".into()), reachable: true, ..Default::default() },
+            Status { on: true, added: Some("Pad".into()), reachable: true, address: Some("100.64.0.1".parse().unwrap()), code: Some(("12345678".into(), 5)), ..Default::default() },
         ];
         for st in &states {
             for page in [Page::None, Page::Join, Page::Remove(id, "X".into()), Page::StartOver, Page::Day(20_811)] {

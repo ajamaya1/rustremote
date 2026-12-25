@@ -64,7 +64,7 @@ pub struct Statement {
 impl Statement {
     fn signed_part(group: &Id, by: &Id, word: &Word) -> Vec<u8> {
         let mut o = Out::default();
-        o.raw(b"LabCommander statement 1").raw(group).raw(by);
+        o.raw(b"rustremote statement 1").raw(group).raw(by);
         match word {
             Word::Found(d) => d.write(o.u8(0)),
             Word::Add(d) => d.write(o.u8(1)),
@@ -93,7 +93,7 @@ impl Statement {
         let part = i.bytes(1 << 14)?;
         let sig = i.arr()?;
         let mut p = In(part);
-        (p.raw(24)? == b"LabCommander statement 1").then_some(())?;
+        (p.raw(22)? == b"rustremote statement 1").then_some(())?;
         let (group, by) = (p.arr()?, p.arr()?);
         let word = match p.u8()? {
             0 => Word::Found(Device::read(&mut p)?),
@@ -273,7 +273,7 @@ impl Roster {
     }
 
     fn note(group: &Id, key: &Id, to: &Id) -> Vec<u8> {
-        [b"LabCommander data key 1".as_slice(), group, key, to].concat()
+        [b"rustremote data key 1".as_slice(), group, key, to].concat()
     }
 
     /// The data keys meant for `me`: (id, when it was made, key).

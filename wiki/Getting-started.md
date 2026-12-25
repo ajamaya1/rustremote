@@ -21,21 +21,21 @@ If you used an older version of RustRemote, you'll see **Create vault and import
 
 ## 2. Add your first computer
 
-1. Click **➕ New session**.
+1. Click **New session**.
 2. Give it a **Name**.
 3. Choose the **Protocol**: RDP for Windows PCs, VNC for Macs, SSH for a terminal.
 4. Type the **Host** (the computer's name or IP address).
 5. Under **Login**, type the username and password. Leave the password blank if you'd rather be asked each time.
-6. Click **💾 Save**.
+6. Click **Save**.
 
 ## 3. Connect
 
-Click **▶ Connect**, or double-click the session in the list on the left. It opens in a tab.
+Click **Connect**, or double-click the session in the list on the left. It opens in a tab.
 
 To go back to your list, click **🏠 Home**.
 
 ## Quick connect
 
-Just want to get into a computer once? At the top, next to **Quick connect:**, pick RDP, VNC or SSH, type the host (or `host:port`), and click **Connect**. Nothing is saved.
+Just want to get into a computer once? Click the lightning bolt at the top (**Quick connect**, or **Ctrl+K**; Mac: **Cmd+K**), pick RDP, VNC or SSH, type the host (or `host:port`), and click **Connect**. Nothing is saved.
 
 Next: [Sessions and folders](Sessions-and-folders)

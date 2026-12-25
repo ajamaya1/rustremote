@@ -23,8 +23,8 @@ use super::roster::{Device, Roster, Statement, MAX_STATEMENTS};
 use super::shelf::{Head, Shelf, Version, MAX_ADDRESSES, MAX_ITEMS, MAX_SEALED, MAX_VERSIONS};
 use super::{Id, In, Key, Out};
 
-const SYNC: &[u8; 4] = b"LC1s";
-const PAIR: &[u8; 4] = b"LC1p";
+const SYNC: &[u8; 4] = b"RR1s";
+const PAIR: &[u8; 4] = b"RR1p";
 const IK: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 const XX: &str = "Noise_XXpsk0_25519_ChaChaPoly_BLAKE2s";
 
@@ -232,6 +232,10 @@ pub struct Side<'a> {
     pub at: Vec<SocketAddr>,
     /// May an address that another device told be called?
     pub allowed: &'a dyn Fn(&SocketAddr) -> bool,
+    /// The Tailscale computers this one sees (see `network`).
+    pub network: Option<Vec<u8>>,
+    /// This device can't see them itself.
+    pub wants_network: bool,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -239,6 +243,8 @@ pub struct Report {
     pub changed: bool,
     /// There was too much for one exchange.
     pub more: bool,
+    /// What the other device sees on Tailscale, as it was sent.
+    pub network: Option<Vec<u8>>,
 }
 
 struct Hello {
@@ -247,6 +253,8 @@ struct Hello {
     digest: Id,
     statements: Vec<Statement>,
     others: Vec<(Id, Vec<SocketAddr>)>,
+    has_network: bool,
+    wants_network: bool,
 }
 
 fn write_addresses(o: &mut Out, at: &[SocketAddr]) {
@@ -282,6 +290,7 @@ const OUT: u8 = 1;
 /// Brings both devices up to date with each other.
 pub fn exchange(ch: &mut Chan, peer: Id, side: &Side) -> Result<Report> {
     let now = (side.now)();
+    let wants_network = side.wants_network && side.network.is_none();
     let (hello, roster, digest) = side.look(|s| {
         let digest = s.digest();
         let mut o = Out::default();
@@ -295,6 +304,7 @@ pub fn exchange(ch: &mut Chan, peer: Id, side: &Side) -> Result<Report> {
             o.raw(&digest).list(s.roster.statements(), |o, s| s.write(o));
             let others: Vec<_> = s.contacts.iter().filter(|(id, c)| **id != peer && !c.at.is_empty() && s.roster.members().contains_key(*id)).take(256).collect();
             o.list(others.into_iter(), |o, (id, c)| write_addresses(o.raw(id), &c.at));
+            o.u8(side.network.is_some().into()).u8(wants_network.into());
         }
         (o.0, s.roster.clone(), digest)
     })?;
@@ -307,19 +317,19 @@ pub fn exchange(ch: &mut Chan, peer: Id, side: &Side) -> Result<Report> {
         if changed {
             side.change(&group, |s| s.roster.merge(merged.statements().cloned().collect()))?;
         }
-        return Ok(Report { changed, more: false });
+        return Ok(Report { changed, ..Default::default() });
     }
     let theirs = read_all(&theirs, |i| {
         i.u8()?;
         let others = |i: &mut In| Some((i.arr()?, read_addresses(i)?));
-        Some(Hello { now: i.u64()?, at: read_addresses(i)?, digest: i.arr()?, statements: i.list(MAX_STATEMENTS, Statement::read)?, others: i.list(256, others)? })
+        Some(Hello { now: i.u64()?, at: read_addresses(i)?, digest: i.arr()?, statements: i.list(MAX_STATEMENTS, Statement::read)?, others: i.list(256, others)?, has_network: i.flag()?, wants_network: i.flag()? })
     })?;
     let new_words = merged.merge(theirs.statements)?;
     let me = side.look(|s| s.me)?;
     if !merged.members().contains_key(&peer) || !merged.members().contains_key(&me) {
         // One of the two is out: only that news is taken.
         side.change(&group, |s| s.roster.merge(merged.statements().cloned().collect()))?;
-        return Ok(Report { changed: new_words, more: false });
+        return Ok(Report { changed: new_words, ..Default::default() });
     }
 
     let (mut new, mut more) = (Vec::new(), false);
@@ -367,7 +377,14 @@ pub fn exchange(ch: &mut Chan, peer: Id, side: &Side) -> Result<Report> {
     })?;
     // Only now does the caller know that the other side has it as well.
     ensure!(ch.swap(b"done", 4)? == b"done", "the other device couldn't save");
-    Ok(Report { changed, more })
+    // An extra: the exchange is good without it.
+    let mut network = None;
+    if let Some(n) = side.network.as_ref().filter(|_| theirs.wants_network) {
+        let _ = ch.send(n);
+    } else if wants_network && theirs.has_network {
+        network = ch.recv(super::network::MAX).ok();
+    }
+    Ok(Report { changed, more, network })
 }
 
 fn pack(s: &Shelf, asked: &[Id]) -> Vec<u8> {
@@ -403,7 +420,7 @@ pub enum Refusal {
 }
 
 fn sides() -> (Identity, Identity) {
-    (Identity::new(b"LabCommander new device 1"), Identity::new(b"LabCommander known device 1"))
+    (Identity::new(b"rustremote new device 1"), Identity::new(b"rustremote known device 1"))
 }
 
 fn strong(k: Vec<u8>) -> Result<Key> {

@@ -5,6 +5,7 @@
 //! - [`shelf`]: every item in several versions, encrypted. Works while locked.
 //! - [`roster`]: which devices belong together, as signed statements.
 //! - [`wire`]: the encrypted conversation between two devices.
+//! - [`network`]: the list of Tailscale computers, for devices that can't see it.
 //! - [`service`]: threads, timing and the interface for the screens.
 //!
 //! Lock order: the vault first, then the shelf. Never ask for the vault while
@@ -12,6 +13,7 @@
 
 pub mod book;
 pub mod desk;
+pub mod network;
 pub mod roster;
 pub mod service;
 pub mod shelf;

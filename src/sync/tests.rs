@@ -17,10 +17,11 @@ use zeroize::Zeroizing;
 use super::book::{overlay, Book, Card, Forms, Kind, Secrets};
 use super::desk::{Desk, NewDevice, Outcome};
 use super::roster::{Device, Roster, Statement};
-use super::service::{tailscale, Attention, Host, Look, Save, Service};
+use super::service::{tailscale, Around, Attention, Host, Look, Save, Service};
 use super::shelf::{Files, Head, Shelf, Version, DAY, KEEP};
 use super::wire::{self, Caller, Report, Side};
-use super::{Id, In, Key, Out};
+use super::{network, Id, In, Key, Out};
+use crate::tailnet::{Computer, Facts, Kind as Way};
 
 const NOW: u64 = 1_800_000_000_000;
 const HOUR: u64 = DAY / 24;
@@ -138,7 +139,7 @@ impl Dev {
     }
     fn side<R>(&self, f: impl FnOnce(&Side) -> R) -> R {
         let save = |_: &Shelf| if self.full.load(SeqCst) { bail!("disk full") } else { Ok(()) };
-        f(&Side { shelf: &self.shelf, save: &save, now: &|| self.now, at: Vec::new(), allowed: &|_| true })
+        f(&Side { shelf: &self.shelf, save: &save, now: &|| self.now, at: Vec::new(), allowed: &|_| true, network: None, wants_network: false })
     }
 }
 
@@ -1171,11 +1172,14 @@ impl Host for Fake {
     fn unprotect(&self, b: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         self.guard.then(|| Zeroizing::new(b.iter().map(|b| b ^ 0x55).collect()))
     }
-    fn addresses(&self) -> Vec<IpAddr> {
-        if let Some(a) = &self.real {
-            return a.clone();
-        }
-        if self.listens { vec![Ipv4Addr::LOCALHOST.into()] } else { Vec::new() }
+    fn around(&self) -> Around {
+        let local = if self.listens { vec![Ipv4Addr::LOCALHOST.into()] } else { Vec::new() };
+        let lab = Facts { host_name: "Lab".into(), dns_name: "lab.t.ts.net.".into(), os: "windows".into(), ips: vec!["100.64.0.7".parse().unwrap()], online: true, mine: true };
+        Around { addresses: self.real.clone().unwrap_or(local), computers: self.listens.then(|| vec![lab]) }
+    }
+    /// One that can't be called is the iPad here.
+    fn wants_network(&self) -> bool {
+        !self.listens
     }
     fn allowed(&self, ip: IpAddr) -> bool {
         if self.real.is_some() { tailscale(ip) } else { ip.is_loopback() }
@@ -1374,8 +1378,9 @@ fn three_wrong_codes_end_it() {
     let code = a.s().invite().unwrap();
     for _ in 0..5 {
         let mut s = TcpStream::connect(at).unwrap();
-        s.write_all(b"LC1p").unwrap();
+        s.write_all(b"RR1p").unwrap();
     }
+    wait("those are gone", || a.s().talks() == 0);
     b.s().join_at(at, &code, "B").unwrap();
     // Used once: not again.
     let c = App::new("codes-c", true, false);
@@ -1517,7 +1522,7 @@ fn a_flood_of_calls_is_turned_away() {
     for n in 0..200 {
         if let Ok(mut s) = TcpStream::connect_timeout(&at, Duration::from_secs(2)) {
             if n % 2 == 0 {
-                let _ = s.write_all(&[b"LC1s".as_slice(), &[255; 300]].concat());
+                let _ = s.write_all(&[b"RR1s".as_slice(), &[255; 300]].concat());
             }
             held.push(s);
         }
@@ -1532,6 +1537,65 @@ fn a_flood_of_calls_is_turned_away() {
 fn only_tailscale_addresses() {
     for (a, ok) in [("100.64.0.1", true), ("100.127.255.254", true), ("100.128.0.1", false), ("100.63.0.1", false), ("192.168.1.5", false), ("0.0.0.0", false), ("127.0.0.1", false), ("fd7a:115c:a1e0::1", true), ("fd7a:115c:a1e1::1", false), ("::", false)] {
         assert_eq!(tailscale(a.parse().unwrap()), ok, "{a}");
+    }
+}
+
+#[test]
+fn the_ipad_hears_what_the_computers_see_on_tailscale() {
+    let (pc, pad) = (App::new("net-pc", true, true), App::new("net-pad", false, false));
+    pc.s().turn_on("PC").unwrap();
+    let code = pc.s().invite().unwrap();
+    pad.s().join_at(pc.at(), &code, "Pad").unwrap();
+    pad.tend();
+    wait("the list", || {
+        pad.s().sync_now();
+        pad.s().network().is_some()
+    });
+    let n = pad.s().network().unwrap();
+    assert_eq!(n.from, "PC");
+    let now = pad.host.now();
+    assert!(n.seen <= now && now - n.seen < 60_000);
+    let lab = Computer { name: "Lab".into(), known_as: vec!["100.64.0.7".into()], ip: "100.64.0.7".into(), kind: Way::Rdp, online: true, mine: false };
+    assert_eq!(n.computers, [lab], "never marked as one's own: no saved login goes there by itself");
+    assert!(pc.s().network().is_none(), "a computer asks Tailscale itself");
+    // Nothing of it is saved anywhere.
+    assert!(pad.host.vault.lock().unwrap().book.sessions.is_empty());
+    for f in std::fs::read_dir(pad.dir.join("sync")).unwrap().flatten() {
+        let b = std::fs::read(f.path()).unwrap();
+        assert!(!b.windows(3).any(|w| w == b"Lab"), "{:?}", f.file_name());
+    }
+    // A removed device is told nothing more, and what it knew isn't shown.
+    let id = pc.s().status().devices.iter().find(|d| !d.this).unwrap().id;
+    pc.s().remove(id).unwrap();
+    wait("removed", || {
+        pad.s().sync_now();
+        pad.s().network().is_none()
+    });
+}
+
+#[test]
+fn a_hostile_list_of_computers_is_cleaned() {
+    let one = |f: Facts| network::unpack(&network::pack(&[f], Duration::from_secs(90)), NOW, "PC".into()).unwrap();
+    let ips = |a: &[&str]| a.iter().map(|a| a.parse().unwrap()).collect::<Vec<IpAddr>>();
+    let n = one(Facts { host_name: "a\r\nb\u{202e}c".into(), dns_name: "bank.example.com.".into(), os: "macOS".into(), ips: ips(&["8.8.8.8", "192.168.1.1", "100.64.0.9"]), online: true, mine: true });
+    let c = &n.computers[0];
+    assert_eq!((c.name.as_str(), c.ip.as_str(), c.mine, n.seen), ("abc", "100.64.0.9", false, NOW - 90_000));
+    assert_eq!(c.known_as, ["100.64.0.9"], "its names match no saved session");
+    assert!(one(Facts { os: "windows".into(), ips: ips(&["10.0.0.1"]), ..Default::default() }).computers.is_empty());
+    assert!(one(Facts { host_name: "é".repeat(5000), os: "linux".into(), ips: ips(&["100.64.0.9"]), ..Default::default() }).computers[0].name.chars().count() <= 60);
+    // The largest list there can be is accepted; damaged ones never panic.
+    let big: Vec<Facts> = (0..3000).map(|_| Facts { host_name: "x".repeat(300), dns_name: "y".repeat(300), os: "linux".into(), ips: ips(&["fd7a:115c:a1e0::ffff:ffff:ffff"; 9]), ..Default::default() }).collect();
+    let b = network::pack(&big, Duration::ZERO);
+    assert!(b.len() <= network::MAX, "{}", b.len());
+    assert_eq!(network::unpack(&b, NOW, String::new()).unwrap().computers.len(), 1000);
+    let good = network::pack(&big[..3], Duration::MAX);
+    let mut rng = StdRng::seed_from_u64(5);
+    for _ in 0..20_000 {
+        let mut b = good.clone();
+        let (at, x) = (rng.gen_range(0..b.len()), rng.gen());
+        b[at] = x;
+        b.truncate(rng.gen_range(0..=b.len()));
+        let _ = network::unpack(&b, NOW, String::new());
     }
 }
 

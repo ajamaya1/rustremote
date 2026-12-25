@@ -31,6 +31,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(5);
 const PIECE_WAIT: Duration = Duration::from_millis(17);
 /// A picture that takes longer than this to decode means the decoder hangs.
 const DECODE_HANG: Duration = Duration::from_secs(3);
+const DECODER_STOPPED: &str = "the video decoder stopped responding";
 
 /// What the threads share.
 pub struct Control {
@@ -235,11 +236,18 @@ fn receive(c: &Control, mut srtp: srtp::Receiver, out: std::sync::mpsc::SyncSend
         if shown != 0 {
             rx.shown(shown);
         }
+        // Has the decoder been at one picture for this long?
+        let stuck = |limit: Duration| {
+            let busy = c.decoding.load(Ordering::Acquire);
+            busy != 0 && (now - c.epoch).as_millis() as u64 > busy + limit.as_millis() as u64
+        };
         let need = rx.step(packet.map(|(index, len)| (index, &buf[..len])), now);
         c.current.store(rx.generation, Ordering::Release);
         match need {
             Need::Nothing => {}
             Need::Refresh => c.send(feedback::refresh),
+            // Nothing can be repaired while the decoder hangs: that is the reason then.
+            Need::Stop(_) if stuck(DECODE_HANG / 2) => return c.fail(DECODER_STOPPED),
             Need::Stop(why) => return c.fail(why),
         }
         if !seen {
@@ -255,9 +263,8 @@ fn receive(c: &Control, mut srtp: srtp::Receiver, out: std::sync::mpsc::SyncSend
                 c.send(|_| r);
             }
         }
-        let busy = c.decoding.load(Ordering::Acquire);
-        if busy != 0 && (now - c.epoch).as_millis() as u64 > busy + DECODE_HANG.as_millis() as u64 {
-            return c.fail("the video decoder stopped responding");
+        if stuck(DECODE_HANG) {
+            return c.fail(DECODER_STOPPED);
         }
         if now - measured >= Duration::from_secs(1) {
             measured = now;

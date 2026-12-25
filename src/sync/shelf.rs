@@ -65,7 +65,7 @@ pub struct Version {
 /// What is encrypted together with the contents, so that it can't be changed.
 pub(crate) fn label(group: &Id, h: (&Id, u64, &Id, bool), key: &Id) -> Vec<u8> {
     let mut o = Out::default();
-    o.raw(b"LabCommander version 1").raw(group).raw(h.0).u64(h.1).raw(h.2).u8(h.3.into()).raw(key);
+    o.raw(b"rustremote version 1").raw(group).raw(h.0).u64(h.1).raw(h.2).u8(h.3.into()).raw(key);
     o.0
 }
 

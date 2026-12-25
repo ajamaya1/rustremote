@@ -23,7 +23,7 @@ Hold the mouse over the button to see why.
 
 ## Live video won't start
 
-Check the list in [Connecting to a Mac](Connecting-to-a-Mac). The usual causes: no suitable NVIDIA card and no "HEVC Video Extensions" from the Microsoft Store (Windows), no Mac account name, a Mac with two screens, or blocked UDP ports 5900/5901. "UDP port 5901 is in use" means that another live session uses it, or that someone is viewing your own Mac's screen right now. Untick **Live video** to use standard mode.
+Check the list in [Connecting to a Mac](Connecting-to-a-Mac). The usual causes: no suitable NVIDIA card and no "HEVC Video Extensions" from the Microsoft Store (Windows), no Mac account name, a Mac with two screens, or blocked UDP ports 5900/5901. "UDP port 5901 is in use" means that another live session uses it, or that someone is viewing your own Mac's screen right now. Turn off **Live video** to use standard mode.
 
 ## A Mac is refused that worked before 0.6.9
 

@@ -1,7 +1,7 @@
 //! The Mac's pointer shape as a real Windows cursor. Windows moves it itself,
 //! so it never trails behind the mouse the way a drawn one does.
 
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use rustremote::decode::Cursor;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -9,10 +9,15 @@ use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection, DeleteOb
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyCursor, GetCursor, LoadCursorW, SetCursor, HTCLIENT, ICONINFO, IDC_ARROW, WM_NCDESTROY, WM_SETCURSOR};
 
-/// The cursor to show over the window's content; 0: the app's usual one.
-static ACTIVE: AtomicIsize = AtomicIsize::new(0);
+/// The cursor to show over the content of these windows; the others have the
+/// app's usual one.
+static ACTIVE: Mutex<Vec<(HWND, isize)>> = Mutex::new(Vec::new());
 const SUBCLASS_ID: usize = 0x5252;
 const MAX_SIDE: usize = 256;
+
+fn active() -> MutexGuard<'static, Vec<(HWND, isize)>> {
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub struct NativeCursor {
     handle: isize,
@@ -85,24 +90,25 @@ impl NativeCursor {
 
     /// Use it over the content of `window` until `release`.
     pub fn show(&self, window: HWND) {
+        release(window);
+        active().push((window, self.handle));
         // SAFETY: called on the window's own (UI) thread; adding the same
         // procedure and id again has no effect.
         unsafe {
             SetWindowSubclass(window, Some(on_message), SUBCLASS_ID, 0);
-            ACTIVE.store(self.handle, Ordering::Relaxed);
             SetCursor(self.handle);
         }
     }
 }
 
-/// Back to the app's usual cursor with the next mouse movement.
-pub fn release() {
-    ACTIVE.store(0, Ordering::Relaxed);
+/// Back to the app's usual cursor in this window with the next mouse movement.
+pub fn release(window: HWND) {
+    active().retain(|(w, _)| *w != window);
 }
 
 impl Drop for NativeCursor {
     fn drop(&mut self) {
-        let _ = ACTIVE.compare_exchange(self.handle, 0, Ordering::Relaxed, Ordering::Relaxed);
+        active().retain(|(_, c)| *c != self.handle);
         // SAFETY: the handle is ours. Windows refuses to destroy the cursor
         // on screen, which would leak it, so that one is swapped out first.
         unsafe {
@@ -118,11 +124,14 @@ impl Drop for NativeCursor {
 unsafe extern "system" fn on_message(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
     if msg == WM_NCDESTROY {
         RemoveWindowSubclass(w, Some(on_message), SUBCLASS_ID);
+        release(w);
     }
-    let c = ACTIVE.load(Ordering::Relaxed);
-    if msg == WM_SETCURSOR && (lp & 0xffff) as u32 == HTCLIENT && c != 0 {
-        SetCursor(c);
-        return 1;
+    if msg == WM_SETCURSOR && (lp & 0xffff) as u32 == HTCLIENT {
+        let c = active().iter().find(|(x, _)| *x == w).map(|(_, c)| *c);
+        if let Some(c) = c {
+            SetCursor(c);
+            return 1;
+        }
     }
     DefSubclassProc(w, msg, wp, lp)
 }
@@ -131,6 +140,22 @@ unsafe extern "system" fn on_message(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM, 
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetIconInfo;
+
+    #[test]
+    fn each_window_has_its_own() {
+        let c = Cursor { w: 1, h: 1, hot_x: 0, hot_y: 0, pixels: vec![0], mask: vec![true] };
+        let shown = |w: HWND| active().iter().find(|(x, _)| *x == w).map(|(_, c)| *c);
+        let (a, b) = (NativeCursor::new(&c, 1.0).unwrap(), NativeCursor::new(&c, 1.0).unwrap());
+        // No windows have these handles, so nothing on screen changes.
+        a.show(-11);
+        b.show(-12);
+        assert_eq!((shown(-11), shown(-12)), (Some(a.handle), Some(b.handle)));
+        // One session drawing again leaves the pointer over the other alone.
+        release(-11);
+        assert_eq!((shown(-11), shown(-12)), (None, Some(b.handle)));
+        drop(b);
+        assert_eq!(shown(-12), None);
+    }
 
     #[test]
     fn keeps_shape_and_hotspot() {

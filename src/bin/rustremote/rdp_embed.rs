@@ -30,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::launch::{split_user, ResolvedCreds};
 use crate::store::{RdpNetwork, Session};
+use crate::theme;
 use crate::tabs::{TabHost, TabSession, TabStatus};
 
 /// MsTscAx ProgIDs, newest first (ATL resolves the ProgID to the installed control).
@@ -850,28 +851,23 @@ impl RdpTab {
     /// The line above the session. Returns whether its menu is open.
     fn toolbar(&mut self, ui: &mut egui::Ui, status: &TabStatus) -> bool {
         let mut open = false;
-        ui.horizontal(|ui| {
-            if *status == TabStatus::Connected {
+        // Always there, or connecting would change the size of the session.
+        theme::tool_row(ui, |ui| {
+            let on = *status == TabStatus::Connected;
+            ui.add_enabled_ui(on, |ui| {
                 ui.menu_button("Send keys", |ui| {
                     open = true; // egui returns nothing while the menu stays open
                     for (label, keys) in SEND_KEYS {
-                        if ui.button(label).clicked() {
+                        if theme::menu_item(ui, label) {
                             self.picked = Some((keys, Instant::now()));
                             self.notice = None;
-                            ui.close_menu();
                         }
                     }
                 });
-                ui.separator();
-            }
-            ui.weak(match status {
-                TabStatus::Connecting => "Connecting...".to_string(),
-                TabStatus::Connected => format!("Connected - {}", self.host),
-                TabStatus::Reconnecting(_) => "Reconnecting...".to_string(),
-                TabStatus::Closed(_) => "Disconnected".to_string(),
             });
-            if let (Some(n), TabStatus::Connected) = (self.notice, status) {
-                ui.colored_label(egui::Color32::from_rgb(230, 170, 60), n);
+            if let Some(n) = self.notice.filter(|_| on) {
+                theme::tool_gap(ui);
+                ui.colored_label(theme::of(ui.ctx()).warn, n);
             }
         });
         open
@@ -1090,7 +1086,7 @@ impl TabSession for RdpTab {
             return;
         }
         if host.parent_hwnd == 0 {
-            self.close(Some("Remote Desktop can't be shown inside this window. Restart RustRemote, or choose separate windows in Settings.".into()));
+            self.close(Some("Remote Desktop can't be shown inside this window. Restart the app, or choose separate windows in Settings.".into()));
             return;
         }
         let parent = HWND(host.parent_hwnd as *mut c_void);

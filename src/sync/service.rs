@@ -19,9 +19,11 @@ use zeroize::Zeroizing;
 
 use super::book::{Book, Kind};
 use super::desk::{Desk, NewDevice, Old, Outcome};
+use super::network::{self, Network};
 use super::shelf::{Files, Shelf, DAY};
 use super::wire::{self, Caller, Chan, Refusal, Side, Welcome, DIGITS};
 use super::{Id, In, Key, Out};
+use crate::tailnet::Facts;
 
 /// What to save after looking at the open vault.
 #[derive(PartialEq, Clone, Copy)]
@@ -46,9 +48,15 @@ pub trait Host: Send + Sync + 'static {
     fn unprotect(&self, data: &[u8]) -> Option<Zeroizing<Vec<u8>>>;
     /// What `protect` made is about to be deleted.
     fn forget(&self, _data: &[u8]) {}
-    /// This computer's own Tailscale addresses. Empty: other devices can't
-    /// call it. May take a few seconds.
-    fn addresses(&self) -> Vec<IpAddr>;
+    /// What Tailscale says here. May take a few seconds.
+    fn around(&self) -> Around {
+        Around::default()
+    }
+    /// True where apps can't ask Tailscale (iPad): then the other devices tell
+    /// which computers they see, for `Service::network`.
+    fn wants_network(&self) -> bool {
+        false
+    }
     /// May this address be called, or call? Tailscale's only.
     fn allowed(&self, ip: IpAddr) -> bool {
         tailscale(ip)
@@ -64,6 +72,14 @@ pub trait Host: Send + Sync + 'static {
     fn changed(&self);
     /// For the security log.
     fn log(&self, event: &str, detail: &str);
+}
+
+#[derive(Default)]
+pub struct Around {
+    /// This computer's own addresses. None: other devices can't call it.
+    pub addresses: Vec<IpAddr>,
+    /// The computers on the network, this one included. `None`: can't tell.
+    pub computers: Option<Vec<Facts>>,
 }
 
 pub type Look<'a> = &'a mut dyn FnMut(&mut Book, &mut Option<Desk>) -> Result<Save>;
@@ -128,6 +144,8 @@ pub struct Status {
     pub devices: Vec<Info>,
     /// Other devices can call this one.
     pub reachable: bool,
+    /// Where: to type on a device that doesn't find this one by itself.
+    pub address: Option<IpAddr>,
     /// The code to show, and for how many more seconds.
     pub code: Option<(String, u64)>,
     /// The device that was just added.
@@ -141,6 +159,10 @@ pub struct Status {
 #[derive(Default)]
 struct State {
     listening: Vec<SocketAddr>,
+    /// What this one sees on Tailscale, and since when.
+    sees: Option<(Vec<Facts>, Instant)>,
+    /// What another device told.
+    told: Option<Network>,
     added: Option<String>,
     note: Option<Attention>,
     waiting: usize,
@@ -364,7 +386,17 @@ impl Service {
             let last = others().map(|(_, c)| c.last).max().unwrap_or(0);
             (last != 0 && i.host.now().saturating_sub(last) > QUIET).then(|| Attention::Quiet((i.host.now() - last) / DAY))
         };
-        Status { on: s.on, reachable: !st.listening.is_empty(), code, added: st.added.clone(), attention: attention(), busy: st.busy > 0, odd: st.odd, devices }
+        Status { on: s.on, reachable: !st.listening.is_empty(), address: st.listening.iter().map(|a| a.ip()).min_by_key(|a| a.is_ipv6()), code, added: st.added.clone(), attention: attention(), busy: st.busy > 0, odd: st.odd, devices }
+    }
+
+    /// The computers on Tailscale as the last device that was reached saw them.
+    /// In memory only: drop the service, or call `forget_network`, on locking.
+    pub fn network(&self) -> Option<Network> {
+        let member = self.0.with_shelf(|s| Ok(s.on && s.roster.members().contains_key(&s.me))).unwrap_or(false);
+        lock(&self.0.state).told.clone().filter(|_| member)
+    }
+    pub fn forget_network(&self) {
+        lock(&self.0.state).told = None;
     }
 
     // ------------------------------------------------------- ways back
@@ -569,10 +601,15 @@ impl Inner {
             if !on {
                 open.clear();
                 asked = None;
-                lock(&self.state).listening.clear();
+                let mut st = lock(&self.state);
+                st.listening.clear();
+                (st.sees, st.told) = (None, None);
+                drop(st);
             } else if asked.is_none_or(|t| t.elapsed() >= ADDRESSES_EVERY) {
                 let port = self.host.port();
-                let want: Vec<SocketAddr> = self.host.addresses().into_iter().filter(|a| self.host.allowed(*a)).map(|a| SocketAddr::new(a, port)).collect();
+                let around = self.host.around();
+                lock(&self.state).sees = around.computers.map(|c| (c, Instant::now()));
+                let want: Vec<SocketAddr> = around.addresses.into_iter().filter(|a| self.host.allowed(*a)).map(|a| SocketAddr::new(a, port)).collect();
                 open.retain(|(a, _)| want.contains(a));
                 for a in want {
                     if !open.iter().any(|o| o.0 == a) {
@@ -778,9 +815,18 @@ impl Inner {
     }
 
     fn talk(self: &Arc<Self>, ch: &mut Chan, peer: Id) -> Result<bool> {
-        let at = lock(&self.state).listening.clone();
+        let (at, network) = {
+            let st = lock(&self.state);
+            (st.listening.clone(), st.sees.as_ref().map(|(c, t)| network::pack(c, t.elapsed())))
+        };
         let (save, now) = (|s: &Shelf| self.save_sometimes(s), || self.host.now());
-        let r = wire::exchange(ch, peer, &Side { shelf: &self.shelf, save: &save, now: &now, at, allowed: &|a| self.host.allowed(a.ip()) })?;
+        let r = wire::exchange(ch, peer, &Side { shelf: &self.shelf, save: &save, now: &now, at, allowed: &|a| self.host.allowed(a.ip()), network, wants_network: self.host.wants_network() })?;
+        if let Some(n) = &r.network {
+            let name = self.with_shelf(|s| Ok(s.roster.members().get(&peer).map(|d| d.name.clone()))).ok().flatten();
+            if let Some(n) = name.and_then(|name| network::unpack(n, self.host.now(), name)) {
+                self.hear_network(n);
+            }
+        }
         if r.changed {
             self.dirty.store(true, SeqCst);
             self.host.changed();
@@ -788,6 +834,16 @@ impl Inner {
             self.wake();
         }
         Ok(r.more)
+    }
+
+    /// The newer list counts, whichever device it is from.
+    fn hear_network(&self, n: Network) {
+        let mut st = lock(&self.state);
+        if st.told.as_ref().is_none_or(|o| o.from == n.from || n.seen >= o.seen) {
+            st.told = Some(n);
+        }
+        drop(st);
+        self.host.changed();
     }
 
     /// Most exchanges only show that nothing is new. That is noted on the disk

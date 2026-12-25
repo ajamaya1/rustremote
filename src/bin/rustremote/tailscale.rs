@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use rustremote::sync::service::Around;
 use rustremote::tailnet::{self, Computer, Facts, Kind};
 use serde::Deserialize;
 
@@ -82,27 +83,28 @@ fn parse(json: &[u8]) -> Option<State> {
         _ => return Some(State::Off),
     }
     let me = s.this.user;
-    let facts = s.peer.unwrap_or_default().into_values().map(|p| Facts {
-        host_name: p.host_name,
-        dns_name: p.dns_name,
-        os: p.os,
-        ips: p.ips.unwrap_or_default(),
-        online: p.online,
-        mine: me != 0 && p.user == me,
-    });
+    let facts = s.peer.unwrap_or_default().into_values().map(|p| p.facts(me));
     Some(State::On(tailnet::computers(facts).into_iter().map(Device::from).collect()))
 }
 
-/// This computer's own addresses, for sync. Empty while Tailscale is off.
-/// Takes up to `ANSWER_WITHIN`: not on the main thread.
-pub fn own_addresses() -> Vec<std::net::IpAddr> {
-    let said = run(command(&["status", "--json", "--peers=false"]), ANSWER_WITHIN).unwrap_or_default();
-    own(&said)
+/// This computer's own addresses, and the list for the owner's iPad. Nothing
+/// while Tailscale is off. Takes up to `ANSWER_WITHIN`: not on the main thread.
+pub fn around() -> Around {
+    around_from(&run(command(&["status", "--json"]), ANSWER_WITHIN).unwrap_or_default())
 }
 
-fn own(json: &[u8]) -> Vec<std::net::IpAddr> {
-    let s = serde_json::from_slice::<Status>(json).ok().filter(|s| s.backend_state == "Running");
-    s.and_then(|s| s.this.ips).unwrap_or_default()
+fn around_from(json: &[u8]) -> Around {
+    let Some(s) = serde_json::from_slice::<Status>(json).ok().filter(|s| s.backend_state == "Running") else { return Around::default() };
+    let addresses = s.this.ips.clone().unwrap_or_default();
+    let me = s.this.user;
+    let all = s.peer.unwrap_or_default().into_values().chain([Peer { online: true, ..s.this }]);
+    Around { addresses, computers: Some(all.map(|p| p.facts(me)).collect()) }
+}
+
+impl Peer {
+    fn facts(self, me: u64) -> Facts {
+        Facts { host_name: self.host_name, dns_name: self.dns_name, os: self.os, ips: self.ips.unwrap_or_default(), online: self.online, mine: me != 0 && self.user == me }
+    }
 }
 
 impl From<Computer> for Device {
@@ -361,10 +363,15 @@ mod tests {
     }
 
     #[test]
-    fn own_addresses_only_while_it_runs() {
-        let j = |state: &str| format!(r#"{{"BackendState":"{state}","Self":{{"TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}},"Peer":null}}"#);
-        assert_eq!(own(j("Running").as_bytes()).len(), 2);
-        assert!(own(j("Stopped").as_bytes()).is_empty() && own(b"").is_empty() && own(JSON.as_bytes()).is_empty());
+    fn what_is_around_only_while_it_runs() {
+        let j = |state: &str| format!(r#"{{"BackendState":"{state}","Self":{{"HostName":"me","OS":"windows","TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}},"Peer":null}}"#);
+        let a = around_from(j("Running").as_bytes());
+        assert_eq!((a.addresses.len(), a.computers.unwrap()[0].online), (2, true), "this computer is in the list too");
+        assert_eq!(tailnet::computers(around_from(JSON.as_bytes()).computers.unwrap()).len(), 3);
+        for off in [j("Stopped").as_bytes(), b""] {
+            let a = around_from(off);
+            assert!(a.addresses.is_empty() && a.computers.is_none());
+        }
     }
 
     #[test]
