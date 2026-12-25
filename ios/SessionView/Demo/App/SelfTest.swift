@@ -58,7 +58,7 @@ enum SelfTest {
         await pause(1.5)
         check("one finger pans", v.viewport.origin.x < before.x - 60 && d.log.isEmpty)
         v.zoomToFit()
-        await pause(0.6)
+        for _ in 0..<20 { print(ProcessInfo.processInfo.systemUptime, v.viewport.scale); await pause(0.05) }
         check("back to fit: \(v.viewport.scale)", v.viewport.scale == v.viewport.fitScale)
         v.zoomToActualSize()
         await touch(v, [middle])
