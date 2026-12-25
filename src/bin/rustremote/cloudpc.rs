@@ -1,6 +1,6 @@
 //! Windows 365 Cloud PCs in a tab, on Windows (the Mac's is cloudpc_mac.rs,
-//! and cloud_rules.rs has what they share). Microsoft supports only Windows App and its
-//! web client for them, so this shows that web client in an embedded Microsoft
+//! and cloud_rules.rs has what they share). Microsoft supports only Windows App
+//! and its web client for them, so this shows that web client in an embedded Microsoft
 //! Edge (WebView2). Sign-in, MFA and company rules are Microsoft's own pages;
 //! RustRemote never sees the password.
 

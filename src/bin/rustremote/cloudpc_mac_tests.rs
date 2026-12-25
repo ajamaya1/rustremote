@@ -47,6 +47,7 @@ static BEFORE_MAIN: extern "C" fn() = {
             "keyboard" => keyboard(),
             "sign_ins" => sign_ins(),
             "microsoft" => microsoft(),
+            "app_window" => app_window(),
             _ => panic!("no such test"),
         }
         println!("test passed");
@@ -76,6 +77,11 @@ fn hidden_views_let_go_of_the_keyboard() {
 #[test]
 fn sign_ins_are_kept_or_wiped() {
     on_the_main_thread("sign_ins");
+}
+#[test]
+#[ignore = "opens a window"]
+fn the_page_lies_on_the_app_window() {
+    on_the_main_thread("app_window");
 }
 /// Microsoft's real pages, up to the sign-in page. Nothing is typed.
 #[test]
@@ -339,4 +345,51 @@ fn microsoft() {
     pump("Microsoft's sign-in page", 60, || host_of(&t.sh.url.borrow()) == "login.microsoftonline.com");
     pump("its text", 60, || js(&v, "document.body ? document.body.innerText : ''").contains("Sign in"));
     println!("{:?}", t.log());
+}
+
+/// A real window of the app's toolkit, with egui drawing underneath.
+fn app_window() {
+    struct Win {
+        tab: CloudTab,
+        parent: isize,
+        start: Instant,
+    }
+    impl eframe::App for Win {
+        fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+            ctx.request_repaint();
+            assert!(self.start.elapsed() < Duration::from_secs(60), "the page never got its place");
+            // SAFETY: the window's own view.
+            let parent = unsafe { Retained::retain(self.parent as *mut NSView) }.unwrap();
+            if !self.tab.started {
+                self.tab.started = true; // no page from the network
+                self.tab.start(&parent, NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0))).unwrap();
+            }
+            let host = TabHost { parent_hwnd: self.parent, pixels_per_point: ctx.pixels_per_point() };
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| self.tab.ui(ui, &host));
+            let (v, all) = (self.tab.sh.view().unwrap(), parent.bounds().size);
+            let f = v.frame();
+            if f.size.width < 2.0 {
+                return;
+            }
+            assert!(parent.isFlipped());
+            assert!(f.origin.x == 0.0 && (f.size.width - all.width).abs() < 1.5, "{f:?} in {all:?}");
+            assert!(f.origin.y > 10.0 && f.origin.y < 60.0 && (f.origin.y + f.size.height - all.height).abs() < 1.5, "{f:?} in {all:?}");
+            // Clicks on the page go to it, those on the bar to the app.
+            let at = |y: f64| parent.hitTest(parent.convertPoint_toView(NSPoint::new(100.0, y), unsafe { parent.superview() }.as_deref()));
+            assert!(at(f.origin.y + 50.0).is_some_and(|h| h.isDescendantOf(&v)));
+            assert!(at(5.0).is_some_and(|h| !h.isDescendantOf(&v)));
+            self.tab.hidden();
+            assert!(at(f.origin.y + 50.0).is_some_and(|h| !h.isDescendantOf(&v)));
+            self.tab.disconnect();
+            println!("test passed");
+            std::process::exit(0);
+        }
+    }
+    let make = |cc: &eframe::CreationContext<'_>| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(RawWindowHandle::AppKit(h)) = cc.window_handle().map(|h| h.as_raw()) else { panic!("no window") };
+        Ok(Box::new(Win { tab: CloudTab::new(&session(false), &cc.egui_ctx), parent: h.ns_view.as_ptr() as isize, start: Instant::now() }))
+    };
+    eframe::run_native("test", eframe::NativeOptions::default(), Box::new(make)).unwrap();
+    panic!("the window closed");
 }
