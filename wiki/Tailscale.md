@@ -20,7 +20,7 @@ The [iPad app](iPad#tailscale) links Tailscale in another way.
 
 | You see | Do this |
 |---|---|
-| No Tailscale section | Install the Tailscale app |
+| Nothing under **Tailscale** | Install the Tailscale app |
 | **Tailscale is off on this computer.** | Click **Turn on** |
 | **Open the Tailscale app and sign in…** | Sign in there |
 | **Tailscale isn't answering…** | Restart the Tailscale app |

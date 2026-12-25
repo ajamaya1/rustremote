@@ -5,7 +5,7 @@ Use your work Cloud PC: Microsoft's Windows 365 page opens in a tab.
 ## Set it up
 
 1. **New session** → **Windows 365**.
-2. To stay signed in, turn on **Stay signed in on this PC** (Mac: **Mac**, needs macOS 14 or newer). Otherwise you sign in each time and nothing is kept.
+2. To stay signed in, turn on **Stay signed in on this PC** (Mac: **on this Mac**, needs macOS 14 or newer). Otherwise you sign in each time and nothing is kept.
 3. On Windows you can also turn on **Use my Windows account**.
 4. Click **Connect** and sign in.
 

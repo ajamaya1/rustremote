@@ -13,7 +13,7 @@ Control a Mac's screen using its built-in **Screen Sharing** (VNC), from Windows
 
 1. **New session** → **VNC**.
 2. Type the Mac's name or IP address.
-3. **Username**: your Mac account name. Leave it empty for a VNC password.
+3. **Mac account (blank = VNC password)**: your Mac user name.
 4. Click **Connect**.
 
 ## Two ways of showing the screen

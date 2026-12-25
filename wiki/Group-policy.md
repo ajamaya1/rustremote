@@ -17,7 +17,7 @@ Rules can be set for the computer or the user; the computer's rule wins.
 
 Only rules from a profile count. What a user sets with `defaults write` is ignored. The preference domain is `local.rustremote.app`.
 
-On both, users can't change the rules in the app. They take effect the next time RustRemote starts.
+On both, users can't change the rules in the app. They take effect the next time the app starts.
 
 ## Rules
 

@@ -6,7 +6,7 @@ One encrypted file holds everything, so your passwords stay safe. Its settings a
 
 - **Windows Hello** (Mac: **Touch ID**, or your Mac's login password)
 - **Master password**, or your recovery code
-- **Unlock with Windows** (Mac: **Unlock with this Mac**): no prompt at all while you're signed in. Off by default, because any program running as you could then open the vault. To turn it on, use **Unlock with Windows on this PC ** (Mac: **Unlock with this Mac's keychain **) and enter your master password. On a Mac, macOS may ask once after an update whether the new version may use the keychain.
+- **Unlock with Windows** (Mac: **Unlock with this Mac**): no prompt at all while you're signed in. Off by default, because any program running as you could then open the vault. To turn it on, use **Unlock with Windows on this PC** (Mac: **Unlock with this Mac's keychain**) and enter your master password. On a Mac, macOS may ask once after an update whether the new version may use the keychain.
 - **No lock**
 
 After 3 wrong passwords, each new try has to wait a bit longer (up to a minute).
