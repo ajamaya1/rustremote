@@ -9,7 +9,7 @@ use std::time::Duration;
 pub const SYSTEM: &str = if cfg!(windows) {
     "Windows"
 } else if cfg!(target_os = "ios") {
-    "this iPad"
+    "this device"
 } else {
     "this Mac"
 };

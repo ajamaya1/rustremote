@@ -999,14 +999,14 @@ fn dpapi_unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     unwrap_with(&Zeroizing::new(kek), blob)
 }
 
-// The iPad has Face ID or Touch ID instead, which ask every time (passkey.rs).
+// iPhone and iPad have Face ID or Touch ID instead, which ask every time (passkey.rs).
 #[cfg(target_os = "ios")]
 fn dpapi_protect(_: &[u8]) -> Result<Vec<u8>> {
-    bail!("Not on iPad. Use Face ID or Touch ID instead.")
+    bail!("Use Face ID or Touch ID instead.")
 }
 #[cfg(target_os = "ios")]
 fn dpapi_unprotect(_: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    bail!("Not on iPad. Use Face ID or Touch ID instead.")
+    bail!("Use Face ID or Touch ID instead.")
 }
 
 /// Removes what the operating system stored for an unlock file that is going away.

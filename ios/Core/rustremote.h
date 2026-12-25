@@ -1,0 +1,87 @@
+// The shared Rust core, for the iPhone and iPad app. Written by hand to match
+// src/ffi.rs, which explains each call; a test there compares the two.
+//
+// - RrStr is borrowed: it only has to stay valid during the call.
+// - RrBytes belongs to the caller, who gives it back with rr_bytes_free.
+// - Screens and imports are numbers. An old number is safe and gives an error.
+// - Calls marked "slow" wait for the network, a key derivation or a person:
+//   never make them on the main thread. The others are quick.
+
+#ifndef RUSTREMOTE_H
+#define RUSTREMOTE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+    RR_OK = 0,
+    RR_ERROR = 1,
+    RR_WRONG_PASSWORD = 2,
+    RR_NEEDS_PASSKEY = 3,
+    RR_CANCELLED = 4,
+    RR_LOCKED = 5,
+    RR_NEEDS_CODE = 6,
+    RR_WAIT = 7,
+    RR_NEEDS_LOGIN = 8,
+    RR_NOT_YET = 9,
+    RR_PANIC = 99,
+};
+
+typedef struct { const uint8_t *data; size_t len; } RrStr;
+typedef struct { uint8_t *data; size_t len; } RrBytes;
+typedef struct { int32_t status; RrBytes body; } RrReply;
+
+void rr_bytes_free(RrBytes b);
+void rr_start(void);
+
+// Vault
+RrReply rr_vault_state(void);
+RrReply rr_vault_create(RrStr password);            // slow
+RrReply rr_vault_open(RrStr password, RrStr code);  // slow
+RrReply rr_vault_open_passkey(void);                // slow
+RrReply rr_vault_add_passkey(void);                 // slow
+RrReply rr_vault_remove_passkey(size_t index);
+RrReply rr_vault_set_auto_lock(uint32_t minutes);
+void rr_vault_lock(void);
+
+// Sessions and shared logins
+RrReply rr_sessions(void);
+RrReply rr_session_save(RrStr json, RrStr password);
+RrReply rr_session_delete(RrStr id);
+RrReply rr_session_forget_password(RrStr id);
+RrReply rr_credential_save(RrStr json, RrStr password);
+RrReply rr_credential_delete(RrStr id);
+RrReply rr_folder_rename(RrStr from, RrStr to);
+
+// Importing a file exported by the desktop app
+RrReply rr_import_open(RrStr file, RrStr password, RrStr code);  // slow
+RrReply rr_import_apply(uint64_t id, bool replace);
+void rr_import_close(uint64_t id);
+
+// Connections that show a screen
+enum { RR_WAKE_STATE = 0, RR_WAKE_PICTURE = 1 };
+// The callbacks must not call back into the core. RrWake comes from any thread.
+typedef void (*RrWake)(void *context, int32_t what);
+typedef void (*RrSize)(void *context, size_t width, size_t height);
+typedef void (*RrRect)(void *context, size_t x, size_t y, size_t width, size_t height, const uint32_t *pixels, size_t stride);
+typedef void (*RrCursor)(void *context, size_t width, size_t height, size_t hot_x, size_t hot_y, const uint32_t *pixels);
+
+RrReply rr_screen_open(RrStr json, RrStr username, RrStr password, bool remember, RrWake wake, void *context);
+RrReply rr_screen_state(uint64_t screen);
+bool rr_screen_frame(uint64_t screen, void *context, RrSize size, RrRect rect);
+void rr_screen_redraw(uint64_t screen);
+bool rr_screen_cursor(uint64_t screen, void *context, RrCursor cursor);
+void rr_screen_pointer(uint64_t screen, uint8_t buttons, uint16_t x, uint16_t y);
+void rr_screen_scroll(uint64_t screen, float dx, float dy);
+void rr_screen_key(uint64_t screen, bool down, uint32_t keysym);
+void rr_screen_text(uint64_t screen, RrStr typed);
+void rr_screen_release_all(uint64_t screen);
+bool rr_screen_send_clipboard(uint64_t screen, RrStr clip);
+RrBytes rr_screen_take_clipboard(uint64_t screen);
+void rr_screen_set_visible(uint64_t screen, bool visible);
+void rr_screen_close(uint64_t screen);
+
+bool rr_host_is_private(RrStr host);
+
+#endif
