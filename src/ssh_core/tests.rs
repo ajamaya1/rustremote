@@ -1049,12 +1049,10 @@ mod app {
         shows("$ x@Zoë");
 
         // What scrolls off is handed over once.
-        for n in 0..12 {
-            r.text(&format!("line {n}\r\n"));
-        }
-        let j = until("the last line", || Some(r.terminal(0)).filter(|j| j["lines"].to_string().contains("line 11")));
+        r.text("big 1");
+        let j = until("the last line", || Some(r.terminal(0)).filter(|j| j["lines"].to_string().contains("done")));
         let (end, older) = (j["history_end"].as_u64().unwrap(), j["older"].as_array().unwrap().len() as u64);
-        assert!(end > 0 && older == end, "{j}");
+        assert!(end > 1000 && older == end.min(2000), "{end} {older}");
         assert_eq!(r.terminal(end)["older"], serde_json::json!([]));
         assert_eq!(r.terminal(end - 1)["older"].as_array().unwrap().len(), 1);
 

@@ -44,7 +44,7 @@ struct SettingsView: View {
                 } footer: { Text("In the app on your computer, choose Export. Then save the file to iCloud Drive, or send it here with AirDrop.") }
                 Section {
                     LabeledContent("Version", value: "\(info("CFBundleShortVersionString")) (\(info("CFBundleVersion")))")
-                } footer: { Text("Not on \(Device.name) yet: RDP, SSH, Windows 365, live video.") }
+                } footer: { Text("Not on \(Device.name) yet: Windows 365 and live video.") }
             }
             .scrollContentBackground(.hidden).background(Look.side)
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
@@ -152,7 +152,7 @@ private struct LoginEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         if login.name.trimmed.isEmpty { login.name = login.username }
-                        model.save(login, password: password)
+                        guard model.save(login, password: password) else { return }
                         password = ""
                         Task {
                             try? await Task.sleep(for: .milliseconds(60))
@@ -164,6 +164,9 @@ private struct LoginEditor: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .alert("LabCommander", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+            Button("OK") {}
+        } message: { Text(model.message ?? "") }
     }
 }
 

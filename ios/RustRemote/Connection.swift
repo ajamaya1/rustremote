@@ -1,3 +1,4 @@
+import AVFAudio
 import RustRemoteCore
 import SessionView
 import SwiftUI
@@ -17,13 +18,35 @@ final class Connection: SessionLink {
         var live = false
         var liveMissing: String?
         var hasClipboard = false
+        var question: Question?
+        /// The name or password was wrong: ask before trying again.
+        var loginRefused = false
     }
+    /// Something only the person can answer before the connection goes on.
+    struct Question: Decodable, Identifiable, Equatable {
+        enum Kind: String, Decodable { case certificate, hostKey = "host_key", username, passphrase, login }
+        var id: UInt64
+        var type: Kind
+        var server: String?
+        var kind: String?
+        var fingerprint: String?
+        var changed: Bool?
+        var prompt: String?
+        var note: String?
+        var echo: Bool?
+        var again: Bool?
+        /// Answered with yes or no, not with text.
+        var isYesOrNo: Bool { type == .certificate || type == .hostKey }
+    }
+    enum Answer: Int32 { case no, yes, always }
 
     let session: Session
     private(set) var state = State()
     private(set) var hasPicture = false
     let controller = SessionController()
     let picture = SessionPicture()
+    /// Instead of the picture, for SSH.
+    let terminal: TerminalScreen?
 
     @ObservationIgnored private let feed: Feed
     @ObservationIgnored private let screen: UInt64
@@ -31,14 +54,24 @@ final class Connection: SessionLink {
     /// What was sent for each held key, so that letting go matches.
     @ObservationIgnored private var held: [HIDKey: UInt32] = [:]
     @ObservationIgnored private var trailing = false
+    /// The right Command key is held: for a PC it is the Windows key.
+    @ObservationIgnored private var holdsWindowsKey = false
 
     init(_ session: Session, username: String?, password: String?, remember: Bool) throws {
         struct Opened: Decodable { var screen: UInt64 }
         self.session = session
-        let feed = Feed(picture)
+        terminal = session.protocol == .ssh ? TerminalScreen() : nil
+        if session.protocol == .rdp, session.rdp.sound {
+            // Beside other apps' sound, and also with the mute switch on.
+            try? AVAudioSession.sharedInstance().setCategory(.playback, options: .mixWithOthers)
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+        let feed = Feed(picture, terminal)
         let context = Unmanaged.passRetained(feed)
         do {
-            let json = session.isSaved ? Core.json(["id": session.id]) : session.json
+            var fields: [String: Any] = session.isSaved ? ["id": session.id] : session.fields
+            fields["view"] = Self.room
+            let json = Core.json(fields)
             let open = { (name: RrStr, pw: RrStr) in
                 Core.with(json) { rr_screen_open($0, name, pw, remember, Feed.wake, context.toOpaque()) }
             }
@@ -57,6 +90,20 @@ final class Connection: SessionLink {
             Task { @MainActor in self?.refresh() }
         }
         controller.link = self
+        refresh()
+    }
+
+    /// Roughly the room there will be. The view says exactly once it is shown.
+    private static var room: [String: Int] {
+        let window = UIApplication.shared.connectedScenes.lazy.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        guard let window else { return [:] }
+        let scale = window.traitCollection.displayScale
+        let size = window.bounds.size
+        return ["width": Int(size.width * scale), "height": Int(max(size.height - 160, 200) * scale), "scale": Int(scale * 100)]
+    }
+
+    func answer(_ q: Question, _ answer: Answer, text: String = "") {
+        _ = Core.with(text) { rr_screen_answer(screen, q.id, answer.rawValue, $0) }
         refresh()
     }
 
@@ -88,7 +135,7 @@ final class Connection: SessionLink {
         guard !isClosed, let new = try? Core.decode(State.self, Core.take(rr_screen_state(screen))) else { return }
         if new.status != .connected { held = [:] }
         state = new
-        hasPicture = picture.size.width > 0
+        hasPicture = terminal != nil ? feed.hasPicture : picture.size.width > 0
         // Copies stay on this device: not on to others through iCloud.
         if new.hasClipboard, !controller.isSuspended {
             let text = String(decoding: Core.bytes(rr_screen_take_clipboard(screen)), as: UTF8.self)
@@ -100,15 +147,17 @@ final class Connection: SessionLink {
 
     func pointer(_ event: PointerEvent) {
         let x = UInt16(clamping: Int(event.position.x)), y = UInt16(clamping: Int(event.position.y))
-        // VNC counts left, middle, right.
+        // The core counts left, middle, right.
         var mask: UInt8 = 0
         if event.buttons.contains(.left) { mask |= 1 }
         if event.buttons.contains(.middle) { mask |= 2 }
         if event.buttons.contains(.right) { mask |= 4 }
+        if event.buttons.contains(.back) { mask |= 8 }
+        if event.buttons.contains(.forward) { mask |= 16 }
         rr_screen_pointer(screen, mask, x, y)
         if case .scroll(let by) = event.action { rr_screen_scroll(screen, Float(by.x), Float(by.y)) }
-        // On slow links the core holds moves back; this lets the last one out.
-        if !trailing {
+        // On slow links VNC holds moves back; this lets the last one out.
+        if session.protocol == .vnc, !trailing {
             trailing = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
                 self?.trailing = false
@@ -118,6 +167,7 @@ final class Connection: SessionLink {
     }
 
     func key(_ event: KeyEvent) {
+        guard session.protocol == .vnc else { return press(event) }
         switch event.phase {
         case .up:
             if let sym = held.removeValue(forKey: event.key) { rr_screen_key(screen, false, sym) }
@@ -128,14 +178,36 @@ final class Connection: SessionLink {
         }
     }
 
+    /// For the others the core needs to know which key it is.
+    private func press(_ event: KeyEvent) {
+        if event.key == .rightCommand { holdsWindowsKey = event.phase != .up }
+        var modifiers = UInt8(event.modifiers.rawValue & 15)
+        // On a real keyboard Command is Ctrl, so that Command+C copies. The bar
+        // has a Windows key in its place.
+        if event.modifiers.contains(.command), holdsWindowsKey || controller.modifiers[.command] != .off {
+            modifiers = modifiers & ~4 | 16
+        }
+        Core.with(event.characters) { typed in
+            Core.with(event.baseCharacters) { rr_screen_press(screen, event.key.rawValue, event.phase != .up, modifiers, typed, $0) }
+        }
+    }
+
+    func resized(_ size: SessionSize) {
+        rr_screen_resize(screen, UInt32(max(size.pixelWidth, 0)), UInt32(max(size.pixelHeight, 0)), UInt32(size.displayScale * 100),
+                         UInt16(clamping: size.columns), UInt16(clamping: size.rows))
+    }
+
     func text(_ text: String) { Core.with(text) { rr_screen_text(screen, $0) } }
 
     /// Puts it on the other computer's clipboard and pastes there. If that
     /// clipboard can't be reached, the text is typed.
     func paste(_ text: String) {
-        guard Core.with(text, { rr_screen_send_clipboard(screen, $0) }) else { return self.text(text) }
+        let isTaken = Core.with(text) { rr_screen_send_clipboard(screen, $0) }
+        if terminal != nil { return } // that was the pasting
+        guard isTaken else { return self.text(text) }
+        let keys: [HIDKey] = session.protocol == .rdp ? [.leftControl, .v] : [.leftCommand, .v]
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            self?.controller.send(KeyCombination("Paste", [.leftCommand, .v]))
+            self?.controller.send(KeyCombination("Paste", keys))
         }
     }
 }
@@ -145,10 +217,16 @@ final class Connection: SessionLink {
 final class Feed: Sendable {
     private struct State { var screen: UInt64 = 0; var queued = false; var hasPicture = false; var changed: (@Sendable () -> Void)? }
     private let picture: SessionPicture
+    private let terminal: TerminalFeed?
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let queue = DispatchQueue(label: "picture", qos: .userInteractive)
 
-    init(_ picture: SessionPicture) { self.picture = picture }
+    init(_ picture: SessionPicture, _ terminal: TerminalScreen?) {
+        self.picture = picture
+        self.terminal = terminal.map(TerminalFeed.init)
+    }
+
+    var hasPicture: Bool { state.withLock { $0.hasPicture } }
 
     func start(_ screen: UInt64, changed: @escaping @Sendable () -> Void) {
         state.withLock { ($0.screen, $0.changed) = (screen, changed) }
@@ -169,12 +247,17 @@ final class Feed: Sendable {
             return !s.queued
         }
         guard first else { return }
-        queue.async { [self] in
+        // Text can come much faster than anyone sees it.
+        queue.asyncAfter(deadline: .now() + (terminal == nil ? 0 : 0.016)) { [self] in
             let screen = state.withLock { s in
                 s.queued = false
                 return s.screen
             }
             guard screen != 0 else { return }
+            if let terminal {
+                if terminal.read(screen) { sayFirst() }
+                return
+            }
             // Valid during these calls only, which `self` outlives.
             let context = Unmanaged.passUnretained(picture).toOpaque()
             let isNew = rr_screen_frame(screen, context, { context, width, height in
@@ -185,19 +268,22 @@ final class Feed: Sendable {
                 Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue()
                     .update(.init(x: x, y: y, width: width, height: height), bytes: bytes, bytesPerRow: stride * 4)
             })
-            if isNew {
-                // The view waits for the first one.
-                state.withLock { s in
-                    defer { s.hasPicture = true }
-                    return s.hasPicture ? nil : s.changed
-                }?()
-            }
+            if isNew { sayFirst() }
             _ = rr_screen_cursor(screen, context) { context, width, height, hotX, hotY, pixels in
+                let picture = Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue()
+                if width == 0 { return picture.setCursor(.hidden) }
                 guard let pixels, let image = cursorImage(width, height, pixels) else { return }
-                Unmanaged<SessionPicture>.fromOpaque(context!).takeUnretainedValue()
-                    .setCursor(.image(image, hotspot: CGPoint(x: hotX, y: hotY)))
+                picture.setCursor(.image(image, hotspot: CGPoint(x: hotX, y: hotY)))
             }
         }
+    }
+
+    /// The view waits for the first picture.
+    private func sayFirst() {
+        state.withLock { s in
+            defer { s.hasPicture = true }
+            return s.hasPicture ? nil : s.changed
+        }?()
     }
 }
 

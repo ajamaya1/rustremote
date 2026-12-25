@@ -149,7 +149,7 @@ impl Remote for Ssh {
     }
 
     fn text(&self, text: &str) {
-        self.0.write(Zeroizing::new(text.replace('\n', "\r")).as_bytes());
+        self.0.write(Zeroizing::new(text.replace("\r\n", "\r").replace('\n', "\r")).as_bytes());
     }
 
     fn paste(&self, text: &str) -> bool {

@@ -125,7 +125,7 @@ impl core::Callbacks for News {
             Pointer::Arrow => arrow(),
             Pointer::Hidden => Shape::default(),
             Pointer::Image(i) => {
-                let pixels = i.rgba.chunks_exact(4).map(|c| argb([c[0], c[1], c[2], c[3]])).collect();
+                let pixels = i.rgba.as_chunks::<4>().0.iter().map(|c| argb(*c)).collect();
                 Shape { width: i.width.into(), height: i.height.into(), hot_x: i.hot_x.into(), hot_y: i.hot_y.into(), pixels }
             }
         });

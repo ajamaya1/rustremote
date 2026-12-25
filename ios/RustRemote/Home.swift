@@ -204,11 +204,17 @@ struct LoginSheet: View {
     @State private var remember = true
     @FocusState private var focus: Int?
 
+    private var hint: String {
+        question.session.protocol == .rdp
+            ? "Use a name and password from that PC. A work account looks like name@company.com or COMPANY\\name."
+            : "Use a name and password from that Mac."
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Use a name and password from that Mac.").foregroundStyle(Look.ink2)
+                    Text(hint).foregroundStyle(Look.ink2)
                     TextField("User name", text: $username).exact().softField()
                         .focused($focus, equals: 0).submitLabel(.next).onSubmit { focus = 1 }
                     SecureField("Password", text: $password).secret().softField()

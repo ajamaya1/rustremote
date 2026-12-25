@@ -6,10 +6,11 @@ struct Editor: View {
     @Environment(Model.self) private var model
     @State var session: Session
     @State private var password = ""
+    @State private var key = ""
     @State private var deleting: Session?
 
     private var saved: Session? { model.session(session.id) }
-    private var isChanged: Bool { !password.isEmpty || saved != session }
+    private var isChanged: Bool { !password.isEmpty || !key.isEmpty || saved != session }
 
     var body: some View {
         ScrollView {
@@ -20,7 +21,7 @@ struct Editor: View {
                     Text("Not connected").foregroundStyle(Look.ink2)
                 }
                 .padding(.top, 2).padding(.bottom, 22)
-                Fields(session: $session, password: $password)
+                Fields(session: $session, password: $password, key: $key)
                 HStack(spacing: 14) {
                     if session.isSaved {
                         Button("Delete") { deleting = session }.foregroundStyle(Look.red)
@@ -55,8 +56,8 @@ struct Editor: View {
     /// What is saved now, or nil if saving failed.
     private func save() -> Session? {
         guard canSave else { return session }
-        guard let id = model.save(session, password: password) else { return nil }
-        password = ""
+        guard let id = model.save(session, password: password, key: key) else { return nil }
+        (password, key) = ("", "")
         return model.sessions.first { $0.id == id }
     }
 }
@@ -66,11 +67,12 @@ struct NewSession: View {
     @Environment(\.dismiss) private var dismiss
     @State private var session = Session()
     @State private var password = ""
+    @State private var key = ""
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                Fields(session: $session, password: $password).frame(maxWidth: 600).padding(20).frame(maxWidth: .infinity)
+                Fields(session: $session, password: $password, key: $key).frame(maxWidth: 600).padding(20).frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Look.solid)
@@ -79,9 +81,9 @@ struct NewSession: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        guard let id = model.save(session, password: password) else { return }
+                        guard let id = model.save(session, password: password, key: key) else { return }
                         // Empty before it goes, or iOS offers to save it in its own app.
-                        password = ""
+                        (password, key) = ("", "")
                         Task {
                             try? await Task.sleep(for: .milliseconds(60))
                             dismiss()
@@ -101,6 +103,9 @@ struct Fields: View {
     @Environment(Model.self) private var model
     @Binding var session: Session
     @Binding var password: String
+    /// A private key for SSH, not saved yet.
+    @Binding var key: String
+    @State private var isPickingKey = false
     @State private var showsMore = false
     @State private var isNaming = false
     @State private var folder = ""
@@ -156,9 +161,21 @@ struct Fields: View {
                     .softField()
                 }
             }
+            if session.protocol == .ssh { keyLine }
             Divider().overlay(Look.line).padding(.vertical, 6)
             DisclosureGroup("More", isExpanded: $showsMore) { more.padding(.top, 12) }.foregroundStyle(Look.ink2).tint(Look.ink3)
             TextField("Notes", text: $session.notes, prompt: Text("Notes"), axis: .vertical).lineLimit(2...8).padding(.vertical, 10).softField().padding(.top, 6)
+        }
+        .fileImporter(isPresented: $isPickingKey, allowedContentTypes: [.data]) { picked in
+            guard let url = try? picked.get() else { return }
+            let isScoped = url.startAccessingSecurityScopedResource()
+            defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
+            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 100_000,
+                  let text = try? String(contentsOf: url, encoding: .utf8) else {
+                model.message = "That file isn't a private key."
+                return
+            }
+            key = text
         }
         .alert("New folder", isPresented: $isNaming) {
             TextField("Name", text: $folder)
@@ -179,6 +196,53 @@ struct Fields: View {
                 option("Allow the old login", "For older Macs. It can't check that it really is your Mac.", $session.vnc.allowOldLogin)
                 option("Allow addresses on the internet", "Without a VPN others could read along.", $session.vnc.allowPublic)
             }
+            if session.protocol == .rdp {
+                option("Share the clipboard", nil, $session.rdp.clipboard)
+                option("Play sound", nil, $session.rdp.sound)
+                line("Gateway") { TextField("Gateway", text: $session.rdp.gateway, prompt: Text("Only for some companies")).keyboardType(.URL).exact().softField() }
+                option("Only trusted certificates", "Never ask about a PC that can't prove who it is.", $session.rdp.strictCert)
+                option("Allow the old login", "The PC gets your password before it has proved who it is.", $session.rdp.allowNoNla)
+                option("Admin session", nil, $session.rdp.admin)
+            }
+            if session.protocol == .ssh {
+                line("Jump host") { TextField("Jump host", text: $session.ssh.jumpHost, prompt: Text("name@server")).keyboardType(.URL).exact().softField() }
+                line("tmux") { TextField("tmux session", text: $session.ssh.tmuxSession, prompt: Text("Keeps your shell when you leave")).exact().softField() }
+                option("Reconnect by itself", nil, $session.ssh.autoReconnect)
+                option("Allow old, weak algorithms", "For old routers and switches.", $session.ssh.legacyAlgorithms)
+                if session.isSaved {
+                    Button("Forget the server's key") { model.forgetServer(session) }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    Text("Only if you know why it changed, for example after a reinstall.").font(.footnote).foregroundStyle(Look.ink2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var keyLine: some View {
+        line("Key") {
+            HStack(spacing: 16) {
+                Text(!key.isEmpty ? "Not saved yet" : session.hasKey ? "Saved" : "None").foregroundStyle(key.isEmpty && !session.hasKey ? Look.ink3 : Look.ink)
+                Spacer(minLength: 0)
+                if !key.isEmpty {
+                    Button("Remove") { key = "" }
+                } else if session.hasKey {
+                    Button("Forget") {
+                        model.forgetKey(session)
+                        session.hasKey = false
+                    }
+                } else {
+                    // Apple's own button: it may read the clipboard without asking.
+                    PasteButton(payloadType: String.self) { texts in
+                        Task { @MainActor in key = texts.first ?? "" }
+                    }
+                    .labelStyle(.titleOnly).tint(Look.accent).buttonBorderShape(.capsule)
+                    Button("File") { isPickingKey = true }
+                }
+            }
+            .font(.callout).softField()
+        }
+        if !session.ssh.identityFile.isEmpty, !session.hasKey, key.isEmpty {
+            note("On your computer this uses a key file. To use it here, add the private key.")
         }
     }
 

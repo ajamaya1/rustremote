@@ -536,6 +536,34 @@ pub unsafe extern "C" fn rr_session_set_key(id: RrStr, key: RrStr) -> RrReply {
     })
 }
 
+/// Forgets the key of an SSH session's server, so that the next connection
+/// asks about it again. Gives back whether it was known.
+///
+/// # Safety
+/// The text is readable during the call.
+#[no_mangle]
+pub unsafe extern "C" fn rr_session_forget_server(id: RrStr) -> RrReply {
+    reply(|| {
+        let id = text(id)?;
+        let s = vault::with(|v| v.store().sessions.iter().find(|s| s.id == *id).cloned()).ok_or_else(locked)?;
+        let s = s.ok_or_else(|| anyhow!("That session is gone."))?;
+        forget_server(&s)
+    })
+}
+
+#[cfg(target_os = "ios")]
+fn forget_server(s: &Session) -> Answer {
+    let known = crate::ssh_core::known_hosts::forget(&store::data_dir().join("known_hosts"), s.host.trim(), s.port).map_err(anyhow::Error::from)?;
+    if known {
+        audit::log("ssh.server_forgotten", &format!("session={}", if good_id(&s.id) { &s.id } else { "other" }));
+    }
+    Ok(known.into())
+}
+#[cfg(not(target_os = "ios"))]
+fn forget_server(_: &Session) -> Answer {
+    Err(Fail(RR_NOT_YET, "SSH".into()))
+}
+
 /// Forgets a session's own saved password.
 ///
 /// # Safety

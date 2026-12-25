@@ -51,6 +51,7 @@ RrReply rr_session_save(RrStr json, RrStr password);
 RrReply rr_session_delete(RrStr id);
 RrReply rr_session_forget_password(RrStr id);
 RrReply rr_session_set_key(RrStr id, RrStr key);
+RrReply rr_session_forget_server(RrStr id);
 RrReply rr_credential_save(RrStr json, RrStr password);
 RrReply rr_credential_delete(RrStr id);
 RrReply rr_folder_rename(RrStr from, RrStr to);

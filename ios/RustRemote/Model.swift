@@ -38,7 +38,7 @@ enum Kind: String, Codable, CaseIterable {
         case .cloud: 443
         }
     }
-    var works: Bool { self == .vnc }
+    var works: Bool { self != .cloud }
     @MainActor var missing: String { "\(name) is not on \(Device.name) yet." }
 }
 
@@ -52,6 +52,22 @@ struct Session: Decodable, Identifiable, Hashable {
         var live = true
         var quality = "Auto"
     }
+    struct Rdp: Decodable, Hashable {
+        var clipboard = true
+        var sound = true
+        var admin = false
+        var strictCert = false
+        var allowNoNla = false
+        var gateway = ""
+    }
+    struct Ssh: Decodable, Hashable {
+        /// A file on the user's computer: only to say that it isn't here.
+        var identityFile = ""
+        var jumpHost = ""
+        var tmuxSession = ""
+        var autoReconnect = true
+        var legacyAlgorithms = false
+    }
     var id = ""
     var name = ""
     var group = ""
@@ -62,14 +78,19 @@ struct Session: Decodable, Identifiable, Hashable {
     var username = ""
     var notes = ""
     var vnc = Vnc()
+    var rdp = Rdp()
+    var ssh = Ssh()
     var hasPassword = false
+    var hasKey = false
 
     var title: String { name.isEmpty ? host : name }
     /// How the ids of computers start that Tailscale found and nobody saved.
     static let found = "tailscale:"
     var isSaved: Bool { !id.isEmpty && !id.hasPrefix(Self.found) }
 
-    var json: String {
+    var json: String { Core.json(fields) }
+
+    var fields: [String: Any] {
         var f: [String: Any] = [
             "name": name.trimmed.isEmpty ? host.trimmed : name.trimmed, "group": group.trimmed, "protocol": `protocol`.rawValue,
             "host": host.trimmed, "port": port, "credential_id": credentialId ?? NSNull(), "username": username.trimmed, "notes": notes,
@@ -77,9 +98,17 @@ struct Session: Decodable, Identifiable, Hashable {
                 "view_only": vnc.viewOnly, "clipboard": vnc.clipboard, "allow_public": vnc.allowPublic,
                 "allow_old_login": vnc.allowOldLogin, "live": vnc.live, "quality": vnc.quality,
             ] as [String: Any],
+            "rdp": [
+                "clipboard": rdp.clipboard, "sound": rdp.sound, "admin": rdp.admin, "strict_cert": rdp.strictCert,
+                "allow_no_nla": rdp.allowNoNla, "gateway": rdp.gateway.trimmed,
+            ] as [String: Any],
+            "ssh": [
+                "jump_host": ssh.jumpHost.trimmed, "tmux_session": ssh.tmuxSession.trimmed,
+                "auto_reconnect": ssh.autoReconnect, "legacy_algorithms": ssh.legacyAlgorithms,
+            ] as [String: Any],
         ]
         if isSaved { f["id"] = id }
-        return Core.json(f)
+        return f
     }
 }
 
@@ -273,16 +302,26 @@ final class Model {
 
     /// The id of the saved session, or nil if it wasn't saved.
     @discardableResult
-    func save(_ s: Session, password: String = "") -> String? {
+    func save(_ s: Session, password: String = "", key: String = "") -> String? {
         struct Saved: Decodable { var id: String }
         var id: String?
         attempt {
             id = try Core.decode(Saved.self, Core.take(Core.with(s.json) { j in Core.with(password) { rr_session_save(j, $0) } })).id
+            if !key.isEmpty, let id { try Core.take(Core.with(id) { i in Core.with(key) { rr_session_set_key(i, $0) } }) }
         }
         return id
     }
 
     func forgetPassword(_ s: Session) { attempt { try Core.take(Core.with(s.id) { rr_session_forget_password($0) }) } }
+
+    func forgetKey(_ s: Session) { attempt { try Core.take(Core.with(s.id) { i in Core.with("") { rr_session_set_key(i, $0) } }) } }
+
+    func forgetServer(_ s: Session) {
+        attempt {
+            let known = try Core.decode(Bool.self, Core.take(Core.with(s.id) { rr_session_forget_server($0) }))
+            message = known ? "Forgotten. The next time you connect, the app asks about the server's key again." : "There was no key for this server."
+        }
+    }
 
     func delete(_ s: Session) {
         disconnect(s.id)
@@ -297,8 +336,10 @@ final class Model {
         if let id = save(new) { selection = id }
     }
 
-    func save(_ l: Login, password: String) {
+    /// False if it wasn't saved; `message` says why.
+    func save(_ l: Login, password: String) -> Bool {
         attempt { try Core.take(Core.with(l.json) { j in Core.with(password) { rr_credential_save(j, $0) } }) }
+        return message == nil
     }
 
     func renameFolder(_ from: String, to: String) {
@@ -364,6 +405,13 @@ final class Model {
         } catch {
             message = error.shown
         }
+    }
+
+    /// After a refused login: ask, also if one is saved.
+    func connectAgain(_ s: Session) {
+        guard connections[s.id]?.state.loginRefused == true else { return connect(s) }
+        let shared = logins.first { $0.id == s.credentialId }
+        question = LoginQuestion(session: s, username: shared?.username ?? s.username, canRemember: s.isSaved)
     }
 
     func disconnect(_ id: String) { connections.removeValue(forKey: id)?.close() }
