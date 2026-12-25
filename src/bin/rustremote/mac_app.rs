@@ -82,6 +82,7 @@ impl App {
         if ctx.input(|i| i.viewport().close_requested()) && !CLOSING_QUITS.get() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             remember_window();
+            self.focus_mode = false; // the panels are there when it comes back
             if !mac_menu::hide_window() {
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
             }
