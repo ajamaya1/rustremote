@@ -147,7 +147,7 @@ impl Pacer {
         loop {
             if measured.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
                 measured = Some(Instant::now());
-                if let Some(rtt) = stream.as_ref().and_then(crate::viewer::link_rtt) {
+                if let Some(rtt) = stream.as_ref().and_then(crate::connect::link_rtt) {
                     let simulated = shared.simulated_rtt_us.load(Ordering::Relaxed);
                     let rtt = if simulated > 0 { Duration::from_micros(simulated) } else { rtt };
                     shared.rtt_us.store(rtt.as_micros() as u64, Ordering::Relaxed);

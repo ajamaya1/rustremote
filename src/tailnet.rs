@@ -25,6 +25,16 @@ pub enum Kind {
     Ssh,
 }
 
+impl From<Kind> for crate::store::Protocol {
+    fn from(k: Kind) -> Self {
+        match k {
+            Kind::Vnc => Self::Vnc,
+            Kind::Rdp => Self::Rdp,
+            Kind::Ssh => Self::Ssh,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computer {
     pub name: String,
@@ -206,7 +216,7 @@ impl std::fmt::Display for Problem {
             Problem::NoKey => "Add a Tailscale key to see your computers here.",
             Problem::TooPowerful => "This key can change your whole Tailscale network. Make a credential that can only read devices instead.",
             Problem::NotAKey => "This isn't a Tailscale client secret. It starts with \"tskey-client-\".",
-            Problem::Refused => "Tailscale didn't accept the key. It may have been removed. Add a new one.",
+            Problem::Refused => "Tailscale didn't accept the key. It may have been removed or have expired. Make a new one.",
             Problem::NotAllowed => "This key can't read your device list. Make one with Devices > Core set to Read.",
             Problem::Busy => "Tailscale is busy. The list will update later.",
             Problem::Offline => "Can't reach Tailscale. Check your internet connection.",

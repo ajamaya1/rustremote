@@ -1,0 +1,4 @@
+# Your own team and signing choices
+/Local.xcconfig
+xcuserdata/
+/build/

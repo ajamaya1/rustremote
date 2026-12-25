@@ -71,7 +71,72 @@ fn ask(s: &UdpSocket, to: SocketAddr, listen: Duration) -> std::io::Result<Vec<F
 }
 
 fn nearby(ip: Ipv4Addr) -> bool {
-    ip.is_private() || ip.is_link_local() || cfg!(test) && ip.is_loopback()
+    // The simulator's computers are made up, on this same Mac.
+    ip.is_private() || ip.is_link_local() || cfg!(any(test, target_abi = "sim")) && ip.is_loopback()
+}
+
+/// One service as Apple's Bonjour reports it. An iPad app has to go through
+/// that; what it says is as untrusted as the answers read here.
+#[derive(serde::Deserialize)]
+pub struct Heard {
+    pub name: String,
+    /// "_rfb._tcp"
+    pub service: String,
+    /// "studio.local."
+    pub host: String,
+    pub ips: Vec<String>,
+    pub port: u16,
+}
+
+/// A computer nearby, with everything it offers, the screen first.
+#[derive(Debug, PartialEq)]
+pub struct Computer {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    /// Its own name for itself ("studio.local"), if that is a plain one. Its
+    /// address can change, so this is what to keep.
+    pub host: Option<String>,
+    pub ways: Vec<(Kind, u16)>,
+}
+
+/// By the same rules as `find`, and each computer once. `known`: hosts that are
+/// in the list already, lower case.
+pub fn computers(heard: &[Heard], known: &std::collections::HashSet<String>) -> Vec<Computer> {
+    let mut all: Vec<Computer> = Vec::new();
+    for h in heard.iter().take(MAX_FOUND * SERVICES.len()) {
+        let service = format!("{}.local", h.service.trim_end_matches('.').to_ascii_lowercase());
+        let Some((_, kind)) = SERVICES.iter().find(|(s, _)| *s == service).filter(|_| h.port != 0) else { continue };
+        let Some(ip) = h.ips.iter().filter_map(|i| i.parse().ok()).find(|i| nearby(*i)) else { continue };
+        let host = Some(h.host.trim_end_matches('.').to_ascii_lowercase()).filter(|n| {
+            let plain = n.len() <= 80 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+            plain && n.strip_suffix(".local").is_some_and(|short| !short.is_empty() && !short.contains('.') && !short.starts_with('-'))
+        });
+        let mut names = [Some(ip.to_string()), host.clone(), host.as_ref().map(|h| h.trim_end_matches(".local").to_string())].into_iter().flatten();
+        if names.any(|n| known.contains(&n)) {
+            continue;
+        }
+        let name = Some(shown(&h.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| ip.to_string());
+        match all.iter().position(|c| c.ip == ip) {
+            Some(at) => {
+                let c = &mut all[at];
+                // Named as in Screen Sharing, where it has that.
+                if c.ways.iter().all(|(k, _)| *kind as u8 <= *k as u8) {
+                    c.name = name;
+                }
+                if !c.ways.contains(&(*kind, h.port)) && c.ways.len() < 8 {
+                    c.ways.push((*kind, h.port));
+                }
+                c.host = c.host.take().or(host);
+            }
+            None if all.len() < MAX_FOUND => all.push(Computer { name, ip, host, ways: vec![(*kind, h.port)] }),
+            None => {}
+        }
+    }
+    for c in &mut all {
+        c.ways.sort_by_key(|(k, port)| (*k as u8, *port));
+    }
+    all.sort_by_cached_key(|c| (c.name.to_lowercase(), c.ip));
+    all
 }
 
 fn question(id: u16) -> Vec<u8> {
@@ -251,6 +316,31 @@ mod tests {
         assert!(one(&reply(7, "_http", "Printer", [192, 168, 1, 5], 80)).is_empty());
         assert!(one(&reply(7, "_rfb", "Studio", [192, 168, 1, 5], 0)).is_empty());
         assert!(one(&question(7)).is_empty());
+    }
+
+    #[test]
+    fn what_bonjour_reports_follows_the_same_rules() {
+        let heard = |name: &str, service: &str, host: &str, ip: &str, port| Heard { name: name.into(), service: service.into(), host: host.into(), ips: vec!["fe80::1".into(), ip.into()], port };
+        let known = ["100.64.0.5", "studio.local", "192.168.1.8"].map(String::from).into();
+        let all = [
+            heard("mini SSH", "_ssh._tcp", "Mini.local.", "192.168.1.5", 22),
+            heard("Mini", "_rfb._tcp.", "Mini.local.", "192.168.1.5", 5900),
+            heard("Mini", "_rfb._tcp", "Mini.local.", "192.168.1.5", 5900),
+            heard("a\u{202e}b\n", "_ssh._tcp", "x y.local.", "10.0.0.2", 2222),
+            heard("Studio", "_rfb._tcp", "Studio.local.", "192.168.1.6", 5900), // on Tailscale
+            heard("Saved", "_rfb._tcp", "saved.local.", "192.168.1.8", 5900),
+            heard("Far away", "_rfb._tcp", "far.local.", "8.8.8.8", 5900),
+            heard("Printer", "_http._tcp", "printer.local.", "192.168.1.9", 80),
+            heard("No port", "_rfb._tcp", "none.local.", "192.168.1.10", 0),
+        ];
+        let mini = Computer { name: "Mini".into(), ip: Ipv4Addr::new(192, 168, 1, 5), host: Some("mini.local".into()), ways: vec![(Kind::Vnc, 5900), (Kind::Ssh, 22)] };
+        let odd = Computer { name: "ab".into(), ip: Ipv4Addr::new(10, 0, 0, 2), host: None, ways: vec![(Kind::Ssh, 2222)] };
+        assert_eq!(computers(&all, &known), [odd, mini]);
+        for bad in ["evil.com.", ".local", "a.b.local", "-x.local", "x\n.local"] {
+            assert_eq!(computers(&[heard("x", "_rfb._tcp", bad, "10.0.0.3", 5900)], &known)[0].host, None, "{bad}");
+        }
+        let many: Vec<Heard> = (0..=255u8).map(|n| heard("x", "_rfb._tcp", "x.local", &format!("10.0.0.{n}"), 5900)).collect();
+        assert_eq!(computers(&many, &known).len(), MAX_FOUND);
     }
 
     #[test]

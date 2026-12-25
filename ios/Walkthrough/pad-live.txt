@@ -1,0 +1,41 @@
+wait|Make your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Make vault
+wait|Not now
+tap|Not now
+wait|No sessions yet
+tap|New session
+wait|Cancel
+tap|Mac mini
+type|Live Mac
+tap|Name or address
+type|127.0.0.1
+hide
+sleep|0.6
+tap|More
+sleep|0.6
+tap|Port
+sleep|0.4
+delete|4
+type|5998
+hide
+sleep|0.5
+tap|Save
+sleep|1.5
+tap|Connect
+wait|Remember
+tap|User name
+type|someone
+tap|Password
+type|test-only
+hide
+sleep|0.6
+tap|Connect
+sleep|6
+shot|live-01
+tap|Session
+sleep|1
+shot|live-02-menu
