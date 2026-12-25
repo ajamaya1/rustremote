@@ -1,7 +1,9 @@
 //! Framebuffer and rectangle decoders (Raw, CopyRect, Hextile, ZRLE, cursor).
 //!
-//! Every decoder returns the rectangle's pixels in a local buffer so the
-//! shared framebuffer lock is only held for the final blit.
+//! Every decoder puts the rectangle's pixels in a local buffer so the shared
+//! framebuffer lock is only held for the final blit. The `_into` versions
+//! reuse the caller's buffer: fresh memory for every picture costs more than
+//! filling it.
 
 use std::io::Read;
 
@@ -19,6 +21,10 @@ pub const MAX_PIXELS: usize = 64 << 20;
 pub const MAX_SIDE: usize = 16384;
 /// Most memory taken for a rectangle before its data has arrived.
 const PREALLOC: usize = 8 << 20;
+/// Pixels are read and converted this many bytes at a time.
+const PIECE: usize = 1 << 17;
+/// Buffers up to this many bytes are kept for the next picture (a 5K screen).
+const KEEP: usize = 64 << 20;
 /// Largest cursor side accepted (macOS enlarges the cursor when shaken).
 const MAX_CURSOR: usize = 1024;
 
@@ -82,36 +88,120 @@ impl Framebuffer {
         }
         let w = w.min(self.width - sx);
         let h = h.min(self.height - sy);
-        let mut tmp = Vec::with_capacity(w * h);
-        for row in 0..h {
-            let s = (sy + row) * self.width + sx;
-            tmp.extend_from_slice(&self.pixels[s..s + w]);
+        if x >= self.width || y >= self.height {
+            return;
         }
-        self.blit(x, y, w, h, &tmp);
+        let w = w.min(self.width - x);
+        let h = h.min(self.height - y);
+        // In place, starting with the rows that are about to be overwritten.
+        let mut copy = |row: usize| {
+            let s = (sy + row) * self.width + sx;
+            self.pixels.copy_within(s..s + w, (y + row) * self.width + x);
+        };
+        if y > sy {
+            (0..h).rev().for_each(&mut copy);
+        } else {
+            (0..h).for_each(&mut copy);
+        }
     }
 }
 
-/// Pixel converter for the negotiated pixel format, with a fast path for
-/// full-colour 0x00RRGGBB.
+/// Colours 0-31 (or 0-63) as 0-255.
+const fn widen<const N: usize>() -> [u8; N] {
+    let max = N as u32 - 1;
+    let mut t = [0; N];
+    let mut i = 0;
+    while i < N {
+        t[i] = ((i as u32 * 255 + max / 2) / max) as u8;
+        i += 1;
+    }
+    t
+}
+static WIDE5: [u8; 32] = widen();
+static WIDE6: [u8; 64] = widen();
+
+fn from_565(b: [u8; 2]) -> u32 {
+    let v = u16::from_le_bytes(b);
+    let (r, g, b) = (WIDE5[(v >> 11) as usize], WIDE6[(v >> 5) as usize & 63], WIDE5[v as usize & 31]);
+    u32::from_be_bytes([0, r, g, b])
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// 0x00RRGGBB
+    Full,
+    Rgb565,
+    Other,
+}
+
+/// Pixel converter for the negotiated pixel format, with fast paths for full
+/// and 16-bit colour.
 #[derive(Clone, Copy)]
 pub struct Pix {
     pf: PixelFormat,
-    fast: bool,
+    kind: Kind,
     pub bpp: usize,
     pub cbpp: usize,
 }
 
 impl Pix {
     pub fn new(pf: PixelFormat) -> Self {
-        Self { pf, fast: pf == PixelFormat::RGB888, bpp: pf.bytes_per_pixel(), cbpp: pf.cpixel_bytes() }
+        let kind = match pf {
+            PixelFormat::RGB888 => Kind::Full,
+            PixelFormat::RGB565 => Kind::Rgb565,
+            _ => Kind::Other,
+        };
+        Self { pf, kind, bpp: pf.bytes_per_pixel(), cbpp: pf.cpixel_bytes() }
     }
     #[inline]
     pub fn get(&self, b: &[u8]) -> u32 {
-        if self.fast {
-            u32::from_le_bytes([b[0], b[1], b[2], 0])
-        } else {
-            self.pf.decode(b)
+        match self.kind {
+            Kind::Full => u32::from_le_bytes([b[0], b[1], b[2], 0]),
+            Kind::Rgb565 => from_565([b[0], b[1]]),
+            Kind::Other => self.pf.decode(b),
         }
+    }
+
+    /// Converts pixels of `size` bytes each (`bpp` or `cbpp`).
+    fn row(&self, src: &[u8], size: usize, out: &mut [u32]) {
+        match (self.kind, size) {
+            (Kind::Full, 3) => {
+                // Four at a time, as three whole words.
+                let (src, src_end) = src.as_chunks::<12>();
+                let (out, out_end) = out.as_chunks_mut::<4>();
+                for (o, s) in out.iter_mut().zip(src) {
+                    let word = |i: usize| u32::from_le_bytes([s[i], s[i + 1], s[i + 2], s[i + 3]]);
+                    let (a, b, c) = (word(0), word(4), word(8));
+                    *o = [a & 0xff_ffff, a >> 24 | (b & 0xffff) << 8, b >> 16 | (c & 0xff) << 16, c >> 8];
+                }
+                for (o, s) in out_end.iter_mut().zip(src_end.as_chunks::<3>().0) {
+                    *o = u32::from_le_bytes([s[0], s[1], s[2], 0]);
+                }
+            }
+            (Kind::Full, 4) => {
+                for (o, s) in out.iter_mut().zip(src.as_chunks::<4>().0) {
+                    *o = u32::from_le_bytes(*s) & 0xff_ffff;
+                }
+            }
+            (Kind::Rgb565, 2) => {
+                for (o, s) in out.iter_mut().zip(src.as_chunks::<2>().0) {
+                    *o = from_565(*s);
+                }
+            }
+            _ => {
+                for (o, s) in out.iter_mut().zip(src.chunks_exact(size)) {
+                    *o = self.get(s);
+                }
+            }
+        }
+    }
+}
+
+/// Makes room for `n` pixels. What is in them doesn't matter: every decoder
+/// sets each pixel of its rectangle, or fails.
+fn room(out: &mut Vec<u32>, n: usize) {
+    if out.len() < n {
+        out.resize(n, 0);
     }
 }
 
@@ -127,46 +217,53 @@ fn fill(out: &mut [u32], stride: usize, x: usize, y: usize, w: usize, h: usize, 
     }
 }
 
-/// Pixels `i..i + run` of a tile `tw` wide, counted row by row.
-fn fill_run(tile: &mut [u32], stride: usize, tw: usize, mut i: usize, run: usize, c: u32) {
-    let end = i + run;
-    while i < end {
-        let (x, y) = (i % tw, i / tw);
-        let n = (tw - x).min(end - i);
-        tile[y * stride + x..][..n].fill(c);
-        i += n;
-    }
+pub fn decode_raw<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix) -> Result<Vec<u32>> {
+    let mut out = Vec::new();
+    decode_raw_into(r, w, h, pix, &mut out)?;
+    Ok(out)
 }
 
-pub fn decode_raw<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix) -> Result<Vec<u32>> {
+/// `out[..w * h]` is the picture; it may be longer.
+pub fn decode_raw_into<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix, out: &mut Vec<u32>) -> Result<()> {
     check_size(w, h)?;
     // Grown as the data arrives: a claimed size alone costs little.
-    let total = w * h * pix.bpp;
-    let mut bytes = Vec::new();
-    while bytes.len() < total {
-        let at = bytes.len();
-        bytes.resize(total.min(at + PREALLOC), 0);
-        r.read_exact(&mut bytes[at..])?;
+    let total = w * h;
+    let step = PIECE / pix.bpp;
+    let mut bytes = vec![0; total.min(step) * pix.bpp];
+    for at in (0..total).step_by(step) {
+        let n = step.min(total - at);
+        let b = &mut bytes[..n * pix.bpp];
+        r.read_exact(b)?;
+        room(out, at + n);
+        pix.row(b, pix.bpp, &mut out[at..at + n]);
     }
-    Ok(bytes.chunks_exact(pix.bpp).map(|c| pix.get(c)).collect())
+    Ok(())
 }
 
 pub fn decode_hextile<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix) -> Result<Vec<u32>> {
+    let mut out = Vec::new();
+    decode_hextile_into(r, w, h, pix, &mut out)?;
+    Ok(out)
+}
+
+/// `out[..w * h]` is the picture; it may be longer.
+pub fn decode_hextile_into<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix, out: &mut Vec<u32>) -> Result<()> {
     check_size(w, h)?;
     // Grows a row of tiles at a time, as the data arrives.
-    let mut out = Vec::new();
     let (mut bg, mut fg) = (0u32, 0u32);
     for ty in (0..h).step_by(16) {
-        out.resize(w * (ty + 16).min(h), 0);
+        room(out, w * (ty + 16).min(h));
         for tx in (0..w).step_by(16) {
             let tw = 16.min(w - tx);
             let th = 16.min(h - ty);
             let sub = read_u8(r)?;
             if sub & 1 != 0 {
-                let px = decode_raw(r, tw, th, pix)?;
-                for row in 0..th {
+                let mut bytes = [0u8; 16 * 16 * 4];
+                let bytes = &mut bytes[..tw * th * pix.bpp];
+                r.read_exact(bytes)?;
+                for (row, b) in bytes.chunks_exact(tw * pix.bpp).enumerate() {
                     let d = (ty + row) * w + tx;
-                    out[d..d + tw].copy_from_slice(&px[row * tw..row * tw + tw]);
+                    pix.row(b, pix.bpp, &mut out[d..d + tw]);
                 }
                 continue;
             }
@@ -176,7 +273,7 @@ pub fn decode_hextile<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix) -> Resu
             if sub & 4 != 0 {
                 fg = read_pixel(r, pix)?;
             }
-            fill(&mut out, w, tx, ty, tw, th, bg);
+            fill(out, w, tx, ty, tw, th, bg);
             if sub & 8 != 0 {
                 let n = read_u8(r)?;
                 for _ in 0..n {
@@ -188,14 +285,13 @@ pub fn decode_hextile<R: Read>(r: &mut R, w: usize, h: usize, pix: &Pix) -> Resu
                     let sw = ((wh >> 4) as usize + 1).min(tw.saturating_sub(sx));
                     let sh = ((wh & 15) as usize + 1).min(th.saturating_sub(sy));
                     if sw > 0 && sh > 0 {
-                        fill(&mut out, w, tx + sx, ty + sy, sw, sh, c);
+                        fill(out, w, tx + sx, ty + sy, sw, sh, c);
                     }
                 }
             }
         }
     }
-    out.resize(w * h, 0);
-    Ok(out)
+    Ok(())
 }
 
 /// Cursor shape from the RichCursor pseudo-encoding. Drawn locally so the
@@ -230,31 +326,36 @@ pub fn decode_cursor<R: Read>(r: &mut R, hot_x: usize, hot_y: usize, w: usize, h
 /// ZRLE keeps one zlib stream alive for the whole connection.
 pub struct Zrle {
     z: Decompress,
+    /// Unpacked tiles and the data on its way in, kept for the next rectangle.
+    raw: Vec<u8>,
+    piece: Vec<u8>,
 }
 
+/// The unpacked tile data still to be read.
 struct Cur<'a> {
     b: &'a [u8],
-    p: usize,
     pix: Pix,
 }
 
-impl Cur<'_> {
+impl<'a> Cur<'a> {
+    #[inline]
     fn u8(&mut self) -> Result<u8> {
-        let v = *self.b.get(self.p).ok_or_else(|| anyhow!("ZRLE data truncated"))?;
-        self.p += 1;
+        let Some((&v, rest)) = self.b.split_first() else { return Err(truncated()) };
+        self.b = rest;
         Ok(v)
     }
+    #[inline]
     fn cpixel(&mut self) -> Result<u32> {
-        let n = self.pix.cbpp;
-        let s = self.b.get(self.p..self.p + n).ok_or_else(|| anyhow!("ZRLE data truncated"))?;
-        self.p += n;
-        Ok(self.pix.get(s))
+        let pix = self.pix;
+        Ok(pix.get(self.take(pix.cbpp)?))
     }
-    fn take(&mut self, n: usize) -> Result<&[u8]> {
-        let s = self.b.get(self.p..self.p + n).ok_or_else(|| anyhow!("ZRLE data truncated"))?;
-        self.p += n;
+    #[inline]
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let Some((s, rest)) = self.b.split_at_checked(n) else { return Err(truncated()) };
+        self.b = rest;
         Ok(s)
     }
+    #[inline]
     fn run_len(&mut self) -> Result<usize> {
         let mut n = 1usize;
         loop {
@@ -267,6 +368,84 @@ impl Cur<'_> {
     }
 }
 
+#[cold]
+fn truncated() -> anyhow::Error {
+    anyhow!("ZRLE data truncated")
+}
+
+/// Short runs are written as this many pixels at once; the next run then
+/// overwrites the ones too many.
+const BLOCK: usize = 8;
+
+/// Room for a tile, row after row without gaps.
+type Tile = [u32; 64 * 64 + BLOCK];
+
+/// Pixels `i..i + run` of a tile of `n`. Returns where the next run starts.
+#[inline]
+fn put_run(tile: &mut Tile, n: usize, i: usize, run: usize, c: u32) -> Result<usize> {
+    let end = i + run;
+    if end > n {
+        bail!("ZRLE run overflows tile");
+    }
+    if run <= BLOCK {
+        tile[i..i + BLOCK].copy_from_slice(&[c; BLOCK]);
+    } else {
+        tile[i..end].fill(c);
+    }
+    Ok(end)
+}
+
+/// Rows of palette numbers of 1, 2 or 4 bits, each row starting on a new byte.
+fn packed_rows(c: &mut Cur, pal: &[u32], tw: usize, th: usize, mut row_at: impl FnMut(usize, &mut dyn FnMut(&mut [u32]))) -> Result<()> {
+    let bits = match pal.len() {
+        2 => 1,
+        3..=4 => 2,
+        _ => 4,
+    };
+    let row_len = (tw * bits).div_ceil(8);
+    let data = c.take(row_len * th)?;
+    if bits == 1 {
+        // Mostly text: four pixels for each half byte.
+        let four: [[u32; 4]; 16] = std::array::from_fn(|half| std::array::from_fn(|i| pal[half >> (3 - i) & 1]));
+        for (y, row) in data.chunks_exact(row_len).enumerate() {
+            row_at(y, &mut |out| {
+                for (o, b) in out.chunks_mut(8).zip(row) {
+                    let (hi, lo) = (&four[(b >> 4) as usize], &four[(b & 15) as usize]);
+                    if let Ok(o) = <&mut [u32; 8]>::try_from(&mut *o) {
+                        o[..4].copy_from_slice(hi);
+                        o[4..].copy_from_slice(lo);
+                    } else {
+                        o.iter_mut().zip(hi.iter().chain(lo)).for_each(|(o, p)| *o = *p);
+                    }
+                }
+            });
+        }
+        return Ok(());
+    }
+    // Numbers past the end are found at the end of the tile.
+    let mut all = [0u32; 16];
+    all[..pal.len()].copy_from_slice(pal);
+    let mut highest = 0;
+    let (per_byte, mask) = (8 / bits, (1u8 << bits) - 1);
+    for (y, row) in data.chunks_exact(row_len).enumerate() {
+        row_at(y, &mut |out| {
+            for (o, b) in out.chunks_mut(per_byte).zip(row) {
+                let mut b = *b;
+                for o in o {
+                    b = b.rotate_left(bits as u32);
+                    let i = b & mask;
+                    highest = highest.max(i);
+                    *o = all[(i & 15) as usize];
+                }
+            }
+        });
+    }
+    if highest as usize >= pal.len() {
+        bail!("bad palette index");
+    }
+    Ok(())
+}
+
 impl Default for Zrle {
     fn default() -> Self {
         Self::new()
@@ -275,25 +454,25 @@ impl Default for Zrle {
 
 impl Zrle {
     pub fn new() -> Self {
-        Self { z: Decompress::new(true) }
+        Self { z: Decompress::new(true), raw: Vec::new(), piece: Vec::new() }
     }
 
     /// Unpacks `input` into `out[*filled..]`, which grows as needed. `limit`:
     /// the most this rectangle can legitimately unpack to, so a small "zip
     /// bomb" can't fill memory.
-    fn inflate(&mut self, input: &[u8], out: &mut Vec<u8>, filled: &mut usize, limit: usize) -> Result<()> {
+    fn inflate(z: &mut Decompress, input: &[u8], out: &mut Vec<u8>, filled: &mut usize, limit: usize) -> Result<()> {
         let mut pos = 0usize;
         loop {
             if out.len() - *filled < 16384 {
                 // No more than a little past the limit, where we give up.
-                out.resize((out.len() * 2 + 65536).min(limit + 32768), 0);
+                let more = (out.len() * 2 + 65536).min(limit + 32768);
+                out.resize(more.max(out.len()), 0);
             }
-            let (in_before, out_before) = (self.z.total_in(), self.z.total_out());
-            self.z
-                .decompress(&input[pos..], &mut out[*filled..], FlushDecompress::Sync)
+            let (in_before, out_before) = (z.total_in(), z.total_out());
+            z.decompress(&input[pos..], &mut out[*filled..], FlushDecompress::Sync)
                 .map_err(|e| anyhow!("ZRLE zlib error: {e}"))?;
-            let consumed = (self.z.total_in() - in_before) as usize;
-            let produced = (self.z.total_out() - out_before) as usize;
+            let consumed = (z.total_in() - in_before) as usize;
+            let produced = (z.total_out() - out_before) as usize;
             pos += consumed;
             *filled += produced;
             if *filled > limit {
@@ -307,6 +486,13 @@ impl Zrle {
     }
 
     pub fn decode<R: Read>(&mut self, r: &mut R, w: usize, h: usize, pix: &Pix) -> Result<Vec<u32>> {
+        let mut out = Vec::new();
+        self.decode_into(r, w, h, pix, &mut out)?;
+        Ok(out)
+    }
+
+    /// `out[..w * h]` is the picture; it may be longer.
+    pub fn decode_into<R: Read>(&mut self, r: &mut R, w: usize, h: usize, pix: &Pix, out: &mut Vec<u32>) -> Result<()> {
         check_size(w, h)?;
         let len = read_u32(r)? as usize;
         // Worst case: every pixel is its own run (colour + length byte), plus
@@ -316,97 +502,99 @@ impl Zrle {
             bail!("ZRLE rectangle is larger than it can legitimately be");
         }
         // Unpack each piece while the next is still on its way.
-        let mut raw = vec![0u8; (len * 4).min(limit).min(PREALLOC) + 16384];
+        let Self { z, raw, piece } = self;
+        let start = (len * 4).min(limit).min(PREALLOC) + 16384;
+        if raw.len() < start {
+            raw.resize(start, 0);
+        }
+        if piece.len() < len.min(1 << 16) {
+            piece.resize(len.min(1 << 16), 0);
+        }
         let mut filled = 0;
-        let mut piece = vec![0u8; len.min(1 << 16)];
         let mut left = len;
         while left > 0 {
             let n = left.min(piece.len());
             r.read_exact(&mut piece[..n])?;
-            self.inflate(&piece[..n], &mut raw, &mut filled, limit)?;
+            Self::inflate(z, &piece[..n], raw, &mut filled, limit)?;
             left -= n;
         }
-        let mut c = Cur { b: &raw[..filled], p: 0, pix: *pix };
-        // Grows a row of tiles at a time, as they turn out to be there.
-        let mut out = Vec::new();
+        let done = tiles(&raw[..filled], w, h, pix, out);
+        trim(raw);
+        done
+    }
+}
 
-        for ty in (0..h).step_by(64) {
-            out.resize(w * (ty + 64).min(h), 0);
-            for tx in (0..w).step_by(64) {
-                let tw = 64.min(w - tx);
-                let th = 64.min(h - ty);
-                let n = tw * th;
-                let sub = c.u8()?;
-                match sub {
-                    0 => {
-                        let bytes = c.take(n * pix.cbpp)?;
-                        for (y, row) in bytes.chunks_exact(tw * pix.cbpp).enumerate() {
-                            let d = (ty + y) * w + tx;
-                            for (o, p) in out[d..d + tw].iter_mut().zip(row.chunks_exact(pix.cbpp)) {
-                                *o = pix.get(p);
-                            }
-                        }
+fn tiles(data: &[u8], w: usize, h: usize, pix: &Pix, out: &mut Vec<u32>) -> Result<()> {
+    let mut c = Cur { b: data, pix: *pix };
+    let mut tile: Tile = [0; 64 * 64 + BLOCK];
+    // Grows a row of tiles at a time, as they turn out to be there.
+    for ty in (0..h).step_by(64) {
+        room(out, w * (ty + 64).min(h));
+        for tx in (0..w).step_by(64) {
+            let tw = 64.min(w - tx);
+            let th = 64.min(h - ty);
+            let n = tw * th;
+            let sub = c.u8()?;
+            match sub {
+                0 => {
+                    let bytes = c.take(n * pix.cbpp)?;
+                    for (y, row) in bytes.chunks_exact(tw * pix.cbpp).enumerate() {
+                        let d = (ty + y) * w + tx;
+                        pix.row(row, pix.cbpp, &mut out[d..d + tw]);
                     }
-                    1 => {
-                        let p = c.cpixel()?;
-                        fill(&mut out, w, tx, ty, tw, th, p);
+                }
+                1 => {
+                    let p = c.cpixel()?;
+                    fill(out, w, tx, ty, tw, th, p);
+                }
+                2..=16 => {
+                    let mut pal = [0u32; 16];
+                    let pal = &mut pal[..sub as usize];
+                    for p in pal.iter_mut() {
+                        *p = c.cpixel()?;
                     }
-                    2..=16 => {
-                        let pal = (0..sub).map(|_| c.cpixel()).collect::<Result<Vec<_>>>()?;
-                        let bits: u8 = match sub {
-                            2 => 1,
-                            3..=4 => 2,
-                            _ => 4,
-                        };
-                        let mask = (1u8 << bits) - 1;
-                        for y in 0..th {
-                            let (mut byte, mut left) = (0u8, 0u8);
-                            for x in 0..tw {
-                                if left == 0 {
-                                    byte = c.u8()?;
-                                    left = 8;
-                                }
-                                left -= bits;
-                                let idx = ((byte >> left) & mask) as usize;
-                                out[(ty + y) * w + tx + x] =
-                                    *pal.get(idx).ok_or_else(|| anyhow!("bad palette index"))?;
-                            }
-                        }
-                    }
-                    128 => {
-                        let mut i = 0;
+                    packed_rows(&mut c, pal, tw, th, |y, put| {
+                        let d = (ty + y) * w + tx;
+                        put(&mut out[d..d + tw]);
+                    })?;
+                }
+                128 | 130..=255 => {
+                    let mut i = 0;
+                    if sub == 128 {
                         while i < n {
                             let p = c.cpixel()?;
                             let run = c.run_len()?;
-                            if i + run > n {
-                                bail!("ZRLE run overflows tile");
-                            }
-                            fill_run(&mut out[ty * w + tx..], w, tw, i, run, p);
-                            i += run;
+                            i = put_run(&mut tile, n, i, run, p)?;
                         }
-                    }
-                    130..=255 => {
-                        let pal = (0..sub - 128).map(|_| c.cpixel()).collect::<Result<Vec<_>>>()?;
-                        let mut i = 0;
+                    } else {
+                        let mut pal = [0u32; 127];
+                        let pal = &mut pal[..sub as usize - 128];
+                        for p in pal.iter_mut() {
+                            *p = c.cpixel()?;
+                        }
                         while i < n {
                             let b = c.u8()?;
-                            let p = *pal
-                                .get((b & 127) as usize)
-                                .ok_or_else(|| anyhow!("bad palette index"))?;
+                            let Some(&p) = pal.get((b & 127) as usize) else { bail!("bad palette index") };
                             let run = if b & 128 != 0 { c.run_len()? } else { 1 };
-                            if i + run > n {
-                                bail!("ZRLE run overflows tile");
-                            }
-                            fill_run(&mut out[ty * w + tx..], w, tw, i, run, p);
-                            i += run;
+                            i = put_run(&mut tile, n, i, run, p)?;
                         }
                     }
-                    _ => bail!("invalid ZRLE subencoding {sub}"),
+                    for (y, row) in tile[..n].chunks_exact(tw).enumerate() {
+                        let d = (ty + y) * w + tx;
+                        out[d..d + tw].copy_from_slice(row);
+                    }
                 }
+                _ => bail!("invalid ZRLE subencoding {sub}"),
             }
         }
-        out.resize(w * h, 0);
-        Ok(out)
+    }
+    Ok(())
+}
+
+/// Lets go of a buffer that is too large to keep around.
+pub fn trim<T>(buffer: &mut Vec<T>) {
+    if std::mem::size_of_val(&buffer[..]) > KEEP {
+        *buffer = Vec::new();
     }
 }
 

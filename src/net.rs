@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
-use crate::decode::{check_rect, check_screen, decode_cursor, decode_hextile, decode_raw, Cursor, Framebuffer, Pix, Zrle};
+use crate::decode::{check_rect, check_screen, decode_cursor, decode_hextile_into, decode_raw_into, trim, Cursor, Framebuffer, Pix, Zrle};
 use crate::pace::{Pace, Pacer};
 use crate::rfb::{self, read_i32, read_u16, read_u32, read_u8, skip};
 use crate::tuning::Tuning;
@@ -402,6 +402,7 @@ pub fn read_to_end<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEven
 fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, tuning: &Tuning, rtt: Duration, link: Option<TcpStream>) -> Result<()> {
     let pix = Pix::new(tuning.pf);
     let mut zrle = Zrle::new();
+    let mut px = Vec::new();
     let (mut fbw, mut fbh) = {
         let fb = shared.fb.lock().unwrap();
         (fb.width as u16, fb.height as u16)
@@ -440,16 +441,16 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
                         check_rect(x, y, w, h, fbw as usize, fbh as usize)?;
                     }
                     let mut damaged = true;
-                    let px = match enc {
-                        rfb::ENC_RAW => Some(decode_raw(r, w, h, &pix)?),
-                        rfb::ENC_HEXTILE => Some(decode_hextile(r, w, h, &pix)?),
-                        rfb::ENC_ZRLE => Some(zrle.decode(r, w, h, &pix)?),
+                    let decoded = match enc {
+                        rfb::ENC_RAW => decode_raw_into(r, w, h, &pix, &mut px).map(|_| true)?,
+                        rfb::ENC_HEXTILE => decode_hextile_into(r, w, h, &pix, &mut px).map(|_| true)?,
+                        rfb::ENC_ZRLE => zrle.decode_into(r, w, h, &pix, &mut px).map(|_| true)?,
                         rfb::ENC_COPYRECT => {
                             let sx = read_u16(r)? as usize;
                             let sy = read_u16(r)? as usize;
                             check_rect(sx, sy, w, h, fbw as usize, fbh as usize)?;
                             shared.fb.lock().unwrap().copy_rect(sx, sy, x, y, w, h);
-                            None
+                            false
                         }
                         rfb::ENC_CURSOR => {
                             // x/y carry the hotspot for this pseudo-encoding.
@@ -466,12 +467,13 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
                             full_refresh = true;
                             shared.damage_all();
                             damaged = false;
-                            None
+                            false
                         }
                         other => bail!("server sent unsupported encoding {other}"),
                     };
-                    if let Some(px) = px {
+                    if decoded {
                         shared.fb.lock().unwrap().blit(x, y, w, h, &px);
+                        trim(&mut px);
                     }
                     if damaged {
                         areas.push(Rect { x, y, w, h });
