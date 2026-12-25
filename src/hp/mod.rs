@@ -23,6 +23,8 @@ mod srtp;
 mod video;
 #[cfg(target_vendor = "apple")]
 mod videotoolbox;
+#[cfg(windows)]
+mod winvideo;
 
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
@@ -110,7 +112,7 @@ mod decoder_tests {
     /// Also from a Mac's encoder. Two pictures of 318x270 with an area of one
     /// colour in each corner, which move on by one in the second. Then a
     /// picture in 4:2:0, and one in 4:2:2 with 10 bits.
-    fn areas() -> Vec<&'static [u8]> {
+    pub fn areas() -> Vec<&'static [u8]> {
         split(include_bytes!("../../tests/data/areas.bin"))
     }
 

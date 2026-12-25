@@ -1450,7 +1450,7 @@ impl App {
                     ui.weak("Fewer colours and a capped frame rate keep the session responsive on slow links.");
                 }
                 if hp::SUPPORTED {
-                    let here = if cfg!(windows) { "an NVIDIA graphics card in this PC" } else { "Apple silicon in this Mac too" };
+                    let here = if cfg!(windows) { "a recent NVIDIA graphics card in this PC, or Microsoft's HEVC Video Extensions" } else { "Apple silicon in this Mac too" };
                     ui.checkbox(&mut s.vnc.live, "Live video (Macs with Apple silicon; needs your Mac user name)")
                         .on_hover_text(format!("Needs a Mac account login and {here}.\nUntick to use the standard VNC mode."));
                 }
