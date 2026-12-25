@@ -58,7 +58,7 @@ impl Edge {
         self.shown
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn shown(&self) -> bool {
         self.shown
     }
