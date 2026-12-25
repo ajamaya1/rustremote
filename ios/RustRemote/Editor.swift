@@ -119,17 +119,17 @@ struct Fields: View {
     var body: some View {
         VStack(spacing: 10) {
             line("Name") { TextField("Name", text: $session.name, prompt: Text(session.host.isEmpty ? "Mac mini" : session.host)).softField() }
-            line("Type") {
-                choice("Type", session.protocol.name) {
-                    Picker("Type", selection: $session.protocol) { ForEach(Kind.allCases, id: \.self) { Text($0.name).tag($0) } }
+            line("Protocol") {
+                choice("Protocol", session.protocol.name) {
+                    Picker("Protocol", selection: $session.protocol) { ForEach(Kind.allCases, id: \.self) { Text($0.name).tag($0) } }
                 }
                 .onChange(of: session.protocol) { old, new in if session.port == old.port { session.port = new.port } }
             }
             if !session.protocol.works { note("\(session.protocol.missing) You can save it, and use it on your computer.") }
             line("Folder") {
-                choice("Folder", session.group.isEmpty ? "None" : session.group) {
+                choice("Folder", session.group.isEmpty ? "No folder" : session.group) {
                     Picker("Folder", selection: $session.group) {
-                        Text("None").tag("")
+                        Text("No folder").tag("")
                         ForEach(folders, id: \.self) { Text($0).tag($0) }
                     }
                     Button("New folder", systemImage: "folder.badge.plus") { (folder, isNaming) = ("", true) }
@@ -139,16 +139,16 @@ struct Fields: View {
             if isPublic {
                 note("That looks like an address on the open internet. VNC is not encrypted, so use Tailscale or another VPN.")
             }
-            line("Login") {
-                choice("Login", model.logins.first { $0.id == session.credentialId }?.name ?? "Its own") {
-                    Picker("Login", selection: $session.credentialId) {
-                        Text("Its own").tag(String?.none)
+            line("Credential") {
+                choice("Credential", model.logins.first { $0.id == session.credentialId }?.name ?? "Enter below (this session only)") {
+                    Picker("Credential", selection: $session.credentialId) {
+                        Text("Enter below (this session only)").tag(String?.none)
                         ForEach(model.logins) { Text($0.name).tag(Optional($0.id)) }
                     }
                 }
             }
             if session.credentialId == nil {
-                line("User name") { TextField("User name", text: $session.username, prompt: Text("Ask when connecting")).exact().softField().accessibilityLabel("User name") }
+                line("Username") { TextField("Username", text: $session.username, prompt: Text("Ask when connecting")).exact().softField().accessibilityLabel("Username") }
                 line("Password") {
                     HStack {
                         SecureField("Password", text: $password, prompt: Text(session.hasPassword ? "Saved" : "Ask when connecting")).secret().accessibilityLabel("Password")
@@ -162,6 +162,7 @@ struct Fields: View {
                     }
                     .softField()
                 }
+                if session.protocol == .rdp { line("Domain") { TextField("Domain", text: $session.domain, prompt: Text("optional")).exact().softField() } }
             }
             if session.protocol == .ssh { keyLine }
             Divider().overlay(Look.line).padding(.vertical, 6)
@@ -183,43 +184,6 @@ struct Fields: View {
             TextField("Name", text: $folder)
             Button("Add") { session.group = folder.trimmed }
             Button("Cancel", role: .cancel) {}
-        }
-    }
-
-    @ViewBuilder private var more: some View {
-        VStack(spacing: 10) {
-            line("Port") {
-                TextField("Port", value: $session.port, format: .number.grouping(.never)).keyboardType(.numberPad).softField()
-                    .onChange(of: session.port) { _, p in session.port = min(max(p, 1), 65535) }
-            }
-            if session.protocol == .vnc {
-                option("Live video", "For Macs with Apple silicon. Needs your Mac user name. Off: the standard mode.", $session.vnc.live)
-                option("Only watch", "Your touches and keys are not sent.", $session.vnc.viewOnly)
-                option("Share the clipboard", nil, $session.vnc.clipboard)
-                if !session.vnc.live {
-                    option("Allow the old login", "For older Macs. It can't check that it really is your Mac.", $session.vnc.allowOldLogin)
-                }
-                option("Allow addresses on the internet", "Without a VPN others could read along.", $session.vnc.allowPublic)
-            }
-            if session.protocol == .rdp {
-                option("Share the clipboard", nil, $session.rdp.clipboard)
-                option("Play sound", nil, $session.rdp.sound)
-                line("Gateway") { TextField("Gateway", text: $session.rdp.gateway, prompt: Text("Only for some companies")).keyboardType(.URL).exact().softField() }
-                option("Only trusted certificates", "Never ask about a PC that can't prove who it is.", $session.rdp.strictCert)
-                option("Allow the old login", "The PC gets your password before it has proved who it is.", $session.rdp.allowNoNla)
-                option("Admin session", nil, $session.rdp.admin)
-            }
-            if session.protocol == .ssh {
-                line("Jump host") { TextField("Jump host", text: $session.ssh.jumpHost, prompt: Text("name@server")).keyboardType(.URL).exact().softField() }
-                line("tmux") { TextField("tmux session", text: $session.ssh.tmuxSession, prompt: Text("Keeps your shell when you leave")).exact().softField() }
-                option("Reconnect by itself", nil, $session.ssh.autoReconnect)
-                option("Allow old, weak algorithms", "For old routers and switches.", $session.ssh.legacyAlgorithms)
-                if session.isSaved {
-                    Button("Forget the server's key") { model.forgetServer(session) }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    Text("Only if you know why it changed, for example after a reinstall.").font(.footnote).foregroundStyle(Look.ink2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
         }
     }
 
@@ -255,18 +219,18 @@ struct Fields: View {
         session.protocol == .vnc && !session.vnc.allowPublic && !Core.with(session.host) { rr_host_is_private($0) }
     }
 
-    private func line(_ name: String, @ViewBuilder _ field: () -> some View) -> some View {
+    func line(_ name: String, @ViewBuilder _ field: () -> some View) -> some View {
         HStack(spacing: 12) {
             Text(name).foregroundStyle(Look.ink2).frame(width: 92, alignment: .leading).accessibilityHidden(true)
             field().frame(maxWidth: .infinity)
         }
     }
 
-    private func note(_ text: String) -> some View {
+    func note(_ text: String) -> some View {
         Text(text).font(.footnote).foregroundStyle(Look.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 104)
     }
 
-    private func choice(_ name: String, _ now: String, @ViewBuilder _ items: () -> some View) -> some View {
+    func choice(_ name: String, _ now: String, @ViewBuilder _ items: () -> some View) -> some View {
         Menu(content: items) {
             HStack {
                 Text(now).foregroundStyle(Look.ink).lineLimit(1)
@@ -278,7 +242,7 @@ struct Fields: View {
         .accessibilityLabel(name).accessibilityValue(now)
     }
 
-    private func option(_ name: String, _ why: String?, _ on: Binding<Bool>) -> some View {
+    func option(_ name: String, _ why: String?, _ on: Binding<Bool>) -> some View {
         Toggle(isOn: on) {
             Text(name).foregroundStyle(Look.ink)
             if let why { Text(why).font(.footnote).foregroundStyle(Look.ink2) }

@@ -1,0 +1,5 @@
+- iPad: a session now shows all its settings (domain, speed, screen size, port forwards and more), in the same words as on a computer. Nothing is lost when you save.
+- iPad: Quick connect, Connect all, Disconnect all, Move to folder, Rename, Connect as… / Connect with another credential, and Reconnect.
+- iPad: Duplicate now copies every setting and the saved password.
+- iPad: the Mac commands menu has all the computer's commands, custom shortcuts and Type clipboard text.
+- iPad: keyboard shortcuts for the list; hold Command to see them.

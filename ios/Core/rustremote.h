@@ -34,6 +34,7 @@ typedef struct { int32_t status; RrBytes body; } RrReply;
 
 void rr_bytes_free(RrBytes b);
 void rr_start(void);
+RrReply rr_editor(RrStr json);  // the editor's words and commands
 
 // Vault
 RrReply rr_vault_state(void);

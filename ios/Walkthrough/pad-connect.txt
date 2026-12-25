@@ -15,9 +15,9 @@ tap|Name or address
 type|127.0.0.1
 hide
 sleep|0.6
-tap|Type
+tap|Protocol
 sleep|1
-tap|Windows (RDP)
+tap|RDP
 sleep|1
 tap|More
 sleep|0.6
@@ -31,21 +31,21 @@ tap|Save
 sleep|1.5
 tap|Connect
 wait|Remember
-tap|User name
+tap|Username
 type|tester
 tap|Password
 type|not the right one
 hide
 sleep|0.6
 tap|Connect
-wait|Always trust
+wait|Connect and remember
 sleep|1
 shot|connect-01-certificate
-tap|Always trust
-wait|Connect again
+tap|Connect and remember
+wait|Reconnect
 sleep|1
 shot|connect-02-refused
-tap|Connect again
+tap|Reconnect
 wait|Remember
 sleep|1
 shot|connect-03-asks-again
@@ -74,7 +74,7 @@ tap|Name or address
 type|127.0.0.1
 hide
 sleep|0.6
-tap|Type
+tap|Protocol
 sleep|1
 tap|SSH
 sleep|1

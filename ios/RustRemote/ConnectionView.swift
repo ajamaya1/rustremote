@@ -24,6 +24,7 @@ struct ConnectionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
+            MacCommands(connection: connection, session: session)
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("Session", systemImage: "ellipsis.circle") {
                     if state.status == .connected, !state.viewOnly {
@@ -31,6 +32,7 @@ struct ConnectionView: View {
                             if let text = UIPasteboard.general.string { connection.controller.paste(text) }
                         }
                     }
+                    ConnectionCommands(session: session)
                     Section(details) {
                         Button("Disconnect", systemImage: "stop.circle") { model.disconnect(session.id) }
                     }
@@ -59,7 +61,7 @@ struct ConnectionView: View {
                 if let why = state.reason { Text(why).foregroundStyle(Look.ink2).multilineTextAlignment(.center).textSelection(.enabled) }
                 HStack(spacing: 20) {
                     Button("Back") { model.disconnect(session.id) }.frame(minHeight: 44)
-                    Button("Connect again") { model.connectAgain(session) }.buttonStyle(MainButton())
+                    Button("Reconnect") { model.connectAgain(session) }.buttonStyle(MainButton())
                 }
             } else {
                 ProgressView()
@@ -79,7 +81,7 @@ struct ConnectionView: View {
         .init("Spotlight", [.leftCommand, .space]),
         .init("Switch app", [.leftCommand, .tab]),
         .init("Close window", [.leftCommand, HIDKey(0x1A)]),
-        .init("Force quit", [.leftCommand, .leftOption, .escape]),
+        .init("Force Quit", [.leftCommand, .leftOption, .escape]),
         .init("Mission Control", [.leftControl, .up]),
         .init("Lock screen", [.leftCommand, .leftControl, HIDKey(0x14)]),
     ]
@@ -115,10 +117,10 @@ private struct Questions: ViewModifier {
                 if q.type == .hostKey {
                     Button("Yes, connect") { connection.answer(q, .always) }
                 } else if q.changed == true {
-                    Button("Trust the new one", role: .destructive) { connection.answer(q, .always) }
+                    Button("Trust the new certificate", role: .destructive) { connection.answer(q, .always) }
                 } else {
-                    Button("Always trust") { connection.answer(q, .always) }
-                    Button("Only this time") { connection.answer(q, .yes) }
+                    Button("Connect and remember") { connection.answer(q, .always) }
+                    Button("Connect once") { connection.answer(q, .yes) }
                 }
                 Button("Cancel", role: .cancel) { connection.answer(q, .no) }
             } message: { q in Text(message(q)) }
@@ -127,9 +129,9 @@ private struct Questions: ViewModifier {
 
     private var title: String {
         switch yesOrNo {
-        case let q? where q.changed == true: "This PC has changed"
+        case let q? where q.changed == true: "The PC's certificate has changed"
         case let q? where q.type == .hostKey: "Is this your server?"
-        default: "Is this your PC?"
+        default: "Do you trust this Windows PC?"
         }
     }
 
@@ -153,7 +155,7 @@ private struct TextQuestion: View {
 
     private var prompt: String {
         switch question.type {
-        case .username: "User name for \(question.server ?? "")"
+        case .username: "Username for \(question.server ?? "")"
         case .passphrase: "Password of your private key"
         default: question.prompt.flatMap { $0.trimmed.isEmpty ? nil : $0.trimmed } ?? "Password"
         }
