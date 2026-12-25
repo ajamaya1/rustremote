@@ -80,8 +80,38 @@ fn computer(f: Facts) -> Option<Computer> {
 /// A computer can call itself anything: no line breaks, invisible characters or
 /// ones that reverse the text around them, and not too long.
 pub fn shown(name: &str) -> String {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
-    name.chars().filter(|c| !hidden(*c)).take(60).collect::<String>().trim().to_string()
+    // Controls, direction marks, fillers, blanks and other things that draw nothing.
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e001f}' | '\u{e0080}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}')
+    };
+    // These draw nothing by themselves but change their neighbours (Persian,
+    // Hindi, emoji, flags): kept only where they can do that.
+    let joiner = |c: char| matches!(c, '\u{200c}' | '\u{200d}');
+    let selector = |c: char| matches!(c, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+    let tag = |c: char| matches!(c, '\u{e0020}'..='\u{e007f}');
+    let plain = |c: char| !c.is_whitespace() && !joiner(c) && !selector(c) && !tag(c);
+    let left: Vec<char> = name.chars().filter(|c| !hidden(*c)).collect();
+    let mut out: Vec<char> = Vec::new();
+    for (i, &c) in left.iter().enumerate() {
+        let before = out.last().copied();
+        let keep = if joiner(c) {
+            // Not beside plain English letters, where it would only hide a difference.
+            before.is_some_and(|b| !b.is_ascii() && !b.is_whitespace() && !joiner(b)) && left.get(i + 1).is_some_and(|&n| !n.is_ascii() && plain(n))
+        } else if selector(c) {
+            before.is_some_and(plain)
+        } else if tag(c) {
+            before.is_some_and(|b| b == '\u{1f3f4}' || tag(b))
+        } else {
+            true
+        };
+        if keep {
+            out.push(c);
+        }
+    }
+    out.into_iter().take(60).collect::<String>().trim_matches(|c: char| c.is_whitespace() || joiner(c)).to_string()
 }
 
 // ---------------------------------------------------------------- web API
@@ -448,6 +478,31 @@ mod tests {
         assert_eq!(web.seen[0].1, format!("grant_type=client_credentials&scope=devices%3Acore%3Aread&client_id=kFAKECNTRL&client_secret={KEY}"));
         assert_eq!(web.seen[1], (DEVICES_URL.to_string(), String::new(), "tskey-api-fake".to_string()));
         assert!([TOKEN_URL, DEVICES_URL].iter().all(|u| u.starts_with("https://api.tailscale.com/")));
+    }
+
+    #[test]
+    fn names_nobody_can_see_are_not_kept() {
+        for blank in ["\u{3164}", "\u{ffa0}\u{115f}\u{1160}", "\u{2800}\u{2800}", "\u{200d}\u{200c}\u{200b}", "\u{fe0f}\u{34f}\u{17b5}", " \u{3000}\u{180e} ", "\u{e0041}\u{e007f}", "\u{1d173}\u{fff0}"] {
+            assert_eq!(shown(blank), "", "{blank:?}");
+        }
+        for (given, want) in [
+            ("lab\u{3164}", "lab"),
+            ("la\u{200d}b\u{200c}", "lab"),
+            ("\u{200c}می\u{200c}شود\u{200c}", "می\u{200c}شود"),
+            ("क\u{94d}\u{200d}ष", "क\u{94d}\u{200d}ष"),
+            ("\u{1f469}\u{200d}\u{1f4bb} PC", "\u{1f469}\u{200d}\u{1f4bb} PC"),
+            ("\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}", "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}"),
+            ("\u{1f3f4}\u{e0067}\u{e0062}\u{e007f}", "\u{1f3f4}\u{e0067}\u{e0062}\u{e007f}"),
+            ("می \u{200c} شود", "می  شود"),
+        ] {
+            assert_eq!(shown(given), want, "{given:?}");
+        }
+        // Cut off after a joiner: it goes too.
+        let long = format!("{}\u{200c}ی", "م".repeat(59));
+        assert_eq!(shown(&long), "م".repeat(59));
+        // Nothing left to see: the name from Tailscale is used.
+        let f = Facts { host_name: "\u{3164}".into(), dns_name: "box.t.ts.net.".into(), os: "linux".into(), ips: vec!["100.64.0.9".parse().unwrap()], ..Facts::default() };
+        assert_eq!(computers([f])[0].name, "box");
     }
 
     #[test]
