@@ -176,7 +176,7 @@ public final class SessionPicture: @unchecked Sendable {
 
     /// Lets go of live video's last picture, when nobody sees it and memory is short.
     public func dropLive() {
-        writing.withLock { change(nil) { $0.live = nil } }
+        writing.withLock { change(nil) { $0.live?.strips = [] } } // the size stays
     }
 
     public func setCursor(_ cursor: Cursor) { change(nil) { $0.cursor = cursor } }

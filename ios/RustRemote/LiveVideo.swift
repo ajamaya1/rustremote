@@ -12,11 +12,15 @@ final class LiveVideo {
     /// Not locked, and not in the background.
     var isAwake = true { didSet { tell() } }
 
+    /// The view comes with the first picture; before that it can't say it is shown.
+    var hasPicture = false { didSet { if hasPicture != oldValue { tellSoon() } } }
+
     private let screen: UInt64
     private let picture: SessionPicture
     private let isVnc: Bool
     private var isShown = false
     private var told: Bool?
+    private var isStopped = false
     private var watches: [NSObjectProtocol] = []
     private let network = NWPathMonitor()
     private var lastPath: NWPath?
@@ -26,7 +30,7 @@ final class LiveVideo {
         guard isVnc else { return }
         picture.onShown = { [weak self] in
             self?.isShown = $0
-            self?.tell()
+            if $0 { self?.tell() } else { self?.tellSoon() }
         }
         func watch(_ name: Notification.Name, _ run: @escaping @MainActor (LiveVideo) -> Void) {
             watches.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -45,16 +49,22 @@ final class LiveVideo {
 
     /// Must be called when the connection is closed.
     func stop() {
+        isStopped = true
         network.cancel()
         watches.forEach(NotificationCenter.default.removeObserver)
         watches = []
         (picture.onShown, picture.maximumRate) = (nil, nil)
     }
 
+    /// A view that is only replaced by another comes back at once.
+    private func tellSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.tell() }
+    }
+
     /// The core decodes only while someone looks.
     private func tell() {
-        let visible = isAwake && (isShown || !isVnc)
-        guard visible != told else { return }
+        let visible = isAwake && (isShown || !isVnc || !hasPicture)
+        guard !isStopped, visible != told else { return }
         told = visible
         rr_screen_set_visible(screen, visible)
     }

@@ -142,6 +142,7 @@ final class Connection: SessionLink {
         if new.status != .connected { held = [:] }
         state = new
         hasPicture = terminal != nil ? feed.hasPicture : picture.size.width > 0
+        live.hasPicture = hasPicture
         // Copies stay on this device: not on to others through iCloud.
         if new.hasClipboard, !controller.isSuspended {
             let text = String(decoding: Core.bytes(rr_screen_take_clipboard(screen)), as: UTF8.self)
