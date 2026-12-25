@@ -80,8 +80,9 @@ static void hardwareKey(NSArray<NSNumber *> *held, uint16_t usage) {
 static BOOL web(NSArray<NSString *> *w, int tries, dispatch_block_t next, dispatch_block_t again) {
     NSString *what = w[0], *arg = w.count > 1 ? w[1] : @"", *want = w.count > 2 ? w[2] : @"";
     void (^check)(NSString *, BOOL) = ^(NSString *got, BOOL ok) {
-        if (ok) { say([@"  = " stringByAppendingString:got]); return next(); }
-        if (tries >= 100) return say([NSString stringWithFormat:@"FAILED: got \"%@\"", got]);
+        if (ok) { say([NSString stringWithFormat:@"  = %@%@", got, tries > 20 ? [NSString stringWithFormat:@" (after %d tries)", tries] : @""]); return next(); }
+        // WebKit lets go of a closed page in its own time; the app tries again every second.
+        if (tries >= ([what isEqualToString:@"stores"] ? 900 : 100)) return say([NSString stringWithFormat:@"FAILED: got \"%@\"", got]);
         after(0.1, again);
     };
     if ([what isEqualToString:@"js"] || [what isEqualToString:@"popjs"]) {

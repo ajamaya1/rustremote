@@ -185,7 +185,14 @@ func TestExpiredAndRemoved(t *testing.T) {
 	if err := d.SignIn(); err != nil {
 		t.Fatal(err)
 	}
-	until(t, d, "new page", func(v View) bool { return v.URL != "" })
+	v = until(t, d, "new page", func(v View) bool { return v.URL != "" })
+	// And then it is as before.
+	n.Computer("Studio", "studio."+standin.Domain, "macOS", true, true)
+	if !n.Control.CompleteAuth(v.URL) {
+		t.Fatal("not the page the server meant")
+	}
+	n.Renew("labcommander-ipad")
+	until(t, d, "list after signing in again", func(v View) bool { return running(v) && v.Problem == "" && v.named("studio") != nil })
 }
 
 func TestSigningOut(t *testing.T) {
