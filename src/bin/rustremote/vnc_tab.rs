@@ -1006,7 +1006,8 @@ fn spawn_connect(
         };
         let session::Session { shared, events } = sess;
         let c2 = ctx.clone();
-        shared.set_wake(Arc::new(move || c2.request_repaint()));
+        // egui draws twice for a request without any delay.
+        shared.set_wake(Arc::new(move || c2.request_repaint_after(Duration::from_nanos(1))));
         if cancel.load(Ordering::Acquire) {
             shared.close(); // disconnected while still connecting
         }
@@ -1078,7 +1079,7 @@ impl TabSession for VncTab {
             }
             _ => return,
         };
-        shared.set_hidden(false);
+        shared.set_hidden(ui.input(|i| i.viewport().minimized) == Some(true));
         self.input.live = shared.is_live();
         if self.input.live && shared.pictures.load(Ordering::Relaxed) == 0 {
             Self::center_message(ui, rect, "Starting live video ...", None);
@@ -1611,6 +1612,7 @@ mod tests {
 
 /// Not a test: a real window showing a busy fake Mac, to measure what drawing
 /// costs. RR_CURSOR=1 sends the pointer shape again with every picture.
+/// RR_TYPE=1 measures how long a typed letter takes to show instead.
 #[cfg(all(test, windows))]
 mod live_window {
     use super::*;
@@ -1636,19 +1638,27 @@ mod live_window {
         let n = get(&mut s, 4).unwrap()[3] as usize;
         get(&mut s, n * 4).unwrap();
         let mut frame = 0u32;
+        let typing = std::env::var_os("RR_TYPE").is_some();
+        let (mut asked, mut typed) = (false, true);
         loop {
             let Ok(t) = get(&mut s, 1) else { return };
             let rest = match t[0] { 3 => 9, 4 => 7, 5 => 5, _ => return };
-            if get(&mut s, rest).is_err() {
-                return;
-            }
-            if t[0] != 3 {
+            let Ok(m) = get(&mut s, rest) else { return };
+            if typing {
+                asked |= t[0] == 3;
+                typed |= t[0] == 4 && m[0] == 1;
+                if !(asked && typed) {
+                    continue;
+                }
+                (asked, typed) = (false, false);
+            } else if t[0] != 3 {
                 continue;
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_millis(10));
             frame += 1;
             let cursor = cursor_each || frame == 1;
-            let (w, h) = (900u16, 600u16);
+            let (w, h) = if typing { (16, 24) } else { (900u16, 600u16) };
             let mut m = vec![0u8, 0, 0, 1 + cursor as u8];
             if cursor {
                 for v in [8u16, 8, 32, 32] { m.extend(v.to_be_bytes()); }
@@ -1666,7 +1676,24 @@ mod live_window {
         }
     }
 
-    struct Win { tab: VncTab, hwnd: isize, frames: u32, start: Option<(Instant, f64, u64)>, i: u32 }
+    struct Win { tab: VncTab, hwnd: isize, frames: u32, start: Option<(Instant, f64, u64)>, i: u32, key: Option<(Instant, u64)>, delays: Vec<f64>, last_key: Instant }
+
+    impl Win {
+        /// Presses a key every 50 ms or so; how long until the answer is drawn?
+        fn typing(&mut self, ctx: &Context, pictures: u64) {
+            if let Some((at, _)) = self.key.filter(|(_, n)| pictures > *n) {
+                self.delays.push(at.elapsed().as_secs_f64() * 1e3);
+                self.key = None;
+            }
+            if self.delays.len() == 100 {
+                self.delays.sort_by(f64::total_cmp);
+                println!("a letter shows after {:.2} ms (middle of 100), {:.2} ms (90 of 100)", self.delays[50], self.delays[90]);
+                self.delays.clear();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(67));
+        }
+    }
 
     fn cpu() -> f64 {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
@@ -1685,6 +1712,11 @@ mod live_window {
             if self.i.is_multiple_of(3) { raw.events.push(Event::PointerMoved(Pos2::new(400.0 + (self.i % 50) as f32, 300.0))); }
             if let Some(v) = raw.viewports.get_mut(&raw.viewport_id) { v.focused = Some(true); }
             raw.focused = true;
+            if let (Some(sh), true, true) = (&self.tab.shared, self.key.is_none() && std::env::var_os("RR_TYPE").is_some(), self.last_key.elapsed() > Duration::from_millis(45)) {
+                raw.events.push(Event::Text("a".into()));
+                self.last_key = Instant::now();
+                self.key = Some((self.last_key, sh.pictures.load(Ordering::Relaxed)));
+            }
         }
         fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
             let host = TabHost { parent_hwnd: self.hwnd, pixels_per_point: ctx.pixels_per_point() };
@@ -1693,6 +1725,9 @@ mod live_window {
             let Some(sh) = &self.tab.shared else { return };
             self.frames += 1;
             let n = sh.pictures.load(Ordering::Relaxed);
+            if std::env::var_os("RR_TYPE").is_some() {
+                return self.typing(ctx, n);
+            }
             if self.frames == 60 { self.start = Some((Instant::now(), cpu(), n)); }
             if let Some((t, c, n0)) = self.start {
                 let s = t.elapsed().as_secs_f64();
@@ -1733,7 +1768,7 @@ mod live_window {
                 (s.host, s.port) = ("127.0.0.2".into(), port);
                 (c.username, c.password) = ("someone".into(), "test-only".into());
             }
-            Ok(Box::new(Win { tab: VncTab::start(&s, &c, &cc.egui_ctx), hwnd, frames: 0, start: None, i: 0 }))
+            Ok(Box::new(Win { tab: VncTab::start(&s, &c, &cc.egui_ctx), hwnd, frames: 0, start: None, i: 0, key: None, delays: Vec::new(), last_key: Instant::now() }))
         })).unwrap();
     }
 }

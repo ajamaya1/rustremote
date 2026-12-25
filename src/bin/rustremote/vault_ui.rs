@@ -192,6 +192,12 @@ impl VaultGate {
         (self.mode, self.how) = (Mode::Create { migrating: false }, Unlock::Password);
     }
 
+    /// For measurements, with a vault that is already open.
+    #[cfg(all(test, windows))]
+    pub fn already_unlocked(&mut self) {
+        self.mode = Mode::Unlocked;
+    }
+
     pub fn is_unlocked(&self) -> bool {
         matches!(self.mode, Mode::Unlocked)
     }
