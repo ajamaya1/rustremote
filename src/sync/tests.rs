@@ -1138,6 +1138,8 @@ struct Fake {
     /// Protecting the calling key, as Windows or a keychain would.
     guard: bool,
     listens: bool,
+    /// Over the real network, listening on these (see `two_computers`).
+    real: Option<Vec<IpAddr>>,
     fails: AtomicBool,
 }
 
@@ -1170,13 +1172,16 @@ impl Host for Fake {
         self.guard.then(|| Zeroizing::new(b.iter().map(|b| b ^ 0x55).collect()))
     }
     fn addresses(&self) -> Vec<IpAddr> {
+        if let Some(a) = &self.real {
+            return a.clone();
+        }
         if self.listens { vec![Ipv4Addr::LOCALHOST.into()] } else { Vec::new() }
     }
     fn allowed(&self, ip: IpAddr) -> bool {
-        ip.is_loopback()
+        if self.real.is_some() { tailscale(ip) } else { ip.is_loopback() }
     }
     fn port(&self) -> u16 {
-        0 // any free one
+        if self.real.is_some() { super::PORT } else { 0 } // any free one
     }
     fn changed(&self) {}
     fn log(&self, event: &str, _: &str) {
@@ -1193,8 +1198,11 @@ struct App {
 
 impl App {
     fn new(tag: &str, guard: bool, listens: bool) -> Self {
+        Self::on(tag, guard, listens, None)
+    }
+    fn on(tag: &str, guard: bool, listens: bool, real: Option<Vec<IpAddr>>) -> Self {
         let vault = Mutex::new(FakeVault { book: book(), desk: None, locked: false });
-        let host = Arc::new(Fake { vault, log: Default::default(), guard, listens, fails: AtomicBool::new(false) });
+        let host = Arc::new(Fake { vault, log: Default::default(), guard, listens, real, fails: AtomicBool::new(false) });
         let dir = folder(tag);
         Self { service: Some(Service::open(&dir, host.clone())), host, dir }
     }
@@ -1515,7 +1523,7 @@ fn a_flood_of_calls_is_turned_away() {
         }
     }
     std::thread::sleep(Duration::from_millis(500));
-    assert!(a.s().talks() <= 8, "{} at once", a.s().talks());
+    assert!(a.s().talks() <= 3, "{} at once from one address", a.s().talks());
     wait("they are thrown out", || a.s().talks() == 0);
     assert!(a.s().status().on);
 }
@@ -1569,4 +1577,62 @@ fn rosters_say_the_same_in_any_order() {
     let foreign: Vec<Statement> = other.desk.roster.statements().cloned().collect();
     assert!(a.desk.roster.merge(foreign.clone()).is_err());
     assert!(Roster::from_statements(a.desk.group(), foreign).is_err());
+}
+
+/// Between two real computers, by hand and with made-up entries: first with
+/// SYNC_TEST=listen on one, then with SYNC_TEST=call on the other.
+/// SYNC_TEST_IP is the Tailscale address of the first in both, SYNC_TEST_DIR
+/// an empty folder. The listener writes `code` there; copy it to the other.
+#[test]
+#[ignore]
+fn two_computers() {
+    let get = |n: &str| std::env::var(n).unwrap();
+    let (ip, dir) = (get("SYNC_TEST_IP").parse::<IpAddr>().unwrap(), PathBuf::from(get("SYNC_TEST_DIR")));
+    let long = |what: &str, f: &mut dyn FnMut() -> bool| {
+        let start = Instant::now();
+        while !f() {
+            assert!(start.elapsed() < Duration::from_secs(240), "waited too long: {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("{what}: {:?}", start.elapsed());
+    };
+    if get("SYNC_TEST") == "listen" {
+        let a = App::on("real-listen", true, true, Some(vec![ip]));
+        a.set(1, "from the listener");
+        a.s().turn_on("Listener").unwrap();
+        long("listening", &mut || a.s().status().reachable);
+        assert_eq!(a.s().listening(), [SocketAddr::new(ip, super::PORT)], "there and nowhere else");
+        std::fs::write(dir.join("code"), a.s().invite().unwrap()).unwrap();
+        long("the caller is in and its entry here", &mut || {
+            a.tend();
+            a.host(2).is_some()
+        });
+        a.lock(true);
+        long("a change came in while locked", &mut || a.s().needs_update());
+        assert_eq!(a.host(1).as_deref(), Some("from the listener"));
+        a.lock(false);
+        a.tend();
+        assert_eq!(a.host(1).as_deref(), Some("changed by the caller"));
+        let id = a.s().status().devices.iter().find(|d| !d.this).unwrap().id;
+        a.s().remove(id).unwrap();
+        std::thread::sleep(Duration::from_secs(20));
+    } else {
+        let b = App::on("real-call", true, false, Some(Vec::new()));
+        b.set(2, "from the caller");
+        let code = std::fs::read_to_string(dir.join("code")).unwrap();
+        b.s().join(ip, code.trim(), "Caller").unwrap();
+        long("the listener's entry is here", &mut || {
+            b.tend();
+            b.host(1).is_some()
+        });
+        assert!(!b.s().status().reachable, "this one doesn't listen");
+        std::thread::sleep(Duration::from_secs(6));
+        b.set(1, "changed by the caller");
+        std::thread::sleep(Duration::from_secs(4));
+        long("removed, and told so", &mut || {
+            b.s().sync_now();
+            std::thread::sleep(Duration::from_secs(2));
+            matches!(b.s().status().attention, Some(Attention::RemovedBy(ref by)) if by == "Listener")
+        });
+    }
 }

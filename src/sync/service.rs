@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -83,6 +83,8 @@ const INVITE: Duration = Duration::from_secs(5 * 60);
 const TRIES: u32 = 3;
 /// Conversations at the same time, and new ones per minute from one address.
 const MAX_TALKS: usize = 8;
+/// So that one computer can't keep the others out.
+const MAX_FROM_ONE: usize = 3;
 const MAX_PER_MINUTE: u32 = 60;
 /// Deleting this many at once on another device is worth a word.
 const MANY: usize = 5;
@@ -145,6 +147,7 @@ struct State {
     odd: usize,
     busy: usize,
     callers: HashMap<IpAddr, (Instant, u32)>,
+    talking: HashMap<IpAddr, usize>,
 }
 
 struct Inner {
@@ -160,7 +163,6 @@ struct Inner {
     dirty: AtomicBool,
     running: AtomicBool,
     stop: AtomicBool,
-    talks: AtomicUsize,
     /// `lived` and `worth` of the shelf as it was last written.
     saved: Mutex<(u64, Id)>,
 }
@@ -199,7 +201,6 @@ impl Service {
             dirty: AtomicBool::new(true),
             running: AtomicBool::new(false),
             stop: AtomicBool::new(false),
-            talks: AtomicUsize::new(0),
             saved: Default::default(),
         };
         let s = Self(Arc::new(inner));
@@ -300,7 +301,7 @@ impl Service {
     }
     #[cfg(test)]
     pub(crate) fn talks(&self) -> usize {
-        self.0.talks.load(SeqCst)
+        lock(&self.0.state).talking.values().sum()
     }
     #[cfg(test)]
     pub(crate) fn point_all_at(&self, at: &[SocketAddr]) {
@@ -601,15 +602,20 @@ impl Inner {
             if n > 1000 || c.1 > MAX_PER_MINUTE || !self.host.allowed(from) {
                 return;
             }
-        }
-        if self.talks.fetch_add(1, SeqCst) >= MAX_TALKS {
-            self.talks.fetch_sub(1, SeqCst);
-            return;
+            let (all, one) = (st.talking.values().sum::<usize>(), st.talking.entry(from).or_insert(0));
+            if all >= MAX_TALKS || *one >= MAX_FROM_ONE {
+                return;
+            }
+            *one += 1;
         }
         std::thread::spawn(move || {
             // An answer that fails is the caller's problem: it calls again.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.answer(s, from)));
-            self.talks.fetch_sub(1, SeqCst);
+            let mut st = lock(&self.state);
+            if let Some(n) = st.talking.get_mut(&from) {
+                *n -= 1;
+            }
+            st.talking.retain(|_, n| *n > 0);
         });
     }
 
