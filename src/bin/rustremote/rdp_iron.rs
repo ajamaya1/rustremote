@@ -12,7 +12,7 @@ use crate::tabs::{TabHost, TabSession, TabStatus};
 use crate::vnc_tab::{fit_rect, map_pointer, rect_image, shrunk_image, texture_step};
 use anyhow::{anyhow, Result};
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, Context, CursorIcon, Event, EventFilter, FontId, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
+    self, Align2, ColorImage, Context, CursorIcon, Event, EventFilter, FontId, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
     Rect, RichText, Sense, TextureHandle, TextureOptions, Vec2,
 };
 use ironrdp::client::config::{ClipboardType, Config, ConfigBuilder, Destination, TransportKind};

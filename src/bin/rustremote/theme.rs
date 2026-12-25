@@ -1728,6 +1728,7 @@ pub fn tool_gap(ui: &mut Ui) {
     ui.add_space(12.0);
 }
 /// An icon beside text, only to look at.
+#[cfg(windows)]
 pub fn icon(ui: &mut Ui, icon: Icon) {
     let (rect, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
     icon.paint(ui.painter(), rect.center(), 14.0, of(ui.ctx()).text2);

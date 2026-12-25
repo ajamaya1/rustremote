@@ -394,3 +394,47 @@ fn pictures() {
         }
     }
 }
+
+/// The app in a real window, which takes its own picture: normal, maximized
+/// and full screen. `RUSTREMOTE_DATA_DIR=<empty folder> RR_SHOTS=<folder>
+/// cargo test --release real_window -- --ignored --test-threads=1`
+/// (one thread: a Mac wants its windows on the first one).
+#[test]
+#[ignore]
+fn real_window() {
+    let (Some(_), Some(out)) = (std::env::var_os("RUSTREMOTE_DATA_DIR"), std::env::var_os("RR_SHOTS")) else { return };
+    struct Real(App, u32, PathBuf);
+    impl eframe::App for Real {
+        fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            const NAMES: [&str; 3] = ["normal", "maximized", "full-screen"];
+            self.0.update(ctx, frame);
+            self.1 += 1;
+            for e in ctx.input(|i| i.raw.events.clone()) {
+                if let egui::Event::Screenshot { image, .. } = e {
+                    let name = NAMES[(self.1 / 90) as usize % 3];
+                    println!("{name}: {:?} at {}, {:?}", image.size, ctx.pixels_per_point(), ctx.input(|i| (i.viewport().maximized, i.viewport().fullscreen)));
+                    png(&self.2.join(format!("real-{name}.png")), image.size, &image.pixels);
+                }
+            }
+            match self.1 {
+                60 | 150 | 240 => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())),
+                90 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)),
+                180 => ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true)),
+                268 => ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false)),
+                330 => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                _ => {}
+            }
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+    let mut options = crate::window_options();
+    options.viewport = options.viewport.with_active(false);
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        options.event_loop_builder = Some(Box::new(|b| {
+            b.with_any_thread(true);
+        }));
+    }
+    eframe::run_native("rr-real", options, Box::new(move |cc| Ok(Box::new(Real(App::new(cc), 0, PathBuf::from(out)))))).unwrap();
+}

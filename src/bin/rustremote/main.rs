@@ -73,29 +73,30 @@ fn main() {
     };
     launch::forget_leftover_passwords();
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(concat!("RustRemote ", env!("CARGO_PKG_VERSION")))
-            .with_inner_size([1150.0, 720.0])
-            .with_min_inner_size([760.0, 480.0]),
+    if let Err(e) = eframe::run_native("RustRemote", window_options(), Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
+        eprintln!("RustRemote failed to start: {e}");
+    }
+}
+
+fn window_options() -> eframe::NativeOptions {
+    let viewport = egui::ViewportBuilder::default().with_title(concat!("RustRemote ", env!("CARGO_PKG_VERSION"))).with_inner_size([1150.0, 720.0]).with_min_inner_size([760.0, 480.0]);
+    // Title bar and taskbar (Explorer and the Start menu use the one in the exe).
+    #[cfg(windows)]
+    let viewport = match eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")) {
+        Ok(icon) => viewport.with_icon(icon),
+        Err(_) => viewport,
+    };
+    // Keep the app's own icon in the Dock instead of the toolkit's. The session
+    // list goes up to the top of the window, around its three buttons.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(egui::IconData::default()).with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    eframe::NativeOptions {
+        viewport,
         // Waiting for the monitor keeps pictures and input queued for up to
         // three refreshes. Windows shows whole pictures anyway; `App::update`
         // limits the rate instead.
         vsync: !cfg!(windows),
         ..Default::default()
-    };
-    // Title bar and taskbar (Explorer and the Start menu use the one in the exe).
-    #[cfg(windows)]
-    let options = match eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")) {
-        Ok(icon) => eframe::NativeOptions { viewport: options.viewport.with_icon(icon), ..options },
-        Err(_) => options,
-    };
-    // Keep the app's own icon in the Dock instead of the toolkit's. The session
-    // list goes up to the top of the window, around its three buttons.
-    #[cfg(target_os = "macos")]
-    let options = eframe::NativeOptions { viewport: options.viewport.with_icon(egui::IconData::default()).with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false), ..options };
-    if let Err(e) = eframe::run_native("RustRemote", options, Box::new(|cc| Ok(Box::new(app::App::new(cc))))) {
-        eprintln!("RustRemote failed to start: {e}");
     }
 }
 
