@@ -833,7 +833,7 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
     auto_lock(ui, v, st, policy.max_auto_lock);
     theme::line(ui);
     let mut lw = v.lock_with_windows();
-    let name = if cfg!(windows) { "Lock the vault with Windows" } else { "Lock the vault with the screen" };
+    let name = if cfg!(windows) { "Lock the vault when Windows is locked" } else { "Lock the vault when the screen is locked" };
     let r = ui.add_enabled_ui(!policy.lock_with_windows, |ui| theme::switch_row(ui, name, "Open sessions keep running.", &mut lw)).inner;
     if r.on_disabled_hover_text(MANAGED).changed() {
         audit::log("vault.lock_with_windows", if lw { "enabled=yes" } else { "enabled=no" });
@@ -859,8 +859,8 @@ fn auto_lock(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, max: Option<u3
     }
     let mut picked = false;
     let wide = if st.other_minutes { 210.0 } else { 150.0 };
-    theme::row(ui, "Lock after", &about, 300.0, |ui| {
-        theme::pick_box(ui, "Lock after", &if st.other_minutes { "Other".into() } else { words(now) }, wide, |ui| {
+    theme::row(ui, "Auto-lock after", &about, 300.0, |ui| {
+        theme::pick_box(ui, "Auto-lock after", &if st.other_minutes { "Other".into() } else { words(now) }, wide, |ui| {
             let mut list = vec![5, 15, 30, 60, 0];
             if !list.contains(&now) {
                 list.insert(0, now);

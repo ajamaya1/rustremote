@@ -28,7 +28,7 @@ To install on Windows, open `RustRemote-<version>-x64.msi` and approve the admin
 3. Type a password and click **Save** to store it in the vault. If you leave it blank, you'll be asked at connect time, with a "Remember password" option.
 4. Double-click the session, or right-click it and choose Connect.
 
-Quick connect (top bar) connects to a host without saving a session.
+Quick connect (the lightning bolt at the top) connects to a host without saving a session.
 
 ### The session list
 
@@ -47,14 +47,14 @@ Changes are saved by themselves when you pick something else or close RustRemote
 ### Tabs
 
 - Click a tab to switch to it. **Home** goes back to the session manager.
-- Middle-click a tab, or click its ✖, to close it.
+- Middle-click a tab, or click its cross, to close it.
 - Right-click a tab to reconnect it or see its log.
-- **⛶ Full screen** hides everything except the active session. **◀** hides the session list.
+- **Full screen** hides everything except the active session. The button at the top left hides the session list.
 - Settings → **Where sessions open** switches back to separate windows (mstsc/FreeRDP, the VNC viewer window, and an SSH console).
 
 ### Vault
 
-Settings → Storage lets you:
+Settings lets you:
 - **turn off the vault lock**: nothing asks you to unlock it on this computer, and it never locks by itself. The file stays encrypted, with a key only your Windows account (or the Mac's keychain) can open,
 - turn **Unlock with Windows** on or off for this PC,
 - set the auto-lock time (default 15 minutes),
@@ -71,7 +71,7 @@ The vault is `%APPDATA%\RustRemote\vault.rrv`, with a `.bak` copy of the previou
 
 #### Passkeys (two-factor protection)
 
-Add one under Settings → Storage:
+Add one in Settings:
 
 - On Windows: **Windows Hello** (face, fingerprint or PIN), or an **iPhone, Android phone or FIDO2 security key**. For a phone, Windows shows a QR code to scan with its camera; Bluetooth must be on, on both, and both need internet. It needs a recent Windows 11, and the passkey must be able to make encryption keys ("PRF" or "hmac-secret"). RustRemote tries it before accepting it.
 - On a Mac: a key in the Secure Enclave, used with Touch ID or your Mac's login password. Security keys aren't supported on the Mac yet.

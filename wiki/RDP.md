@@ -6,9 +6,9 @@ The PC you connect to must have Remote Desktop turned on (Settings → System �
 
 ## Connect
 
-1. **➕ New session** → **RDP (Windows PCs)**.
+1. **New session** → **RDP**.
 2. Enter the host, username and password. **Domain** is optional.
-3. Click **▶ Connect**.
+3. Click **Connect**.
 
 Login tips:
 
@@ -45,4 +45,4 @@ On Windows, Windows shows its own certificate warnings.
 
 ## Separate windows (Windows only)
 
-**⚙ Settings → Where sessions open** lets you use separate windows instead of tabs, with Windows Remote Desktop (recommended) or FreeRDP 3 (install it yourself; it accepts a PC's first certificate without asking). Live video and Windows 365 always open in a tab. Then click **💾 Save settings**.
+**Settings → Where sessions open** lets you use separate windows instead of tabs, with Windows Remote Desktop (recommended) or FreeRDP 3 (install it yourself; it accepts a PC's first certificate without asking). Live video and Windows 365 always open in a tab. Changes save by themselves.

@@ -11,7 +11,7 @@
 RustRemote picks the method: Screen Sharing for Macs, Remote Desktop for Windows, SSH for Linux. The computer still needs that feature turned on. Phones and TVs aren't listed.
 
 - If you already saved a session for **your own** computer under its Tailscale name or address, its login is used.
-- Right-click → **➕ Save as session** to keep it.
+- Right-click → **Save as session** to keep it.
 - **Turn on** appears if Tailscale is off.
 - "Open the Tailscale app and sign in" means you need to sign in there.
 

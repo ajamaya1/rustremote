@@ -439,11 +439,15 @@ pub enum Icon {
     Home,
     Power,
     Sync,
+    /// For Windows 365, on Windows only so far.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Lock,
     Full,
     Window,
     Bolt,
     Eye,
+    /// For Windows 365, on Windows only so far.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Back,
     Finger,
     Check,
