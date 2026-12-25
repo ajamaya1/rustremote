@@ -30,7 +30,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::store::{Credential, Session, Store};
+use crate::store::{Credential, Extra, Session, Store};
 use crate::winsec::{make_private, write_private};
 
 const MAGIC: &[u8; 4] = b"RRV1";
@@ -566,7 +566,7 @@ impl Vault {
         k.password.kdf().validate()?;
         let pw = PwKey { salt: k.password.salt()?, kdf: k.password.kdf(), public: unhex32(&k.password.wrapped).ok_or(OpenError::Corrupt("payload is not valid"))? };
         drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
-        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), key, pw, passkeys: Some(k), store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
+        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), key, pw, passkeys: Some(k), store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows, other: p.other })
     }
 
     fn encrypt2(&self, k: &Passkeys, plain: &[u8]) -> Result<Vec<u8>> {
@@ -723,6 +723,8 @@ struct PayloadRef<'a> {
     lock_with_windows: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     passkeys: Option<Passkeys>,
+    #[serde(flatten)]
+    other: &'a Extra,
 }
 
 #[derive(Deserialize)]
@@ -737,6 +739,8 @@ struct PayloadOwned {
     lock_with_windows: bool,
     #[serde(default)]
     passkeys: Option<Passkeys>,
+    #[serde(flatten)]
+    other: Extra,
 }
 
 fn default_true() -> bool {
@@ -753,6 +757,8 @@ fn default_auto_lock() -> u32 {
 pub struct Import {
     store: Store,
     secrets: BTreeMap<String, String>,
+    /// It had fields that this version doesn't know.
+    newer: bool,
 }
 
 impl Drop for Import {
@@ -771,6 +777,8 @@ pub struct Contents {
     pub existing: usize,
     /// Sessions with extra command-line arguments.
     pub extra_args: usize,
+    /// Made by a newer version, with options this one leaves out.
+    pub newer: bool,
 }
 
 pub fn seal_export(plain: &[u8], password: &str, kdf: KdfParams) -> Result<Vec<u8>> {
@@ -806,7 +814,7 @@ pub fn open_export(bytes: &[u8], password: &str, code: Option<&str>) -> Result<I
 
 fn import_from(plain: &[u8]) -> Result<Import> {
     let p: PayloadOwned = serde_json::from_slice(plain).map_err(|_| anyhow!("This file comes from a newer version of {}. Update this one first.", rustremote::NAME))?;
-    let mut i = Import { store: p.store, secrets: p.secrets };
+    let mut i = Import { store: p.store, secrets: p.secrets, newer: false };
     i.clean();
     Ok(i)
 }
@@ -841,6 +849,14 @@ impl Import {
         }
         old.values_mut().for_each(Zeroize::zeroize);
         self.store.settings = Default::default(); // it names programs to run
+        // What this version doesn't know it can't warn about either, and a
+        // file may be from anyone. The file still has it.
+        let mut drop = |o: &mut Extra| self.newer |= !std::mem::take(o).is_empty();
+        drop(&mut self.store.other);
+        self.store.credentials.iter_mut().for_each(|c| drop(&mut c.other));
+        for s in &mut self.store.sessions {
+            [&mut s.other, &mut s.vnc.other, &mut s.rdp.other, &mut s.ssh.other, &mut s.cloud.other].into_iter().for_each(&mut drop);
+        }
     }
 }
 
@@ -854,7 +870,7 @@ impl Vault {
         let store = Store { settings: Default::default(), ..self.store.clone() };
         // The keys for sync stay out: they are for the owner's own devices.
         let secrets = self.secrets().filter(|(k, _)| with_passwords && *k != SYNC_KEY).collect();
-        let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
+        let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None, other: &Extra::new() };
         secret_json(&p)
     }
 
@@ -867,6 +883,7 @@ impl Vault {
             existing: s.iter().filter(|s| self.store.sessions.iter().any(|x| x.id == s.id)).count()
                 + c.iter().filter(|c| self.store.credential(&c.id).is_some()).count(),
             extra_args: s.iter().filter(|s| !s.ssh.extra_args.trim().is_empty() || !s.rdp.extra_args.trim().is_empty()).count(),
+            newer: i.newer,
         }
     }
 
@@ -1135,6 +1152,7 @@ pub struct Vault {
     secrets: BTreeMap<String, String>,
     auto_lock_minutes: u32,
     lock_with_windows: bool,
+    other: Extra,
 }
 
 impl Drop for Vault {
@@ -1165,7 +1183,7 @@ impl Vault {
         let mut salt = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut salt);
         let key = derive_key(password, &salt, kdf)?;
-        let mut v = Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt, kdf, public: public_half(&key) }, key, passkeys: None, store: Store::default(), secrets: BTreeMap::new(), auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES, lock_with_windows: true };
+        let mut v = Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt, kdf, public: public_half(&key) }, key, passkeys: None, store: Store::default(), secrets: BTreeMap::new(), auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES, lock_with_windows: true, other: Extra::new() };
 
         let legacy = legacy_path(dir);
         let migrating = migrate && legacy.exists();
@@ -1235,7 +1253,7 @@ impl Vault {
         let plain = decrypt(&key, pr)?;
         let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
         drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
-        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
+        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows, other: p.other })
     }
 
     pub fn store(&self) -> &Store {
@@ -1437,7 +1455,7 @@ impl Vault {
 
     /// The whole vault, encrypted.
     fn seal(&self) -> Result<Vec<u8>> {
-        let payload = PayloadRef { store: &self.store, secrets: self.secrets().collect(), auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
+        let payload = PayloadRef { store: &self.store, secrets: self.secrets().collect(), other: &self.other, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
             k.password = PasswordSlot::new(&self.pw, &self.pw.public[..]);
             k
         }) };

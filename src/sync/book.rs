@@ -22,6 +22,9 @@ pub const STAYS: &[&[&str]] = &[
     &["ssh", "identity_file"],
     &["ssh", "extra_args"],
 ];
+/// The same for fields that newer versions add: named like this, they stay,
+/// also where an older version doesn't know them.
+const LOCAL: &str = "local_";
 
 const MAX_TEXT: usize = 200 << 10;
 
@@ -162,7 +165,40 @@ fn strip(mut v: Value) -> Value {
             m.remove(*last);
         }
     }
+    drop_local(&mut v);
     v
+}
+
+fn drop_local(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.retain(|k, _| !k.starts_with(LOCAL));
+            m.values_mut().for_each(drop_local);
+        }
+        Value::Array(a) => a.iter_mut().for_each(drop_local),
+        _ => {}
+    }
+}
+
+/// Puts what stays on this device from `mine` into `new`, which has none of it.
+fn keep_mine(new: &mut Value, mine: &Value) {
+    for path in STAYS {
+        if let Some(v) = path.iter().try_fold(mine, |v, k| v.get(k)) {
+            overlay(new, &path.iter().rev().fold(v.clone(), |v, k| Value::Object(Map::from_iter([(k.to_string(), v)]))));
+        }
+    }
+    keep_local(new, mine);
+}
+
+fn keep_local(new: &mut Value, mine: &Value) {
+    let (Some(n), Some(m)) = (new.as_object_mut(), mine.as_object()) else { return };
+    for (k, v) in m {
+        if k.starts_with(LOCAL) {
+            n.insert(k.clone(), v.clone());
+        } else if let Some(n) = n.get_mut(k) {
+            keep_local(n, v);
+        }
+    }
 }
 
 impl Book {
@@ -212,7 +248,7 @@ impl Book {
     pub fn as_read(&self, c: &Card) -> Option<Card> {
         let body = match c.kind {
             Kind::Session => strip((self.forms.session)(strip(c.body.clone()))?),
-            Kind::Login => strip((self.forms.login)(c.body.clone())?),
+            Kind::Login => strip((self.forms.login)(strip(c.body.clone()))?),
             Kind::Folder => Value::Object(Map::from_iter([("group".into(), Value::String(c.body["group"].as_str()?.to_string()))])),
         };
         (c.kind == Kind::Folder || id_of(&body) == c.id).then_some(Card { body, ..c.clone() })
@@ -225,13 +261,21 @@ impl Book {
         let forms = self.forms;
         let list = self.list(c.kind);
         let old = list.iter().position(|x| id_of(x) == c.id);
-        let mut new = match (old, c.kind) {
+        let mine = match (old, c.kind) {
             (Some(n), _) => list[n].clone(),
             (None, Kind::Folder) => return false,
             (None, Kind::Session) => (forms.session)(Value::Object(Map::from_iter([("id".to_string(), c.id.clone().into())]))).unwrap_or(Value::Null),
             (None, Kind::Login) => Value::Null,
         };
-        overlay(&mut new, &read.body);
+        // Replaced as a whole: a field that is gone must not come back from
+        // here. Only what belongs to this device stays.
+        let mut new = read.body;
+        if c.kind == Kind::Folder {
+            new = mine;
+            overlay(&mut new, &c.body);
+        } else {
+            keep_mine(&mut new, &mine);
+        }
         match old {
             Some(n) => list[n] = new,
             None => list.push(new),

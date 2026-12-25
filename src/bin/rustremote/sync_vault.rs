@@ -165,9 +165,21 @@ mod tests {
              rdp.admin rdp.allow_no_nla rdp.auto_reconnect rdp.clipboard rdp.dynamic_resolution rdp.extra_args rdp.fullscreen rdp.gateway rdp.h264 rdp.height rdp.ignore_cert rdp.multimon rdp.network rdp.sound rdp.strict_cert rdp.width \
              ssh.auto_reconnect ssh.compression ssh.extra_args ssh.forward_agent ssh.forwards ssh.identity_file ssh.jump_host ssh.keepalive ssh.legacy_algorithms ssh.remote_command ssh.tmux_session \
              username vnc.allow_old_login vnc.allow_public vnc.clipboard vnc.live vnc.no_swap vnc.quality vnc.view_only",
-            "A new field: does it belong in sync::book::STAYS?"
+            "A new field: if it belongs to one device or could start a program, name it local_... (see store::Extra)."
         );
         assert_eq!(names(serde_json::to_value(Credential::default()).unwrap()).join(" "), "domain id name username");
+    }
+
+    /// The real types keep what they don't know, on the way in and out.
+    #[test]
+    fn unknown_fields_survive_the_real_types() {
+        let s = serde_json::json!({ "id": "00000000000000a1", "colour": "red", "rdp": { "new": [1, 2] }, "vnc": { "new": {} }, "ssh": { "new": null }, "cloud": { "new": 1 } });
+        let got = (FORMS.session)(s.clone()).unwrap();
+        for at in ["/colour", "/rdp/new", "/vnc/new", "/ssh/new", "/cloud/new"] {
+            assert_eq!(got.pointer(at), s.pointer(at), "{at}");
+        }
+        assert_eq!(got["host"], "", "and the known ones are filled in");
+        assert_eq!((FORMS.login)(serde_json::json!({ "expires": 5 })).unwrap()["expires"], 5);
     }
 
     #[test]

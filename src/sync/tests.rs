@@ -32,7 +32,14 @@ const HOUR: u64 = DAY / 24;
 fn read(known: Value, v: Value) -> Option<Value> {
     fn pick(known: &Value, v: &Value) -> Option<Value> {
         match (known, v) {
-            (Value::Object(k), Value::Object(v)) => k.iter().map(|(n, d)| Some((n.clone(), v.get(n).map_or(Some(d.clone()), |x| pick(d, x))?))).collect::<Option<_>>().map(Value::Object),
+            (Value::Object(k), Value::Object(v)) => {
+                // Unknown fields are kept, like `Extra` in store.rs.
+                let mut all = v.clone();
+                for (n, d) in k {
+                    all.insert(n.clone(), v.get(n).map_or(Some(d.clone()), |x| pick(d, x))?);
+                }
+                Some(Value::Object(all))
+            }
             (k, v) => (std::mem::discriminant(k) == std::mem::discriminant(v)).then(|| v.clone()),
         }
     }
@@ -668,6 +675,60 @@ fn older_and_newer_versions_of_the_app_work_together() {
     assert_eq!(b.update().waiting, 1);
     talk(&a, &b).0.unwrap();
     assert_eq!(a.get(1).unwrap()["port"], "a new kind of port");
+}
+
+/// A device that hasn't been updated sits between two that were.
+#[test]
+fn an_older_app_passes_on_fields_it_does_not_know() {
+    let (mut a, mut old) = two();
+    a.set(1, json!({ "host": "one", "colour": "red", "ssh": { "proxy": { "kind": "x" } } }));
+    a.book.logins.push(json!({ "id": id(9), "name": "Me", "username": "me", "domain": "", "expires": 5 }));
+    sync(&mut a, &mut old);
+    old.now += HOUR;
+    old.set(1, json!({ "host": "one, edited by the older app" }));
+    old.book.logins[0]["username"] = "me2".into();
+    old.update();
+    // A device that joins now and only ever meets the older one gets it all.
+    let mut c = old.add("C", book());
+    sync(&mut old, &mut c);
+    let s = c.get(1).unwrap();
+    assert_eq!((&s["host"], &s["colour"], &s["ssh"]["proxy"]["kind"]), (&json!("one, edited by the older app"), &json!("red"), &json!("x")));
+    assert_eq!((&c.book.logins[0]["username"], &c.book.logins[0]["expires"]), (&json!("me2"), &json!(5)));
+    // Taken away on the newer one: it doesn't come back from the older one.
+    sync(&mut a, &mut old);
+    a.now += 2 * HOUR;
+    a.book.sessions[0].as_object_mut().unwrap().remove("colour");
+    sync(&mut a, &mut old);
+    assert_eq!(old.get(1).unwrap().get("colour"), None);
+    assert_eq!(old.update(), Outcome::default(), "and the older one doesn't take that for a change of its own");
+    sync(&mut a, &mut old);
+    assert_eq!(a.get(1).unwrap().get("colour"), None);
+}
+
+/// New fields that could start a program, planted on a device that doesn't
+/// know them yet and would after its next update.
+#[test]
+fn fields_named_local_are_neither_sent_nor_taken() {
+    let (mut a, mut b) = two();
+    a.set(1, json!({ "host": "one", "local_run": "calc", "ssh": { "local_run": "calc" } }));
+    sync(&mut a, &mut b);
+    assert!(!b.get(1).unwrap().to_string().contains("local_run"));
+    // One that sends them anyway, as an item made by hand.
+    let mut evil = book();
+    evil.sessions.push((FORMS.session)(json!({ "id": id(2), "host": "two" })).unwrap());
+    let mut card = evil.cards().0.into_iter().find(|c| c.kind == Kind::Session).unwrap();
+    card.body["local_run"] = "calc".into();
+    card.body["rdp"]["local_run"] = "calc".into();
+    card.body["ssh"]["extra_args"] = "-o ProxyCommand=calc".into();
+    assert!(b.book.put(&card));
+    let got = b.get(2).unwrap().to_string();
+    assert!(got.contains("two") && !got.contains("calc"), "{got}");
+    // This device's own stay when a change comes in.
+    b.set(1, json!({ "host": "one-b", "ssh": { "local_run": "mine" } }));
+    sync(&mut a, &mut b);
+    let (s, t) = (a.get(1).unwrap(), b.get(1).unwrap());
+    assert_eq!((&s["host"], &s["local_run"], &s["ssh"]["local_run"]), (&json!("one-b"), &json!("calc"), &json!("calc")));
+    assert_eq!(t["ssh"]["local_run"], "mine");
 }
 
 #[test]
@@ -1320,8 +1381,12 @@ fn from_a_computer_over_a_locked_one_to_a_phone() {
     });
     assert_eq!(hub.host(1).as_deref(), Some("from the pc"), "locked");
     hub.lock(false);
-    hub.tend();
-    assert_eq!(hub.host(1).as_deref(), Some("changed on the pc"));
+    // The phone may have heard it from the PC itself, before the hub did.
+    wait("the hub has it too", || {
+        hub.s().sync_now();
+        hub.tend();
+        hub.host(1).as_deref() == Some("changed on the pc")
+    });
 
     // The phone is lost.
     let id = pc.s().status().devices.iter().find(|d| d.name == "Phone").unwrap().id;

@@ -13,7 +13,7 @@ use ed25519_dalek::SigningKey;
 use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
 
-use super::book::{item, overlay, Book, Card, Kind, Secrets};
+use super::book::{item, Book, Card, Kind, Secrets};
 use super::roster::{key_id, Device, Roster, Statement, MAX_STATEMENTS};
 use super::shelf::{Shelf, Version, MAX_ITEMS, MAX_STAMP};
 use super::{hash, random, Id, In, Key, Out};
@@ -325,13 +325,9 @@ impl Desk {
                     }
                 }
             };
-            // Fields that only a newer version of the app knows stay in.
-            let mut full = c.clone();
-            if let Some(before) = old.as_ref().and_then(|t| on_shelf(&t.version)) {
-                full.body = before.body;
-                overlay(&mut full.body, &c.body);
-            }
-            let t = self.write(shelf, &full, false, stamp)?;
+            // Fields that only a newer version of the app knows are in it too:
+            // the vault keeps them (store::Extra).
+            let t = self.write(shelf, &c, false, stamp)?;
             self.taken.insert(it, Taken { print, ..t });
             (out.vault, out.shelf) = (true, true);
         }

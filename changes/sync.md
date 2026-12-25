@@ -4,3 +4,4 @@
 - Bring back what was deleted in the last 30 days, an earlier version of a session or login, or everything as it was on an earlier day.
 - SSH key files, extra command options, screen sizes, passkeys, lock settings and trusted certificates stay on each device.
 - A company rule against saving passwords or against exports also blocks this.
+- Fixed: an older version no longer deletes settings that a newer version added when it saves the vault, and passes them on untouched when syncing.
