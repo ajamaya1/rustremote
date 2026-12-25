@@ -205,6 +205,38 @@ fn wake_main(ctx: &egui::Context, _main_hwnd: isize) {
     }
 }
 
+/// This thread's window with this content area (in pixels) and title; 0 if none.
+#[cfg(windows)]
+fn window_at(at: Pos2, size: Vec2, title: &str) -> isize {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetClientRect, GetWindowTextW};
+    // SAFETY: only called below, with a Vec that outlives the call.
+    unsafe extern "system" fn add(w: HWND, all: LPARAM) -> BOOL {
+        (*(all as *mut Vec<HWND>)).push(w);
+        1
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: see `add`; the rest are queries into plain structs and a buffer
+    // whose length is passed along.
+    unsafe {
+        EnumThreadWindows(GetCurrentThreadId(), Some(add), std::ptr::addr_of_mut!(all) as LPARAM);
+        all.into_iter()
+            .find(|&w| {
+                let (mut r, mut p): (RECT, POINT) = std::mem::zeroed();
+                let mut text = [0u16; 512];
+                let n = GetWindowTextW(w, text.as_mut_ptr(), text.len() as i32).max(0) as usize;
+                GetClientRect(w, &mut r) != 0
+                    && ClientToScreen(w, &mut p) != 0
+                    && (Pos2::new(p.x as f32, p.y as f32) - at).length() < 2.0
+                    && (Vec2::new(r.right as f32, r.bottom as f32) - size).length() < 2.0
+                    && title.encode_utf16().take(text.len() - 1).eq(text[..n].iter().copied())
+            })
+            .unwrap_or(0)
+    }
+}
+
 /// Is any part of a window's title bar on a screen?
 #[cfg(windows)]
 fn on_a_screen(p: &Place) -> bool {
@@ -268,28 +300,11 @@ impl Own {
         }
     }
 
-    /// Its Win32 handle, for the pointer shape. egui doesn't tell, but it is
-    /// the one in front while it has the keyboard.
+    /// Its Win32 handle, for the pointer shape. egui doesn't tell.
     #[cfg(windows)]
     fn handle(&mut self, i: &ViewportInfo, ppp: f32) -> isize {
-        use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId};
-        if let (0, Some(true), Some(inner)) = (self.hwnd, i.focused, i.inner_rect) {
-            // SAFETY: queries with valid out-pointers.
-            unsafe {
-                let w = GetForegroundWindow();
-                let mut r: RECT = std::mem::zeroed();
-                let size = inner.size() * ppp;
-                if w != 0
-                    && GetWindowThreadProcessId(w, std::ptr::null_mut()) == GetCurrentThreadId()
-                    && w != WINDOWS.with_borrow(|w| w.main_hwnd)
-                    && GetClientRect(w, &mut r) != 0
-                    && (Vec2::new(r.right as f32, r.bottom as f32) - size).length() < 2.0
-                {
-                    self.hwnd = w;
-                }
-            }
+        if let (0, Some(inner), Some(title)) = (self.hwnd, i.inner_rect, &i.title) {
+            self.hwnd = window_at((inner.min.to_vec2() * ppp).to_pos2(), inner.size() * ppp, title);
         }
         self.hwnd
     }

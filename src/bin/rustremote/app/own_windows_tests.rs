@@ -538,39 +538,48 @@ impl eframe::App for Real {
                 self.fast.lock().unwrap().clear();
                 true
             },
-            // A key held down when the vault locks is let go.
+            // A key held down when the vault locks is let go. The slow one is
+            // view only: it never gets a key.
             5 => t > 0.5 && {
+                self.focus = Some(self.id(1));
+                self.inject = Some((self.id(1), vec![key(Key::ArrowUp, true), key(Key::ArrowUp, false)]));
+                true
+            },
+            6 => t > 0.7 && {
+                assert!(self.inject.is_none() && self.slow.lock().unwrap().is_empty());
+                self.focus = Some(self.id(0));
                 assert!(ctx.fonts(|f| f.has_glyphs(&egui::FontId::proportional(14.0), "↗⛶⟳")));
                 #[cfg(windows)]
-                for i in 0..3 {
-                    println!("window {i} has handle {:x}", find(self.id(i)).unwrap().borrow().hwnd);
+                {
+                    let h: std::collections::BTreeSet<isize> = (0..3).map(|i| find(self.id(i)).unwrap().borrow().hwnd).collect();
+                    assert!(h.len() == 3 && !h.contains(&0) && !h.contains(&self.app.parent_hwnd), "{h:?}");
                 }
                 self.inject = Some((self.id(0), vec![key(Key::ArrowUp, true)]));
                 true
             },
-            6 => has(&self.fast, "down ff52") && {
+            7 => has(&self.fast, "down ff52") && {
                 vault::lock();
                 true
             },
-            7 => t > 0.7 && {
+            8 => t > 0.7 && {
                 assert!(has(&self.fast, "up ff52"), "let go");
                 self.fast.lock().unwrap().clear();
                 self.inject = Some((self.id(0), vec![key(Key::ArrowDown, true), Event::Text("x".into())]));
                 self.shoot(ctx);
                 true
             },
-            8 => t > 1.0 && self.save("3-locked", 4) && {
+            9 => t > 1.0 && self.save("3-locked", 4) && {
                 assert!(self.fast.lock().unwrap().is_empty(), "nothing typed gets through");
                 unlock(&mut self.app);
                 // Only the minimised main window can lock the vault later on.
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 true
             },
-            9 => t > 1.5 && {
+            10 => t > 1.5 && {
                 self.drawn.clear();
                 true
             },
-            10 => t > 3.0 && {
+            11 => t > 3.0 && {
                 self.rates("main minimised");
                 #[cfg(windows)]
                 // SAFETY: a query.
@@ -581,22 +590,22 @@ impl eframe::App for Real {
                 ctx.send_viewport_cmd_to(self.id(1), ViewportCommand::Close);
                 true
             },
-            11 => self.app.tabs.len() == 2 && has(&self.slow, "ended") && {
+            12 => self.app.tabs.len() == 2 && has(&self.slow, "ended") && {
                 self.app.change_place(0); // also brings the main window back
                 true
             },
-            12 => t > 1.5 && {
+            13 => t > 1.5 && {
                 self.shoot(ctx);
                 true
             },
-            13 => self.save("4-one-back", 2) && {
+            14 => self.save("4-one-back", 2) && {
                 assert!(connected(&self.app));
                 let id = self.id(1);
                 ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(Pos2::new(140.0, 120.0)));
                 ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(Vec2::new(700.0, 420.0)));
                 true
             },
-            14 => t > 1.0 && {
+            15 => t > 1.0 && {
                 let id = self.id(1);
                 let p = find(id).unwrap().borrow().place.unwrap();
                 println!("placed {p:?}");
@@ -604,11 +613,11 @@ impl eframe::App for Real {
                 self.app.change_place(1);
                 true
             },
-            15 => t > 1.0 && {
+            16 => t > 1.0 && {
                 self.app.change_place(1);
                 true
             },
-            16 => t > 1.5 && {
+            17 => t > 1.5 && {
                 let p = find(self.id(1)).unwrap().borrow().place.unwrap();
                 println!("placed again {p:?}");
                 assert!((p.size - Vec2::new(700.0, 420.0)).length() < 3.0 && (p.px / p.pixels_per_point - Pos2::new(140.0, 120.0).to_vec2()).to_vec2().length() < 3.0);
@@ -616,21 +625,21 @@ impl eframe::App for Real {
                 ctx.send_viewport_cmd_to(self.id(1), ViewportCommand::Fullscreen(true));
                 true
             },
-            17 => t > 2.5 && {
+            18 => t > 2.5 && {
                 self.shoot(ctx);
                 true
             },
-            18 => self.save("5-full-screen", 2) && {
+            19 => self.save("5-full-screen", 2) && {
                 ctx.send_viewport_cmd_to(self.id(1), ViewportCommand::Fullscreen(false));
                 true
             },
-            19 => t > 2.5 && {
+            20 => t > 2.5 && {
                 let p = find(self.id(1)).unwrap().borrow().place.unwrap();
                 assert!((p.size - Vec2::new(700.0, 420.0)).length() < 3.0, "{p:?}");
                 self.app.change_place(0); // quit with everything in windows
                 true
             },
-            20 => t > 1.0 && {
+            21 => t > 1.0 && {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 true
             },
@@ -695,7 +704,7 @@ fn with_real_windows() {
         let mut app = App::new(cc);
         unlock(&mut app);
         for (name, port) in ["Fast Mac", "Slow Mac"].into_iter().zip(servers) {
-            let s = Session { name: name.into(), host: "127.0.0.1".into(), port, protocol: Protocol::Vnc, vnc: VncOptions { clipboard: false, live: false, ..Default::default() }, ..Session::default() };
+            let s = Session { name: name.into(), host: "127.0.0.1".into(), port, protocol: Protocol::Vnc, vnc: VncOptions { clipboard: false, live: false, view_only: name == "Slow Mac", ..Default::default() }, ..Session::default() };
             app.store.sessions.push(s.clone());
             app.launch(&s, crate::launch::ResolvedCreds { username: String::new(), domain: String::new(), password: String::new() });
         }
