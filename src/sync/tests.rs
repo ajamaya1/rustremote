@@ -1380,6 +1380,7 @@ fn three_wrong_codes_end_it() {
         let mut s = TcpStream::connect(at).unwrap();
         s.write_all(b"RR1p").unwrap();
     }
+    std::thread::sleep(Duration::from_millis(500));
     wait("those are gone", || a.s().talks() == 0);
     b.s().join_at(at, &code, "B").unwrap();
     // Used once: not again.
