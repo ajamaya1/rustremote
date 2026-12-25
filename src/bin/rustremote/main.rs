@@ -18,6 +18,8 @@ mod launch;
 mod macwindow;
 mod nearby;
 mod passkey;
+#[cfg(any(windows, target_os = "macos"))]
+mod place;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
 mod secrets;

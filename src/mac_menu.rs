@@ -424,22 +424,13 @@ fn add_app_methods(app: &NSApplication) {
     app.setDelegate(Some(&d));
 }
 
-/// The question before open sessions are cut off. None: just quit.
-fn quit_question(open: usize) -> Option<String> {
-    match open {
-        0 => None,
-        1 => Some("1 session is open. Quitting ends it.".into()),
-        n => Some(format!("{n} sessions are open. Quitting ends them.")),
-    }
-}
-
 fn ask_to_quit(mtm: MainThreadMarker) -> bool {
-    let Some(text) = quit_question(STATE.get().open_sessions) else { return true };
+    let Some((title, text)) = crate::quit_question(STATE.get().open_sessions) else { return true };
     if ASKING.replace(true) {
         return false; // the question is already on screen
     }
     let a = NSAlert::new(mtm);
-    a.setMessageText(&NSString::from_str(&format!("Quit {NAME}?")));
+    a.setMessageText(&NSString::from_str(&title));
     a.setInformativeText(&NSString::from_str(&text));
     a.addButtonWithTitle(&NSString::from_str("Quit"));
     a.addButtonWithTitle(&NSString::from_str("Cancel"));
@@ -510,12 +501,5 @@ mod tests {
         }
         assert!(!State { can_export: false, ..home }.allows(Command::Export), "the company turned it off");
         assert!(!State { busy: true, ..home }.allows(Command::NewSession));
-    }
-
-    #[test]
-    fn quitting_asks_only_with_open_sessions() {
-        assert_eq!(quit_question(0), None);
-        assert!(quit_question(1).unwrap().starts_with("1 session is"));
-        assert!(quit_question(3).unwrap().starts_with("3 sessions are"));
     }
 }
