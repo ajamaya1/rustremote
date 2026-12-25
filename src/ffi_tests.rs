@@ -232,15 +232,14 @@ fn tailscale_computers_are_listed_and_forgotten() {
     assert!(!state.to_string().contains("tskey"));
 
     // A computer that is also on the Wi-Fi, or saved, is there once.
-    ok(unsafe { rr_session_save(s(r#"{"name":"Old","host":" Attic.local ","protocol":"Ssh"}"#), NONE) });
+    let known = json!([c["known_as"][1], " Attic.local "]).to_string();
     let near = |name: &str, ip: &str| json!({ "name": name, "service": "_rfb._tcp", "host": format!("{name}.local."), "ips": [ip], "port": 5900 });
     let heard = json!([near("Studio", "10.0.0.5"), near("attic", "10.0.0.6"), near("Den", "10.0.0.7")]).to_string();
-    let found = ok(unsafe { rr_nearby(s(&heard)) });
+    let found = ok(unsafe { rr_nearby(s(&heard), s(&known)) });
     assert_eq!(found, json!([{ "name": "Den", "ip": "10.0.0.7", "host": "den.local", "ways": [{ "protocol": "Vnc", "port": 5900 }] }]));
     assert_eq!(ask(false).1, 2, "still fresh");
     rr_vault_lock();
     assert_eq!(take(rr_tailnet_state()).0, RR_LOCKED);
-    assert_eq!(take(unsafe { rr_nearby(s("[]")) }).0, RR_LOCKED);
     ok(unsafe { rr_vault_open(s(MASTER), NONE) });
     let state = ok(rr_tailnet_state());
     assert_eq!((&state["has_key"], &state["computers"]), (&json!(true), &json!([])));

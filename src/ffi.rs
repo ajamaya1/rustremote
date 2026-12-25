@@ -759,20 +759,18 @@ pub unsafe extern "C" fn rr_tailnet_refresh(own: RrStr, by_hand: bool, web: RrWe
 }
 
 /// The computers on this network, from what Bonjour reported: a JSON list of
-/// `{"name", "service", "host", "ips", "port"}`. Cleaned, each once, and
-/// without those that are saved or on Tailscale: `[{"name", "ip", "host",
-/// "ways": [{"protocol", "port"}]}]`.
+/// `{"name", "service", "host", "ips", "port"}`. Cleaned, and each once:
+/// `[{"name", "ip", "host", "ways": [{"protocol", "port"}]}]`. `known` is a JSON
+/// list of hosts to leave out, since they are in the app's list already.
 ///
 /// # Safety
-/// The text is readable during the call.
+/// The texts are readable during the call.
 #[no_mangle]
-pub unsafe extern "C" fn rr_nearby(heard: RrStr) -> RrReply {
+pub unsafe extern "C" fn rr_nearby(heard: RrStr, known: RrStr) -> RrReply {
     reply(|| {
         let heard: Vec<crate::nearby::Heard> = serde_json::from_str(&text(heard)?).map_err(anyhow::Error::from)?;
-        let mut known: std::collections::HashSet<String> = vault::with(|v| v.store().sessions.iter().map(|s| s.host.trim().to_lowercase()).collect()).ok_or_else(locked)?;
-        for c in lock(&LISTED)["computers"].as_array().into_iter().flatten() {
-            known.extend(c["known_as"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)));
-        }
+        let known: Vec<String> = serde_json::from_str(&text(known)?).map_err(anyhow::Error::from)?;
+        let known = known.iter().map(|h| h.trim().to_lowercase()).collect();
         let all = crate::nearby::computers(&heard, &known);
         Ok(all.iter().map(|c| {
             let ways: Vec<Value> = c.ways.iter().map(|(k, port)| json!({ "protocol": Protocol::from(*k), "port": port })).collect();

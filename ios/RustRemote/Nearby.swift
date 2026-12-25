@@ -36,6 +36,7 @@ final class Nearby {
     @ObservationIgnored private var browsers: [NWBrowser] = []
     @ObservationIgnored private var heard: [Service: Heard?] = [:]
     @ObservationIgnored private var services: [String: Set<Service>] = [:]
+    @ObservationIgnored private var known: [String] = []
     private static let queue = DispatchQueue(label: "nearby")
     /// As in Info.plist (NSBonjourServices).
     private static let types = ["_rfb._tcp", "_rdp._tcp", "_ssh._tcp"]
@@ -66,11 +67,16 @@ final class Nearby {
         (browsers, heard, services) = ([], [:], [:])
     }
 
-    /// Also when saved sessions or the Tailscale list changed.
-    func refresh() {
+    /// `known`: the hosts of computers that are in the list already.
+    func refresh(known: [String]) {
+        self.known = known
+        refresh()
+    }
+
+    private func refresh() {
         let all = heard.values.compactMap { $0 }.sorted { ($0.name, $0.service) < ($1.name, $1.service) }
-        guard let json = try? JSONEncoder().encode(all) else { return }
-        let list = Core.with(String(decoding: json, as: UTF8.self)) { rr_nearby($0) }
+        guard let json = try? JSONEncoder().encode(all), let hosts = try? JSONEncoder().encode(known) else { return }
+        let list = Core.with(String(decoding: json, as: UTF8.self)) { h in Core.with(String(decoding: hosts, as: UTF8.self)) { rr_nearby(h, $0) } }
         computers = (try? Core.decode([Computer].self, Core.take(list))) ?? []
     }
 

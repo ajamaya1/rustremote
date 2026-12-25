@@ -36,7 +36,6 @@ pub fn rustls_client_config(
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
-    config.key_log = Arc::new(rustls::KeyLogFile::new());
     config.resumption = rustls::client::Resumption::disabled();
     Ok(config)
 }

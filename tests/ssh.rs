@@ -2,6 +2,8 @@
 //! run from here, on their own, because they are heavy enough to upset the
 //! library's tests that measure time.
 
+use rustremote::NAME;
+
 #[allow(dead_code, unused_imports)] // the iPad app uses the rest
 #[path = "../src/ssh_core/mod.rs"]
 mod ssh_core;

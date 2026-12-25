@@ -30,8 +30,7 @@ struct Home: View {
             withAnimation { columns = shown ? .detailOnly : .all }
         }
         .sheet(item: $model.question) { LoginSheet(question: $0) }
-        .sheet(isPresented: $model.linksTailscale) { LinkTailscale() }
-        .alert("LabCommander", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+        .alert(Device.appName, isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? "") }
         .alert("Unlock with \(Device.unlock)?", isPresented: $model.offersPasskey) {
@@ -49,7 +48,7 @@ struct SessionList: View {
     @State private var isAdding = false
     @State private var isInSettings = false
     /// Chosen in Settings, which closes first.
-    @State private var linksNext = false
+    @State private var signsInNext = false
     @State private var saving: Session?
     @State private var deleting: Session?
     @State private var renaming: String?
@@ -148,7 +147,7 @@ struct SessionList: View {
                 VStack(spacing: 14) {
                     Text("No sessions yet").foregroundStyle(Look.ink2)
                     Button("New session") { isAdding = true }.buttonStyle(MainButton())
-                    Button("Link Tailscale…") { model.linksTailscale = true }.foregroundStyle(Look.accentInk).frame(minHeight: 44)
+                    Button("Sign in to Tailscale", action: model.signInToTailscale).foregroundStyle(Look.accentInk).frame(minHeight: 44)
                 }
             } else if !search.trimmed.isEmpty, folders.isEmpty, found.isEmpty, nearby.isEmpty {
                 Text("Nothing found").foregroundStyle(Look.ink3)
@@ -162,11 +161,10 @@ struct SessionList: View {
             }
         }
         .animation(.default, value: model.notice)
-        .onChange(of: model.offersPasskey, initial: true) { _, asks in
-            // The first search makes iPadOS ask about the local network: one
-            // question at a time.
-            if !asks { model.nearby.start() }
-        }
+        // The first search makes iPadOS ask about the local network: one question
+        // at a time.
+        .onChange(of: model.offersPasskey) { _, asks in if !asks { model.nearby.start() } }
+        .onAppear { if !model.offersPasskey { model.nearby.start() } }
         .onDisappear { model.nearby.stop() }
         .task {
             // The core decides whether it is time to.
@@ -188,8 +186,11 @@ struct SessionList: View {
         }
         .sheet(isPresented: $isAdding) { NewSession() }
         .sheet(isPresented: $isInSettings) {
-            if linksNext { (linksNext, model.linksTailscale) = (false, true) }
-        } content: { SettingsView(linksTailscale: $linksNext) }
+            if signsInNext {
+                signsInNext = false
+                model.signInToTailscale()
+            }
+        } content: { SettingsView(signsIn: $signsInNext) }
         .sheet(item: $saving) { NewSession($0) }
         .deleteQuestion($deleting)
         .alert("Rename folder", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {

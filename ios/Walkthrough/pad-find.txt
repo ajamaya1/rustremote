@@ -9,49 +9,59 @@ tap|Not now
 wait|Den Mac
 sleep|2
 shot|find-01-nearby
-tap|Link Tailscale…
-wait|Open the page
-sleep|1
-shot|find-02-link
-copy|tskey-api-kFAKE-notreal
-paste
+tap|Sign in to Tailscale
 sleep|1.5
-shot|find-03-too-powerful
-copy|tskey-client-kGONE-notreal
-paste
-sleep|2.5
-shot|find-04-refused
-copy|tskey-client-kNOREAD-notreal
-paste
-sleep|2.5
-shot|find-05-not-allowed
-clipboard
-copy|tskey-client-kFAKE-notreal
-paste
-sleep|2.5
-clipboard
-shot|find-06-linked
-vpn|on
-sleep|30
-shot|find-07-on
+shot|find-02-sign-in
+tap|OK
+sleep|1
+narrow|on
+sleep|1.5
+shot|find-03-narrow
+narrow|off
+sleep|1.5
+tap|Settings
+sleep|1.5
+tap|Licences
+sleep|2
+shot|find-06-licences
+tap|Settings
+sleep|1
+tap|Done
+sleep|1
 tap|Search
 sleep|1
-type|office
+type|garage
 sleep|1
-shot|find-08-search
+shot|find-04-search
 delete|6
 hide
+sleep|1
+tap|Den Mac
+wait|Save in my list
+sleep|1
+shot|find-05-one-tap
+tap|Cancel
+sleep|1
+link|tskey-client-kFAKE-notreal
+away
+sleep|2
+tap|Master password
+type|walkthrough only
+tap|Unlock
+sleep|4
+shot|find-07-tailscale
+tap|Hide
+sleep|1
+narrow|on
+sleep|1.5
+shot|find-08-narrow
+narrow|off
+sleep|1.5
+dark
 sleep|1
 tap|Settings
 sleep|1.5
 tap|Tailscale
 sleep|1.5
 shot|find-09-settings
-tap|Settings
-sleep|1
-tap|Done
-sleep|1
-tap|Den Mac
-wait|Save in my list
-sleep|1
-shot|find-10-one-tap
+light
