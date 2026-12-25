@@ -215,10 +215,17 @@ final class Model {
     /// On the screen, and not behind the app switcher.
     var isActive = false
 
-    @ObservationIgnored var lastTouch = Date()
+    @ObservationIgnored var lastTouch: Date {
+        get { Used.last }
+        set { Used.last = newValue }
+    }
+    /// A recovery code is on the screen, maybe before there is a vault.
+    @ObservationIgnored var showsCode = false
 
     init() {
         Self.protectFiles()
+        try? Backups.apply()
+        Used.watch()
         rr_start()
         Managed.shared.read() // before the vault: rules count from the start
         vault = Self.readState()

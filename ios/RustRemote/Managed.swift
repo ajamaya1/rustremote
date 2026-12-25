@@ -18,6 +18,7 @@ final class Managed {
         var noPublicVnc = false
         var validRdpCertificate = false
         var noSavedPasswords = false
+        var noExport = false
         var noLegacySsh = false
     }
 

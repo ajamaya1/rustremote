@@ -5,12 +5,9 @@ enum NotYet {
         "Windows 365",
         "signing in to Tailscale",
         "sync between devices",
-        "export",
         "Quick connect",
         "tabs",
-        "changing the master password",
-        "the recovery code",
-        "the security log",
+        "a vault without a lock",
         "some session settings, such as domain and port forwards",
     ]
     static var sentence: String { "Not on iPad yet: \(items.joined(separator: ", "))." }

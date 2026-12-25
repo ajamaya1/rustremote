@@ -109,6 +109,58 @@ pub fn read(dir: &Path) -> (Vec<Entry>, bool) {
     (out, intact)
 }
 
+/// An entry in plain words. `name` turns the id of a session or credential into
+/// its name, if it is still there. What has no words here is shown as it is.
+pub fn words(e: &Entry, name: impl Fn(&str) -> Option<String>) -> String {
+    let get = |key: &str| e.detail.split(' ').find_map(|p| p.strip_prefix(key)?.strip_prefix('='));
+    let on = || if get("enabled") == Some("yes") { "on" } else { "off" };
+    let with = || match get("method") {
+        Some("passkey") => " with a passkey",
+        Some("recovery-code") => " with the password and the recovery code",
+        Some("password") => " with the master password",
+        _ => "",
+    };
+    // "session=ID" or "credential=ID"; a private key is "session=ID:key".
+    let who = || {
+        let id = get("session").or(get("credential")).unwrap_or("");
+        name(id.trim_end_matches(":key")).map_or(if get("session").is_some() { "a deleted session" } else { "a deleted login" }.into(), |n| format!("\"{n}\""))
+    };
+    let what = || if get("session").is_some_and(|id| id.ends_with(":key")) { "SSH key" } else { "Password" };
+    match e.event.as_str() {
+        "vault.created" => "Vault made".into(),
+        "vault.unlocked" => format!("Vault unlocked{}", with()),
+        "vault.unlock_failed" => format!("Unlocking failed{}", with()),
+        "vault.locked" => "Vault locked".into(),
+        "vault.auto_lock" => match get("minutes") {
+            Some("0") => "Automatic lock turned off".into(),
+            Some("1") => "Automatic lock set to 1 minute".into(),
+            m => format!("Automatic lock set to {} minutes", m.unwrap_or("?")),
+        },
+        "vault.passkey_added" if get("result") == Some("ok") => "Passkey added".into(),
+        "vault.passkey_added" => "Adding a passkey failed".into(),
+        "vault.passkey_removed" => "Passkey removed".into(),
+        "vault.passkey_required" => format!("Passkey always required: {}", on()),
+        "vault.password_changed" if get("method") == Some("passkey") => "New recovery code made".into(),
+        "vault.password_changed" => "Master password changed".into(),
+        "vault.kdf_upgraded" => "Vault encryption made stronger".into(),
+        "vault.in_backups" => format!("Vault in this device's backups: {}", on()),
+        "vault.exported" => format!("Exported, {} passwords", if get("passwords") == Some("yes") { "with" } else { "without" }),
+        "vault.export_refused" => "Export refused: wrong master password".into(),
+        "vault.imported" => {
+            let n = |key| get(key).unwrap_or("0");
+            format!("Imported: sessions {}, logins {}, passwords {}", n("sessions"), n("credentials"), n("passwords"))
+        }
+        "password.saved" => format!("{} saved for {}", what(), who()),
+        "password.deleted" => format!("{} removed from {}", what(), who()),
+        "session.deleted" => "Session deleted".into(),
+        "credential.deleted" => "Shared login deleted".into(),
+        "session.opened" => format!("Connected to {}", who()),
+        "ssh.server_forgotten" => format!("Server key forgotten for {}", who()),
+        "rdp.certificate" => format!("A PC's certificate {}", if get("changed") == Some("true") { "had changed" } else { "was new" }) + &get("decision").map_or(String::new(), |d| format!(" ({})", d.replace('-', " "))),
+        _ => format!("{} {}", e.event, e.detail).trim_end().into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

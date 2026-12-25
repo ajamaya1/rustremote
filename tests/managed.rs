@@ -104,7 +104,9 @@ fn rules_from_device_management_are_kept() {
 
     // Nonsense restricts everything.
     let now = ok(unsafe { rr_policy_set(s("not json")) });
-    assert_eq!(now["rules"].as_array().unwrap().len(), 7);
+    assert_eq!(now["rules"].as_array().unwrap().len(), 8);
+    let (status, text) = take(unsafe { rr_export(true, s("four unrelated made up words"), s("another four made up words")) });
+    assert!(status == RR_ERROR && text.contains("Your organization's policy"), "{text}");
 
     rr_vault_lock();
     let _ = std::fs::remove_dir_all(&dir);

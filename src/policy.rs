@@ -67,7 +67,7 @@ impl Policies {
     }
 
     /// The rules that change something on an iPad, in plain words. It has no
-    /// export, no update check and no unlock without a prompt.
+    /// update check and no unlock without a prompt.
     pub fn ipad_words(&self) -> Vec<String> {
         let mut words = Vec::new();
         if let Some(m) = self.max_auto_lock {
@@ -80,6 +80,7 @@ impl Policies {
             (self.no_clipboard, "The clipboard is not shared."),
             (self.no_public_vnc, "No Mac connections over the open internet."),
             (self.no_legacy_ssh, "No old SSH algorithms or jump hosts."),
+            (self.no_export, "Exporting is turned off."),
         ] {
             if on {
                 words.push(text.into());
@@ -253,8 +254,8 @@ mod tests {
     #[test]
     fn words_for_the_ipad() {
         assert!(Policies::default().ipad_words().is_empty());
-        assert_eq!(all().ipad_words().len(), 7);
-        let none = Policies { no_export: true, no_update_check: true, no_windows_unlock: true, ..Default::default() };
+        assert_eq!(all().ipad_words().len(), 8);
+        let none = Policies { no_update_check: true, no_windows_unlock: true, ..Default::default() };
         assert!(none.ipad_words().is_empty());
     }
 
