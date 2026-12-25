@@ -1089,6 +1089,8 @@ struct Pending {
     draft: Option<Draft>,
     /// The last attempt to save failed.
     unsaved: bool,
+    /// A new auto-lock time was saved, but isn't in the log yet.
+    log_minutes: bool,
 }
 
 pub struct Vault {
@@ -1252,16 +1254,33 @@ impl Vault {
         rustremote::policy::get().auto_lock(self.auto_lock_minutes)
     }
     pub fn set_auto_lock_minutes(&mut self, m: u32) -> Result<()> {
-        self.auto_lock_minutes = m;
-        self.save()
+        let old = std::mem::replace(&mut self.auto_lock_minutes, m);
+        let r = self.save();
+        match r {
+            Ok(()) => self.pending.log_minutes = true,
+            Err(_) => self.auto_lock_minutes = old,
+        }
+        r
+    }
+    /// Logs the auto-lock time once somebody is done dragging, if a new one was
+    /// saved.
+    pub fn log_auto_lock(&mut self) {
+        if std::mem::take(&mut self.pending.log_minutes) {
+            crate::audit::log_in(&self.dir, "vault.auto_lock", &format!("minutes={}", self.auto_lock_minutes));
+        }
     }
     /// Lock the vault whenever Windows is locked.
     pub fn lock_with_windows(&self) -> bool {
         self.lock_with_windows || rustremote::policy::get().lock_with_windows
     }
     pub fn set_lock_with_windows(&mut self, on: bool) -> Result<()> {
-        self.lock_with_windows = on;
-        self.save()
+        let old = std::mem::replace(&mut self.lock_with_windows, on);
+        let r = self.save();
+        match r {
+            Ok(()) => crate::audit::log_in(&self.dir, "vault.lock_with_windows", if on { "enabled=yes" } else { "enabled=no" }),
+            Err(_) => self.lock_with_windows = old,
+        }
+        r
     }
     /// The lock is off: the vault opens by itself for this user and stays open.
     pub fn lock_off(&self) -> bool {
@@ -1458,6 +1477,7 @@ pub fn lock() -> Result<()> {
 /// the disk is touched, so a slow disk doesn't keep the vault open.
 pub fn lock_in(g: &mut Option<Vault>) -> Result<()> {
     let Some(mut v) = g.take() else { return Ok(()) };
+    v.log_auto_lock();
     let draft = v.pending.draft.take();
     if draft.is_none() && !v.pending.unsaved {
         return Ok(());
@@ -1774,6 +1794,31 @@ mod tests {
         fs::remove_dir(&block).unwrap();
         v.save().unwrap();
         assert!(Vault::open(&d, "correct horse battery").is_ok() && Vault::open_passkey(&d, ask(1)).is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn lock_settings_are_logged_only_when_saved() {
+        let d = tmpdir("locklog");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        let logged = || -> Vec<String> { crate::audit::read(&d).0.iter().filter(|e| e.event.contains("lock_with") || e.event.contains("auto_lock")).map(|e| e.detail.clone()).collect() };
+        let block = d.join(format!("{VAULT_FILE}.tmp"));
+        fs::create_dir(&block).unwrap();
+        assert!(v.set_auto_lock_minutes(60).is_err() && v.set_lock_with_windows(false).is_err());
+        v.log_auto_lock();
+        assert!(logged().is_empty(), "{:?}", logged());
+        assert_eq!((v.auto_lock_minutes, v.lock_with_windows), (DEFAULT_AUTO_LOCK_MINUTES, true), "as in the file");
+        fs::remove_dir(&block).unwrap();
+        for m in 5..9 {
+            v.set_auto_lock_minutes(m).unwrap(); // dragging
+        }
+        v.log_auto_lock();
+        v.log_auto_lock();
+        v.set_lock_with_windows(false).unwrap();
+        assert_eq!(logged(), ["minutes=8", "enabled=no"]);
+        v.set_auto_lock_minutes(3).unwrap();
+        lock_in(&mut Some(v)).unwrap(); // while still dragging
+        assert_eq!(logged().last().unwrap(), "minutes=3");
         let _ = fs::remove_dir_all(&d);
     }
 

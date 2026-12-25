@@ -794,13 +794,13 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
         ui.label("Auto-lock after");
         let mut m = v.auto_lock_minutes();
         let drag = ui.add(egui::DragValue::new(&mut m).range(if policy.max_auto_lock.is_some() { 1 } else { 0 }..=policy.max_auto_lock.unwrap_or(1440)).suffix(" min"));
-        if drag.drag_stopped() || drag.lost_focus() {
-            audit::log("vault.auto_lock", &format!("minutes={m}"));
-        }
         if drag.changed() {
             if let Err(e) = v.set_auto_lock_minutes(m) {
                 st.msg = Some((format!("{e:#}"), true));
             }
+        }
+        if drag.drag_stopped() || drag.lost_focus() {
+            v.log_auto_lock();
         }
         match policy.max_auto_lock {
             Some(m) => ui.weak(format!("(your organization allows up to {m})")),
@@ -812,7 +812,6 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
     }
     let mut lw = v.lock_with_windows();
     if ui.add_enabled(!policy.lock_with_windows, egui::Checkbox::new(&mut lw, format!("Lock the vault when {} is locked (open sessions keep running)", if cfg!(windows) { "Windows" } else { "the screen" }))).changed() {
-        audit::log("vault.lock_with_windows", if lw { "enabled=yes" } else { "enabled=no" });
         if let Err(e) = v.set_lock_with_windows(lw) {
             st.msg = Some((format!("{e:#}"), true));
         }
