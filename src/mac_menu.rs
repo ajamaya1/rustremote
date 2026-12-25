@@ -28,13 +28,14 @@ pub enum Command {
     Find,
     FullScreen,
     SessionList,
+    CloseWindow,
     ShowWindow,
     Help,
 }
 
-const COMMANDS: [Command; 13] = {
+const COMMANDS: [Command; 14] = {
     use Command::*;
-    [About, CheckUpdates, Settings, Lock, NewSession, NewCredential, Import, Export, Find, FullScreen, SessionList, ShowWindow, Help]
+    [About, CheckUpdates, Settings, Lock, NewSession, NewCredential, Import, Export, Find, FullScreen, SessionList, CloseWindow, ShowWindow, Help]
 };
 
 /// The Edit menu, for whatever has the keyboard in the app's own window.
@@ -67,7 +68,7 @@ pub struct State {
 impl State {
     fn allows(&self, c: Command) -> bool {
         match c {
-            Command::About | Command::FullScreen | Command::ShowWindow | Command::Help => true,
+            Command::About | Command::FullScreen | Command::CloseWindow | Command::ShowWindow | Command::Help => true,
             Command::CheckUpdates | Command::Lock => self.unlocked,
             Command::Settings | Command::NewSession | Command::NewCredential | Command::Import | Command::Find => self.unlocked && !self.busy,
             Command::Export => self.unlocked && !self.busy && self.can_export,
@@ -156,6 +157,12 @@ fn wake() {
 fn run(c: Command, mtm: MainThreadMarker) {
     match c {
         Command::About => return about(mtm),
+        Command::CloseWindow => {
+            if let Some(w) = NSApplication::sharedApplication(mtm).keyWindow() {
+                w.performClose(None); // also the About window
+            }
+            return;
+        }
         Command::ShowWindow => return show_window(),
         Command::Help => {}
         _ => show_window(),
@@ -230,7 +237,9 @@ pub fn install(mtm: MainThreadMarker, view: &NSView, wake: impl Fn() + 'static) 
     b.command(&m, "Import…", Command::Import, "", CMD);
     b.command(&m, "Export…", Command::Export, "", CMD);
     b.line(&m);
-    b.system(&m, "Close Window", sel!(performClose:), "w", CMD);
+    // Not AppKit's own action: that gets a "Close All" beside it, whose
+    // shortcut would be taken from a connected computer.
+    b.command(&m, "Close Window", Command::CloseWindow, "w", CMD);
 
     let m = b.menu(&bar, "Edit");
     b.system(&m, "Undo", sel!(undo:), "z", CMD);
@@ -481,7 +490,7 @@ mod tests {
         let locked = State::default();
         let home = State { unlocked: true, can_export: true, ..locked };
         for c in COMMANDS {
-            let always = matches!(c, Command::About | Command::FullScreen | Command::ShowWindow | Command::Help);
+            let always = matches!(c, Command::About | Command::FullScreen | Command::CloseWindow | Command::ShowWindow | Command::Help);
             assert_eq!(locked.allows(c), always, "{c:?} while locked");
             assert_eq!(home.allows(c), c != Command::SessionList, "{c:?} on Home");
         }

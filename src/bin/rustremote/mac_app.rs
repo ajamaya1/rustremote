@@ -165,8 +165,8 @@ impl App {
             Command::NewSession => self.apply(Action::NewSession(None)),
             Command::NewCredential => self.apply(Action::NewCredential),
             Command::Settings => self.apply(Action::Select(Selection::Settings)),
-            Command::Import => self.transfer.start_import(),
-            Command::Export => self.transfer.start_export(),
+            Command::Import => self.transfer.ask_import(),
+            Command::Export => self.transfer.ask_export(),
             Command::Find => {
                 self.show_tree = true;
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("session-search")));
