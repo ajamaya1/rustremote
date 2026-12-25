@@ -80,6 +80,7 @@ mod tests {
         static kCFBooleanFalse: Ref;
         fn CFNumberCreate(alloc: Ref, kind: isize, v: *const c_void) -> Ref;
         fn CFPreferencesSetAppValue(key: Ref, v: Ref, app: Ref);
+        fn CFPreferencesAppSynchronize(app: Ref) -> u8;
         fn CFRetain(v: Ref) -> Ref;
     }
 
@@ -111,7 +112,14 @@ mod tests {
         };
         let rule = forced(&domain, "MaxAutoLockMinutes");
         // SAFETY: as above.
-        unsafe { CFPreferencesSetAppValue(key.0, std::ptr::null(), app.0) };
+        unsafe {
+            CFPreferencesSetAppValue(key.0, std::ptr::null(), app.0);
+            CFPreferencesAppSynchronize(app.0);
+        }
+        // macOS leaves an empty file behind.
+        if let Some(home) = std::env::var_os("HOME") {
+            let _ = std::fs::remove_file(std::path::Path::new(&home).join(format!("Library/Preferences/{domain}.plist")));
+        }
         assert_eq!(seen, Some(5));
         assert_eq!(rule, None);
     }
