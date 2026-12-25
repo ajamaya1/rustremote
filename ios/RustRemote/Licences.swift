@@ -9,6 +9,9 @@ struct Licences: View {
     var body: some View {
         List {
             Section { ForEach(others) { row($0) } } footer: { Text("This app is built with the work of others. Thank you.") }
+            Section {
+                NavigationLink("Texts for the Tailscale part") { TailscaleLicences() }
+            }
             Section("Packages") { ForEach(packages) { row($0) } }
         }
         .scrollContentBackground(.hidden).background(Look.side)
@@ -35,9 +38,30 @@ struct Licences: View {
             let c = line.split(separator: "|").map { String($0).trimmed.replacingOccurrences(of: "`", with: "") }
             if part.hasPrefix("Also"), c.count >= 3, c[1].hasPrefix("MIT") { // not our own part, nor Apple's
                 others.append(Item(id: n, name: c[0], licence: c[1]))
-            } else if part == "Packages", c.count >= 5 {
+            } else if part.hasPrefix("Packages"), c.count >= 5 {
                 packages.append(Item(id: n, name: "\(c[0]) \(c[1])", licence: c[2], source: URL(string: c[4]).flatMap { $0.scheme == "https" ? $0 : nil }))
             }
+        }
+    }
+}
+
+/// As their owners ask: in full.
+private struct TailscaleLicences: View {
+    @State private var parts: [String] = []
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                ForEach(parts.indices, id: \.self) { Text(parts[$0]).font(.caption).foregroundStyle(Look.ink2).textSelection(.enabled) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(24)
+        }
+        .background(Look.solid)
+        .navigationTitle("Tailscale").navigationBarTitleDisplayMode(.inline)
+        .task {
+            guard let file = Bundle.main.url(forResource: "TailscaleLicences", withExtension: "txt"),
+                  let text = try? String(contentsOf: file, encoding: .utf8) else { return }
+            parts = text.components(separatedBy: "======== ").map(\.trimmed)
         }
     }
 }

@@ -3,6 +3,7 @@
 #   run.sh <device id> <RustRemote.app> <script> <folder for pictures>
 # Commands in the script: see walk.m; and here: shot|name, dark, light, away,
 # pick|name (that file, given in $FILE), turn|side or turn|up,
+# net|... (needs $TAILSCALE_STAND_IN, the address of ios/Tailscale/standin/run),
 # finger (a match on the simulated Touch ID), enroll (turn that on).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -11,7 +12,7 @@ id=com.ajamaya.rustremote
 sim() { xcrun simctl "$@" 2>&1 | grep -v "^Install " || true; }
 export WALK_DIR=${TMPDIR:-/tmp}/rustremote-walk-$device
 rm -rf "$WALK_DIR"; mkdir -p "$WALK_DIR" "$pictures"
-cp "$script" "$WALK_DIR/script"; cp "$here/devices.json" "$WALK_DIR/"; [ -z "${FILE:-}" ] || cp "$FILE" "$WALK_DIR/";  : > "$WALK_DIR/walk.log"
+cp "$script" "$WALK_DIR/script"; [ -z "${FILE:-}" ] || cp "$FILE" "$WALK_DIR/";  : > "$WALK_DIR/walk.log"
 xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.5 -fobjc-arc -dynamiclib -w \
     -framework UIKit -framework Foundation -framework CoreGraphics -o "$WALK_DIR/walk.dylib" "$here/walk.m"
 sim terminate "$device" $id >/dev/null
@@ -19,6 +20,8 @@ sim terminate "$device" $id >/dev/null
 sim install "$device" "$app"
 # In brackets, so that no other app gets the helper too.
 (
+    # Without a made-up Tailscale: nowhere, so never the real one.
+    export SIMCTL_CHILD_TAILSCALE_STAND_IN="${TAILSCALE_STAND_IN:-http://127.0.0.1:9}"
     export SIMCTL_CHILD_WALK_DIR="$WALK_DIR" SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$WALK_DIR/walk.dylib"
     sim launch "$device" $id
 )

@@ -2,6 +2,7 @@
 # Builds the app's small Tailscale device. build-core.sh runs this, in Xcode.
 #   build.sh <iphoneos or iphonesimulator> <folder for libtailnode.a>
 #   build.sh test [go test's options]     runs its tests on this Mac
+#   build.sh licences                     writes ../RustRemote/TailscaleLicences.txt
 # See docs/BUILDING-TAILSCALE.md. Needs, from the environment or from
 # ios/Local.xcconfig:
 #   LIBTAILSCALE_DIR  a clone of Tailscale's library, with the commit below
@@ -35,7 +36,7 @@ tags=${tags#,}
 
 # Taken from the commit itself, so changed files in the clone don't matter. Its
 # go.sum names the exact contents of every other module.
-source() {
+fetch() {
     rm -rf "$1"; mkdir -p "$1"
     git -C "$LIBTAILSCALE_DIR" archive "$commit" | tar -xf - -C "$1"
     mkdir "$1/labcommander"
@@ -51,9 +52,30 @@ clean() {
 if [ "$1" = test ]; then
     shift
     work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-    source "$work/src"; cd "$work/src"
+    fetch "$work/src"; cd "$work/src"
     clean go vet -tags "$tags" ./labcommander/...
     clean go test -tags "$tags" "$@" ./labcommander
+    exit
+fi
+
+if [ "$1" = licences ]; then
+    work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+    fetch "$work/src"; cd "$work/src"
+    clean GOOS=ios GOARCH=arm64 go list -deps -tags "ios,$tags" -f '{{with .Module}}{{.Path}} {{.Version}} {{.Dir}}{{end}}' ./labcommander |
+        sort -u | grep . > "$work/modules"
+    echo "Go $version $GO_DIR" >> "$work/modules"
+    {
+        echo "The part of this app that connects to Tailscale is made with Tailscale's own"
+        echo "library and with the packages below. This app is not made by Tailscale Inc."
+        while read -r name rest; do
+            folder=${rest##* } number=${rest% *}
+            [ "$number" != "$folder" ] || number=$commit # the library itself
+            printf '\n\n======== %s %s\n\n' "$name" "$number"
+            # Every one has to have its licence.
+            cat "$folder/LICENSE"
+        done < "$work/modules"
+    } > "$here/../RustRemote/TailscaleLicences.txt"
+    cut -d' ' -f1,2 "$work/modules"
     exit
 fi
 
@@ -66,7 +88,7 @@ esac
 # Again only when something changed.
 now=$( (echo "$commit $version $sdk ${IPHONEOS_DEPLOYMENT_TARGET:-17.5}"; xcrun --sdk "$sdk" --show-sdk-version; cat "$here"/*.go "$here/build.sh") | shasum -a 256)
 if [ -f "$out/libtailnode.a" ] && [ "$(cat "$work/made-from" 2>/dev/null)" = "$now" ]; then exit 0; fi
-source "$work/src"; cd "$work/src"
+fetch "$work/src"; cd "$work/src"
 clean GOOS=ios GOARCH=arm64 \
     CC="$(xcrun --sdk "$sdk" --find clang) -arch arm64 -isysroot $(xcrun --sdk "$sdk" --show-sdk-path) $least=${IPHONEOS_DEPLOYMENT_TARGET:-17.5}" \
     go build -trimpath -ldflags "-s -w -buildid=" -tags "ios,$tags" -buildmode=c-archive -o "$work/libtailnode.a" ./labcommander

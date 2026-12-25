@@ -1,7 +1,0 @@
-{"devices":[
-{"addresses":["100.64.0.1","fd7a:115c:a1e0::1"],"name":"ipad.example.ts.net","hostname":"iPad","os":"iOS","user":"me@example.com","connectedToControl":true},
-{"addresses":["100.64.0.5"],"name":"studio.example.ts.net","hostname":"Studio","os":"macOS","user":"me@example.com","connectedToControl":true},
-{"addresses":["100.64.0.6"],"name":"office-pc.example.ts.net","hostname":"OFFICE-PC","os":"windows","user":"me@example.com","connectedToControl":true},
-{"addresses":["100.64.0.7"],"name":"nas.example.ts.net","hostname":"nas","os":"linux","user":"me@example.com","connectedToControl":false},
-{"addresses":["100.64.0.8"],"name":"tv.example.ts.net","hostname":"tv","os":"tvOS","user":"me@example.com","connectedToControl":true},
-{"addresses":["100.64.0.9"],"name":"odd.example.ts.net","hostname":"od\u202ed\nname","os":"linux","tags":["tag:x"],"connectedToControl":true}]}
