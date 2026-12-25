@@ -107,21 +107,6 @@ js|innerWidth|375
 shot|365-09-narrow
 narrow|off
 sleep|2
-# A real keyboard: A, C with Ctrl, Tab with Alt, F3 with Alt, Escape, W with Command (which
-# would close the app)
-touch|0.05|0.4|0.57|0.4|0.57
-sleep|1
-js|keys.length = 0; document.body.focus(); 1
-key|4|
-key|6|224
-key|43|226
-key|60|226
-key|41|
-key|6|227
-key|26|227
-sleep|1
-js|keys.join(' ')|KeyA ctrl+ControlLeft ctrl+KeyC alt+AltLeft alt+Tab alt+AltLeft alt+F3 Escape
-shot|365-10-keys
 # The on-screen keyboard pushes the page up instead of covering it
 js|window.tall = innerHeight; 1
 touch|0.05|0.4|0.4|0.4|0.4
@@ -153,10 +138,26 @@ tap|Session
 sleep|1
 tap|Disconnect
 sleep|1.5
+# iPadOS lets go of a closed page at the next event from outside: here, Shift
+key|225|
 stores|0
 tap|Connect
 wait|The site you are on
 js|document.cookie + '.'|.
+sleep|1
+# A real keyboard, on a page just opened: A, C with Ctrl, Tab with Alt, F3 with Alt, Escape, W with Command (which
+# would close the app)
+js|keys.length = 0; document.body.focus(); 1
+key|4|
+key|6|224
+key|43|226
+key|60|226
+key|41|
+key|6|227
+key|26|227
+sleep|1
+js|keys.join(' ')|KeyA ctrl+ControlLeft ctrl+KeyC alt+AltLeft alt+Tab alt+AltLeft alt+F3 Escape
+shot|365-10-keys
 tap|Session
 sleep|1
 tap|Disconnect
@@ -186,6 +187,8 @@ sleep|1.5
 tap|Forget the sign-in
 wait|The saved sign-in is being removed
 tap|OK
+# iPadOS lets go of a closed page at the next event from outside: here, Shift
+key|225|
 stores|0
 tap|Connect
 wait|The site you are on
@@ -203,4 +206,6 @@ sleep|1
 shot|365-14-delete
 tap|Delete
 wait|No sessions yet
+# iPadOS lets go of a closed page at the next event from outside: here, Shift
+key|225|
 stores|0
