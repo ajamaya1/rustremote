@@ -58,6 +58,11 @@ impl Edge {
         self.shown
     }
 
+    #[cfg(test)]
+    pub(super) fn shown(&self) -> bool {
+        self.shown
+    }
+
     /// Full screen has ended.
     pub(super) fn end(&mut self) {
         *self = Self::default();

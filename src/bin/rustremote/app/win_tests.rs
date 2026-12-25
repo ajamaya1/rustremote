@@ -44,6 +44,7 @@ impl eframe::App for Run {
         ctx.request_repaint_after(Duration::from_millis(20));
         if let Some(name) = SHOOT.take() {
             if let Some(img) = self.shot.take() {
+                println!("shot {name} bar {} mouse {:?}", self.app.edge.shown(), MOUSE.get());
                 bmp(self.out.join(format!("{name}.bmp")), &img);
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
@@ -56,7 +57,7 @@ impl eframe::App for Run {
         self.since.get_or_insert_with(Instant::now);
         let Some((name, step)) = self.steps.get_mut(self.at) else { return ctx.send_viewport_cmd(ViewportCommand::Close) };
         if step(&mut self.app, ctx, t) {
-            println!("ok {name}");
+            println!("ok {name} bar {} mouse {:?} t {t}", self.app.edge.shown(), MOUSE.get());
             self.at += 1;
             self.since = None;
         } else if t > 25.0 {
@@ -198,7 +199,7 @@ fn there_and_back(i: usize, pictures: Option<[&'static str; 2]>) -> Vec<Step> {
             }
         }),
         step("the bar goes away", move |a, ctx, t| {
-            t > 4.5 && {
+            t > 4.5 && !a.edge.shown() && {
                 sized.set(inside(a, i));
                 if let Some(r) = sized.get() {
                     println!("   Remote Desktop has {r:?}, asked for {:?}", asked(a, i));
@@ -210,10 +211,10 @@ fn there_and_back(i: usize, pictures: Option<[&'static str; 2]>) -> Vec<Step> {
             }
         }),
         step("and comes back at the edge", move |a, _, t| {
-            if t > 0.5 {
+            if a.edge.shown() {
                 MOUSE.set(Some(Some(20.0)));
             }
-            t > 1.0 && {
+            t > 2.0 && a.edge.shown() && {
                 if let Some(r) = s2.get() {
                     let now = inside(a, i).unwrap();
                     assert!(now[1] > r[1] && now[3] - now[1] == r[3] - r[1] && now[2] - now[0] == r[2] - r[0], "only moved: {now:?}");
