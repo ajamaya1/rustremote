@@ -2,7 +2,7 @@
 # Walks through the app in the simulator and takes pictures.
 #   run.sh <device id> <RustRemote.app> <script> <folder for pictures>
 # Commands in the script: see walk.m; and here: shot|name, dark, light, away,
-# pick|name (that file, given in $FILE), turn|side or turn|up,
+# pick|name (that file, given in $FILE),
 # net|... (needs $TAILSCALE_STAND_IN, the address of ios/Tailscale/standin/run),
 # away|name (names the picture of the app switcher), save|name (an export goes
 # to that file in the walk's folder), face and wrongface (Face ID),

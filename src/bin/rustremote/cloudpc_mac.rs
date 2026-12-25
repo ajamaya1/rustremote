@@ -139,11 +139,6 @@ impl Shared {
     fn is_main(&self, v: &WKWebView) -> bool {
         self.view.borrow().as_ref().is_some_and(|m| std::ptr::eq::<WKWebView>(&***m, v))
     }
-    fn say(&self, text: impl Into<String>) {
-        let text = text.into();
-        self.log(text.clone());
-        *self.notice.borrow_mut() = Some(text);
-    }
 
     /// Sign-in windows go with their tab: on top of it, or out of sight.
     fn show_popups(&self, on: bool) {

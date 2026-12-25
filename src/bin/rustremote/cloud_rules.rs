@@ -12,6 +12,47 @@ pub use rustremote::cloud::*;
 use crate::tabs::TabStatus;
 use crate::theme::{self, Icon};
 
+/// Something a page asks permission for. On a Mac, WebKit only asks about the
+/// microphone and camera; the rest it refuses by itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Wish {
+    Camera,
+    Location,
+    Notifications,
+    /// Saving one file after another.
+    Downloads,
+    /// The page then asks before it reads what was copied here.
+    Clipboard,
+    /// Playing sound by itself: a Cloud PC does.
+    Sound,
+    Other,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Answer {
+    /// As in any browser.
+    Usual,
+    /// Blocked, and the bar says so if there is something to say.
+    No(Option<&'static str>),
+}
+
+/// `tab`: the Cloud PC itself, not a small sign-in window. It may do what it
+/// may in a browser: calls, and files in and out. Edge asks the user first.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn answer(w: Wish, tab: bool) -> Answer {
+    match w {
+        Wish::Camera | Wish::Downloads if tab => Answer::Usual,
+        Wish::Camera => Answer::No(Some(NO_CAMERA)),
+        Wish::Downloads => Answer::No(Some(NO_DOWNLOADS)),
+        Wish::Location => Answer::No(Some(NO_LOCATION)),
+        // Many pages ask for it by themselves: no news.
+        Wish::Notifications | Wish::Other => Answer::No(None),
+        Wish::Clipboard | Wish::Sound => Answer::Usual,
+    }
+}
+
 /// A tab's state, on the window's thread only.
 pub struct Page {
     pub ctx: egui::Context,
@@ -51,6 +92,13 @@ impl Page {
         let excess = l.len().saturating_sub(200);
         l.drain(..excess);
         self.ctx.request_repaint();
+    }
+
+    /// Tells the user why something didn't happen.
+    pub fn say(&self, text: impl Into<String>) {
+        let text = text.into();
+        self.log(text.clone());
+        *self.notice.borrow_mut() = Some(text);
     }
 
     pub fn fail(&self, why: String) {
@@ -117,6 +165,15 @@ pub fn waiting(ui: &egui::Ui, rect: egui::Rect, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_pages_may_use() {
+        for (w, news) in [(Wish::Camera, true), (Wish::Location, true), (Wish::Downloads, true), (Wish::Notifications, false), (Wish::Other, false)] {
+            assert!(matches!(answer(w, false), Answer::No(n) if n.is_some() == news), "{w:?}");
+            assert_eq!(answer(w, true) == Answer::Usual, matches!(w, Wish::Camera | Wish::Downloads), "{w:?}");
+        }
+        assert!([Wish::Clipboard, Wish::Sound].into_iter().all(|w| answer(w, true) == Answer::Usual && answer(w, false) == Answer::Usual));
+    }
 
     #[test]
     fn the_bar_keeps_to_the_real_site() {

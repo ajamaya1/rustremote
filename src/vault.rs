@@ -901,10 +901,11 @@ impl Vault {
     }
 
     fn export_under(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
-        // Some secrets are for this device alone.
-        let travels = |k: &str| (k.starts_with("session:") || k.starts_with("credential:")) && k != rustremote::tailnet::VAULT_KEY;
-        let secrets = self.secrets.iter().filter(|(k, _)| with_passwords && travels(k)).map(|(k, p)| (k.as_str(), p.as_str())).collect();
         let store = Store { settings: Default::default(), ..self.store.clone() };
+        // Some are for this device alone: a KeePass file's password, the iPad's
+        // place in Tailscale.
+        let travels = |k: &str| (k.starts_with("session:") || k.starts_with("credential:")) && k != crate::tailnet::VAULT_KEY;
+        let secrets = self.secrets.iter().filter(|(k, _)| with_passwords && travels(k)).map(|(k, p)| (k.as_str(), p.as_str())).collect();
         let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
         secret_json(&p)
     }

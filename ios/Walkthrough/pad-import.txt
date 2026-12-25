@@ -85,7 +85,6 @@ sleep|1.5
 tap|Done
 sleep|1.5
 shot|import-12-imported
-turn|side
 sleep|2
 shot|import-13-side
 narrow
@@ -93,5 +92,4 @@ sleep|2
 shot|import-14-narrow
 narrow|off
 sleep|1
-turn|up
 sleep|2

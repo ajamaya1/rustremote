@@ -57,10 +57,8 @@ tap|Connect
 wait|Show keyboard
 sleep|3
 shot|connect-04-rdp
-turn|side
 sleep|3
 shot|connect-05-rdp-side
-turn|up
 sleep|2
 tap|Session
 sleep|1
@@ -104,7 +102,6 @@ type|test-login
 tap|Go on
 sleep|3
 shot|connect-08-terminal
-turn|side
 sleep|2
 tap|Show keyboard
 sleep|1.5
@@ -114,7 +111,6 @@ shot|connect-09-side
 insert|big 3
 sleep|4
 shot|connect-10-flood
-turn|up
 sleep|2.5
 hide
 sleep|1.5

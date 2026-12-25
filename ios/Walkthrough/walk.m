@@ -306,13 +306,6 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         if (tries >= 50) return say(@"FAILED: nothing asks where to save");
         return after(0.1, ^{ run(lines, at, tries + 1); });
     }
-    if ([what isEqualToString:@"turn"]) {
-        UIInterfaceOrientationMask m = [arg isEqualToString:@"side"] ? UIInterfaceOrientationMaskLandscapeRight : UIInterfaceOrientationMaskPortrait;
-        for (UIScene *x in UIApplication.sharedApplication.connectedScenes) if ([x isKindOfClass:UIWindowScene.class])
-            [(UIWindowScene *)x requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:m]
-                errorHandler:^(NSError *e) { say([NSString stringWithFormat:@"not turned: %@", e.localizedDescription]); }];
-        return next();
-    }
     // What people do in Tailscale itself: net|online?name=x, see standin/run.
     // net|sign-in and net|cancel are about the page that the app shows.
     if ([what isEqualToString:@"net"]) {

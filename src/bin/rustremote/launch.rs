@@ -195,6 +195,15 @@ pub fn no_console(cmd: &mut Command) {
 #[cfg(not(windows))]
 pub fn no_console(_: &mut Command) {}
 
+/// For tests: a program without a console window. Each window would stay open
+/// in Windows Terminal, unseen, when it is the default one.
+#[cfg(test)]
+pub fn unseen(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(exe);
+    no_console(&mut c);
+    c
+}
+
 fn spawn(mut cmd: Command, stdin_data: Zeroizing<String>, s: &Session) -> Result<Connection> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     no_console(&mut cmd);
@@ -1118,7 +1127,7 @@ mod security_tests {
         if let Some(exe) = find_ssh() {
             s.ssh.extra_args.clear();
             let a = ssh_args(&s, &creds("me", "x"));
-            let o = Command::new(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
+            let o = unseen(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
             let t = String::from_utf8_lossy(&o.stdout).to_lowercase();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             for l in t.lines().filter(|l| l.starts_with("macs ") || l.starts_with("kexalgorithms ") || l.starts_with("hostkeyalgorithms ")) {
@@ -1165,7 +1174,7 @@ mod security_tests {
         let mut s = ssh("h");
         s.ssh.remote_command = "-oUser=intruder".into();
         let a = ssh_args(&s, &creds("me", ""));
-        let o = Command::new(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
+        let o = unseen(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
         let t = String::from_utf8_lossy(&o.stdout).to_lowercase();
         assert!(t.lines().any(|l| l.trim() == "user me"), "{t}");
     }
@@ -1322,14 +1331,14 @@ mod security_tests {
             assert!(ssh_route(&exe, &a, "h").jump);
             let rules = JumpRules::apply(&s.ssh, &mut a, 0).unwrap();
             assert!(ssh_route(&exe, &a, "h").jump, "still through the jump host");
-            let o = Command::new(&exe).args(&a).stdin(Stdio::null()).output().unwrap();
+            let o = unseen(&exe).args(&a).stdin(Stdio::null()).output().unwrap();
             let said = String::from_utf8_lossy(&o.stderr).into_owned();
             let line = said.lines().find(|l| l.contains("Executing proxy command")).unwrap_or_else(|| panic!("{said}")).to_string();
             let file = line.split(" -F ").nth(1).map(|r| r.split(' ').next().unwrap().to_string());
             let mut a = vec!["-G".to_string()];
             a.extend(file.into_iter().flat_map(|f| ["-F".to_string(), f]));
             a.push("127.0.0.1".into());
-            let o = Command::new(&exe).args(&a).stdin(Stdio::null()).output().unwrap();
+            let o = unseen(&exe).args(&a).stdin(Stdio::null()).output().unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             let path = rules.0.clone();
             drop(rules);
@@ -1390,7 +1399,7 @@ mod security_tests {
         let accepted = |s: &Session| {
             let mut a = vec!["-F".to_string(), conf.to_string_lossy().into_owned()];
             a.extend(ssh_args(s, &creds("me", "")));
-            let o = Command::new(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
+            let o = unseen(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             let t = String::from_utf8_lossy(&o.stdout).to_lowercase();
             let line = t.lines().find(|l| l.starts_with("pubkeyaccepted")).unwrap().to_string();
@@ -1423,7 +1432,7 @@ mod security_tests {
             let mut a = vec!["-F".to_string(), "none".into()];
             a.extend(ssh_args(&s, &creds("me", "")));
             add_login_report(&mut a, &s);
-            let o = Command::new(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
+            let o = unseen(&exe).arg("-G").args(&a).stdin(Stdio::null()).output().unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         }
     }
@@ -1462,7 +1471,7 @@ mod security_tests {
             let line = format!("call {}", q("fake.cmd"));
             let script = window_script("t", &line, "1", &q("s.stop"), &q("s.log"), &q("s.start"), Some("a notice"), true).unwrap();
             std::fs::write(d.join("t.cmd"), script).unwrap();
-            let o = Command::new(crate::winsec::system32().join("cmd.exe")).arg("/d").arg("/c").arg(d.join("t.cmd")).stdin(Stdio::null()).output().unwrap();
+            let o = unseen(crate::winsec::system32().join("cmd.exe")).arg("/d").arg("/c").arg(d.join("t.cmd")).stdin(Stdio::null()).output().unwrap();
             let t = String::from_utf8_lossy(&o.stdout).into_owned();
             assert!(started_lately(&d.join("s.start")));
             assert!(t.contains("a notice") && t.contains("SSH ended (exit code 255)") && t.contains(&messages[messages.len() - 1].replace('^', "")), "{t}");

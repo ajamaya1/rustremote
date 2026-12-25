@@ -45,7 +45,6 @@ shot|live-02-zoomed
 touch|0.5|0.6|0.6|0.4|0.45
 sleep|4
 note|sideways
-turn|side
 sleep|5
 shot|live-03-sideways
 note|narrow, as beside another app
@@ -53,7 +52,6 @@ narrow
 sleep|5
 shot|live-04-narrow
 narrow|off
-turn|up
 sleep|3
 note|low battery: 30 at most
 battery|low

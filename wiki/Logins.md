@@ -25,6 +25,10 @@ In a session this shows as **Same as the folder (name)**. Move the session to an
 
 Right-click a session → **Connect with** → a saved login, or **Another login…**. The session itself doesn't change. (With no saved logins yet, this is called **Connect as…**.)
 
+## Use 1Password or KeePass
+
+A saved login can take its password from your password manager instead: see [Password managers](Password-managers).
+
 ## Saved passwords
 
 You never have to save one: leave **Password** empty and you're asked when you connect.

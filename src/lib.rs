@@ -40,6 +40,7 @@ pub mod cloud;
 pub mod connect;
 pub mod decode;
 pub mod ffi;
+pub mod fill;
 pub mod harden;
 pub mod hp;
 pub mod keys;
@@ -52,6 +53,7 @@ pub mod net;
 pub mod osc_cap;
 pub mod passkey;
 pub mod prompt;
+pub mod pw;
 #[cfg(not(windows))]
 pub mod rdp_core;
 pub mod remote;

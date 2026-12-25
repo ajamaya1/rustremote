@@ -15,7 +15,7 @@ pub const NO_DOWNLOADS: &str = "A download was blocked: files can't be saved fro
 pub const NO_UPLOADS: &str = "Files can't be sent from this tab.";
 pub const NO_CAMERA: &str = "The microphone and camera can't be used in this tab.";
 pub const NO_LOCATION: &str = "Your location can't be used in this tab.";
-const NOT_ENCRYPTED: &str = "Blocked a page that isn't encrypted (https).";
+pub const NOT_ENCRYPTED: &str = "Blocked a page that isn't encrypted (https).";
 pub const WINDOW_NOT_ENCRYPTED: &str = "Blocked a window that isn't encrypted (https).";
 
 /// Only encrypted pages may open in the tab.

@@ -16,8 +16,9 @@ use eframe::egui::{self, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportI
 
 use super::{address, App, OpenTab, SHORT};
 use crate::store::{Protocol, Session};
-use crate::tabs::{no_more_turns, take_turn, TabHost, TabSession, TabStatus, BEAT};
+use crate::tabs::{no_more_turns, take_turn, TabHost, TabSession, TabStatus, BEAT, NOT_CONNECTED};
 use crate::theme::{self, Button, Icon, Kind, NAME};
+use rustremote::fill::{Fill, Target};
 
 /// A window not drawn for this long is minimised or fully covered.
 const UNSEEN: Duration = Duration::from_millis(1500);
@@ -40,6 +41,8 @@ enum Ask {
     BackToTab,
     Reconnect,
     ReconnectAs,
+    /// The box to pick a login opens in the main window.
+    Fill,
     MainWindow,
 }
 
@@ -70,6 +73,8 @@ struct Own {
     drawn: Instant,
     /// The look its title bar was last told about.
     look: Option<egui::ThemePreference>,
+    /// The bar at the top edge in full screen.
+    edge: super::full_screen::Edge,
     #[cfg(windows)]
     hwnd: isize,
 }
@@ -99,6 +104,10 @@ fn find(id: ViewportId) -> Option<Rc<RefCell<Own>>> {
 /// Input in a session's window since the last call, and how long ago.
 pub(super) fn last_used() -> Option<Duration> {
     WINDOWS.with_borrow_mut(|w| w.used.take()).map(|t| t.elapsed())
+}
+
+fn can_fill() -> bool {
+    !rustremote::policy::get().no_password_managers
 }
 
 /// The session's window that has the keyboard, for the Mac's menu bar.
@@ -141,6 +150,12 @@ impl TabSession for InWindow {
         if let Some(t) = &mut self.1.borrow_mut().inner {
             t.disconnect();
         }
+    }
+    fn fill_target(&mut self) -> Result<Target, String> {
+        self.1.borrow_mut().inner.as_mut().map_or(Err(NOT_CONNECTED.into()), |t| t.fill_target())
+    }
+    fn type_login(&mut self, fill: Fill, link: u64) -> Result<(), String> {
+        self.1.borrow_mut().inner.as_mut().map_or(Err(NOT_CONNECTED.into()), |t| t.type_login(fill, link))
     }
     fn note(&self) -> Option<&'static str> {
         self.with(|t| t.note()).flatten()
@@ -227,6 +242,8 @@ fn on_a_screen(_: &Place) -> bool {
 impl Drop for Own {
     fn drop(&mut self) {
         no_more_turns(self.id);
+        #[cfg(windows)]
+        crate::winkeys::forget(self.hwnd);
     }
 }
 
@@ -280,14 +297,16 @@ impl Own {
 
     /// Its Win32 handle, for the pointer shape. egui doesn't tell.
     #[cfg(windows)]
-    fn handle(&mut self, i: &ViewportInfo, ppp: f32) -> isize {
+    fn handle(&mut self, ctx: &egui::Context, i: &ViewportInfo) -> isize {
+        let ppp = ctx.pixels_per_point();
         if let (0, Some(inner), Some(title)) = (self.hwnd, i.inner_rect, &i.title) {
             self.hwnd = window_at((inner.min.to_vec2() * ppp).to_pos2(), inner.size() * ppp, title);
+            crate::winkeys::watch(self.hwnd, ctx);
         }
         self.hwnd
     }
     #[cfg(not(windows))]
-    fn handle(&mut self, _: &ViewportInfo, _: f32) -> isize {
+    fn handle(&mut self, _: &egui::Context, _: &ViewportInfo) -> isize {
         0
     }
 
@@ -305,6 +324,9 @@ impl Own {
             let name = if full { "Exit full screen" } else { "Full screen" };
             if (full || !ended) && ui.add(Button::new(Kind::Quiet, name).icon(if full { Icon::Window } else { Icon::Full })).clicked() {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+            }
+            if *status == TabStatus::Connected && can_fill() && super::logins::fill_button(ui) {
+                self.ask = Some(Ask::Fill);
             }
             if ended {
                 if theme::button(ui, Kind::Quiet, "Reconnect as…").on_hover_text("Type the user name and password again").clicked() {
@@ -375,10 +397,33 @@ pub(super) fn draw(ctx: &egui::Context, id: ViewportId) {
     theme::title_bar(ctx, &mut own.look);
     let t = theme::of(ctx);
     let Some(mut inner) = own.inner.take() else { return };
-    if crate::vault::is_unlocked() {
-        let host = TabHost { parent_hwnd: own.handle(&info, ctx.pixels_per_point()), pixels_per_point: ctx.pixels_per_point() };
+    let (window, unlocked) = (own.handle(ctx, &info), crate::vault::is_unlocked());
+    #[cfg(windows)]
+    {
+        crate::wincover::set(window, !unlocked, t.locked);
+        if info.fullscreen == Some(false) {
+            super::full_screen::refit(window);
+        }
+    }
+    if unlocked {
+        if can_fill() && super::logins::shortcut(ctx) {
+            own.ask = Some(Ask::Fill);
+        }
+        let full = if info.fullscreen != Some(true) {
+            own.edge.end();
+            None
+        } else if theme::mac_skin() {
+            None // the bar stays
+        } else {
+            let running = matches!(inner.status(), TabStatus::Connected | TabStatus::Reconnecting(_));
+            Some(own.edge.full(ctx, window, 78.0, !running))
+        };
+        let host = TabHost { parent_hwnd: window, pixels_per_point: ctx.pixels_per_point(), full };
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.page)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            if !host.tools() {
+                return inner.ui(ui, &host);
+            }
             let (status, note) = (inner.status(), inner.note());
             let edge = egui::Margin { left: 16, right: 8, top: 4, bottom: 4 };
             egui::Frame::new().inner_margin(edge).show(ui, |ui| own.bar(ui, &status, note, info.fullscreen == Some(true)));
@@ -428,6 +473,10 @@ impl App {
                 // The rest needs what is in the vault.
                 Some(_) if !self.gate.is_unlocked() => {}
                 Some(Ask::BackToTab) => self.back_to_tab(i),
+                Some(Ask::Fill) => {
+                    self.raise_main();
+                    self.toggle_fill(i);
+                }
                 Some(a) => {
                     if a == Ask::ReconnectAs {
                         self.reconnect_tab(i, true);
@@ -471,6 +520,29 @@ impl App {
         match self.tabs.get(i).and_then(|t| t.inner.window()) {
             Some(id) => self.raise(id),
             None => self.active_tab = Some(i),
+        }
+    }
+
+    /// The app's own keys, pressed in a session's window.
+    #[cfg(windows)]
+    pub(super) fn own_window_keys(&mut self, ctx: &egui::Context) {
+        use crate::winkeys::{take, AppKey};
+        for id in self.tabs.iter().filter_map(|t| t.inner.window()).collect::<Vec<_>>() {
+            let Some(window) = find(id).map(|o| o.borrow().hwnd) else { continue };
+            for k in take(window) {
+                let full = ctx.input_for(id, |i| i.viewport().fullscreen) == Some(true);
+                match k {
+                    AppKey::FullScreen if full || self.gate.is_unlocked() => ctx.send_viewport_cmd_to(id, ViewportCommand::Fullscreen(!full)),
+                    AppKey::Home => self.raise_main(),
+                    AppKey::Fill if self.gate.is_unlocked() => {
+                        self.raise_main();
+                        if let Some(i) = self.tabs.iter().position(|t| t.inner.window() == Some(id)) {
+                            self.toggle_fill(i);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -525,6 +597,7 @@ impl App {
                 placing: PLACING,
                 drawn: Instant::now(),
                 look: None,
+                edge: Default::default(),
                 #[cfg(windows)]
                 hwnd: 0,
             }));

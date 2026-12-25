@@ -797,5 +797,10 @@ fn with_real_windows() {
     println!("all steps done");
 }
 
+/// The whole app in a real window on Windows.
+#[cfg(windows)]
+#[path = "win_tests.rs"]
+mod on_windows;
+
 #[path = "more_window_tests.rs"]
 mod more;

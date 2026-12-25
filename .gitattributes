@@ -1,3 +1,6 @@
 # Shell scripts must keep Unix line endings, or they fail on a Mac.
 *.sh text eol=lf
 ios/Walkthrough/** text eol=lf
+# Made-up test files, byte for byte.
+tests/data/keepass/*.kdbx binary
+tests/data/keepass/*.keyfile binary
