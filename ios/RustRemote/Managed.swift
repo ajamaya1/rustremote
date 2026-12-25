@@ -34,7 +34,7 @@ final class Managed {
     func read() -> Bool {
         let json = Self.json(UserDefaults.standard.object(forKey: "com.apple.configuration.managed"))
         guard let new = try? Core.decode(Rules.self, Core.take(Core.with(json) { rr_policy_set($0) })) else { return false }
-        current = new
+        if new.changed { current = new }
         return new.changed
     }
 
