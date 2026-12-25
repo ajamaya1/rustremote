@@ -1,0 +1,58 @@
+wait|Make your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Make vault
+wait|Not now
+tap|Not now
+wait|No sessions yet
+tap|New session
+wait|Cancel
+tap|Mac mini
+type|Office PC
+tap|Name or address
+type|127.0.0.1
+hide
+sleep|0.6
+tap|Type
+sleep|1
+tap|Windows (RDP)
+sleep|1
+tap|Folder
+sleep|1
+tap|New folder
+sleep|1
+type|Work
+tap|Add
+sleep|1
+tap|More
+sleep|0.6
+tap|Port
+sleep|0.4
+delete|4
+type|3399
+hide
+sleep|0.5
+shot|more-phone-01-new
+tap|Save
+sleep|1.5
+tap|Duplicate
+sleep|1.5
+shot|more-phone-02-copy
+tap|Sessions
+sleep|1.5
+shot|more-phone-03-list
+tap|Search
+sleep|1
+type|copy
+sleep|1
+shot|more-phone-04-search
+tap|Office PC copy
+sleep|1.5
+tap|Delete
+sleep|1
+shot|more-phone-05-delete
+tap|Delete
+sleep|1.5
+shot|more-phone-06-deleted
