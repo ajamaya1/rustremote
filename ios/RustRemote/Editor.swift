@@ -118,14 +118,14 @@ struct Fields: View {
         VStack(spacing: 10) {
             line("Name") { TextField("Name", text: $session.name, prompt: Text(session.host.isEmpty ? "Mac mini" : session.host)).softField() }
             line("Type") {
-                choice(session.protocol.name) {
+                choice("Type", session.protocol.name) {
                     Picker("Type", selection: $session.protocol) { ForEach(Kind.allCases, id: \.self) { Text($0.name).tag($0) } }
                 }
                 .onChange(of: session.protocol) { old, new in if session.port == old.port { session.port = new.port } }
             }
             if !session.protocol.works { note("\(session.protocol.missing) You can save it, and use it on your computer.") }
             line("Folder") {
-                choice(session.group.isEmpty ? "None" : session.group) {
+                choice("Folder", session.group.isEmpty ? "None" : session.group) {
                     Picker("Folder", selection: $session.group) {
                         Text("None").tag("")
                         ForEach(folders, id: \.self) { Text($0).tag($0) }
@@ -138,7 +138,7 @@ struct Fields: View {
                 note("That looks like an address on the open internet. VNC is not encrypted, so use Tailscale or another VPN.")
             }
             line("Login") {
-                choice(model.logins.first { $0.id == session.credentialId }?.name ?? "Its own") {
+                choice("Login", model.logins.first { $0.id == session.credentialId }?.name ?? "Its own") {
                     Picker("Login", selection: $session.credentialId) {
                         Text("Its own").tag(String?.none)
                         ForEach(model.logins) { Text($0.name).tag(Optional($0.id)) }
@@ -261,7 +261,7 @@ struct Fields: View {
         Text(text).font(.footnote).foregroundStyle(Look.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 104)
     }
 
-    private func choice(_ now: String, @ViewBuilder _ items: () -> some View) -> some View {
+    private func choice(_ name: String, _ now: String, @ViewBuilder _ items: () -> some View) -> some View {
         Menu(content: items) {
             HStack {
                 Text(now).foregroundStyle(Look.ink).lineLimit(1)
@@ -270,6 +270,7 @@ struct Fields: View {
             }
             .softField().contentShape(.rect)
         }
+        .accessibilityLabel(name).accessibilityValue(now)
     }
 
     private func option(_ name: String, _ why: String?, _ on: Binding<Bool>) -> some View {
