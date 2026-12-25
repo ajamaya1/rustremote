@@ -10,7 +10,7 @@ The iPad app is still in TestFlight testing.
 | Move a session to its own window | VNC and SSH | RDP, VNC and SSH | No |
 | Open sessions in other programs | Yes | No | No |
 | Live video from a Mac | Yes, with a suitable graphics card or HEVC Video Extensions | Yes, with Apple silicon | Where the iPad can show it |
-| Windows 365 | Yes | Yes, without passkeys, microphone, camera and files | No |
+| Windows 365 | Yes | Yes, without passkeys, microphone, camera and files | Like the Mac |
 | Use all monitors (RDP) | Yes | No | No |
 | Quick connect | Yes | Yes | No |
 | Shared logins | Yes | Yes | Yes |

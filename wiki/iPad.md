@@ -1,7 +1,7 @@
 <!-- pending: branch ipad -->
 # iPad app
 
-LabCommander on your iPad connects to your computers with VNC, RDP and SSH.
+LabCommander on your iPad connects to your computers with VNC, RDP and SSH, and opens your [Windows 365](Windows-365) Cloud PC.
 
 **It is in TestFlight testing**, so there is no public download yet. It needs iPadOS 17.5 or newer, and is for iPad only.
 

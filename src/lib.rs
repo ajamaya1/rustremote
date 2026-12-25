@@ -20,6 +20,7 @@ pub fn quit_question(open: usize) -> Option<(String, String)> {
 }
 
 pub mod audit;
+pub mod cloud;
 pub mod connect;
 pub mod decode;
 pub mod ffi;

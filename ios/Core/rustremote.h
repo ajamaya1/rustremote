@@ -122,4 +122,18 @@ void rr_screen_close(uint64_t screen);
 
 bool rr_host_is_private(RrStr host);
 
+// Windows 365: the app shows the page, the core says what it may do. An
+// RR_ERROR from the first three is a "no", with the text to show.
+enum { RR_USES_CAMERA = 0, RR_USES_LOCATION = 1, RR_USES_FILES = 2 };
+RrReply rr_cloud_may_open(RrStr url, bool main, bool download);
+RrReply rr_cloud_may_show(bool can_show, RrStr disposition);
+RrReply rr_cloud_window(RrStr url, bool sized);
+RrBytes rr_cloud_refusal(int32_t what);
+RrBytes rr_cloud_host(RrStr url);
+RrReply rr_cloud_open(RrStr json);
+RrReply rr_cloud_state(RrStr id);
+RrReply rr_cloud_forget(RrStr id);
+RrReply rr_cloud_to_wipe(void);
+RrReply rr_cloud_wiped(RrStr key);
+
 #endif

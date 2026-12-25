@@ -177,18 +177,18 @@ fn pages() {
     pump("http is blocked", 10, || notice().contains("https"));
     t.sh.notice.take();
     js(&v, "document.getElementById('d').click(); ''");
-    pump("a download is blocked", 10, || notice() == NO_DOWNLOADS);
+    pump("a download is blocked", 10, || notice() == rules::NO_DOWNLOADS);
     t.sh.notice.take();
     js(&v, "location.href = 'ms-settings:'; ''");
     pump("another program is blocked", 10, || notice().contains("https"));
     t.sh.notice.take();
     js(&v, "f = document.createElement('iframe'); f.src = 'data:application/zip,x'; document.body.append(f); ''");
-    pump("a file inside a page is blocked", 10, || notice() == NO_DOWNLOADS);
+    pump("a file inside a page is blocked", 10, || notice() == rules::NO_DOWNLOADS);
     let url = NSURL::URLWithString(&NSString::from_str("https://one.rustremote.test/file")).unwrap();
     for (header, yes) in [("Attachment; filename=x.html", true), ("inline", false)] {
         let headers = NSDictionary::from_slices(&[&*NSString::from_str("content-disposition")], &[&*NSString::from_str(header)]);
         let r = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(NSHTTPURLResponse::alloc(), &url, 200, None, Some(&headers)).unwrap();
-        assert_eq!(is_attachment(&r), yes, "{header}");
+        assert_eq!(rules::may_show(true, &disposition(&r)).is_err(), yes, "{header}");
     }
     settle();
     assert_eq!(js(&v, "document.querySelector('p').textContent"), "hello", "still the same page");

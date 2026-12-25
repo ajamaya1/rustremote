@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Stands in for Microsoft's page in the walkthrough, and tries what a page must not do. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Stand-in</title>
+<style>
+  body { margin: 0; font: 20px -apple-system; background: #e8edf2; color: #1a1b1f }
+  main { padding: 28px }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 14px 28px; background: #2f4256; color: #fff }
+  input { font: inherit; padding: 8px }
+  #pad { width: 300px; height: 90px; background: #cfd8e1; margin: 16px 0 }
+</style>
+<main>
+  <h1>Your Cloud PCs</h1>
+  <p>Not Microsoft: a made-up page at $URL</p>
+  <p id="say">hello</p>
+  <p><input id="text" placeholder="Type here"> <input id="file" type="file"> <input id="shot" type="file" accept="image/*" capture></p>
+  <div id="pad">Touch here</div>
+  <img id="picture" alt="A picture" width="120" height="90" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='90'><rect width='120' height='90' fill='teal'/></svg>">
+  <a id="plain" href="http://plain.rustremote.test/">not encrypted</a>
+  <a id="save" download="x.txt" href="data:text/plain,x">a file</a>
+  <a id="tab" target="_blank" href="https://two.rustremote.test/">a new tab</a>
+</main>
+<div id="bar">The bottom of the page. <span id="size"></span></div>
+<script>
+  const $ = id => document.getElementById(id)
+  window.r = {}, window.keys = [], window.taps = [], window.sizes = 0
+  const size = () => { $('size').textContent = innerWidth + ' x ' + innerHeight; sizes++ }
+  addEventListener('resize', size); size()
+  addEventListener('keydown', e => keys.push([e.ctrlKey && 'ctrl', e.altKey && 'alt', e.metaKey && 'cmd', e.shiftKey && 'shift', e.code].filter(Boolean).join('+')))
+  for (const t of ['pointerdown', 'contextmenu', 'dblclick']) $('pad').addEventListener(t, e => taps.push(t + ':' + (e.pointerType || e.button)))
+  const note = (what, p) => p.then(() => r[what] = 'allowed', e => r[what] = 'no: ' + e.name)
+  window.tries = {
+    camera: () => note('camera', navigator.mediaDevices.getUserMedia({ video: true })),
+    sound: () => note('sound', navigator.mediaDevices.getUserMedia({ audio: true })),
+    place: () => navigator.geolocation.getCurrentPosition(() => r.place = 'allowed', e => r.place = 'no: ' + e.code),
+    passkey: () => note('passkey', navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: location.hostname, userVerification: 'required' } })),
+    hasPasskeys: () => PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(y => r.hasPasskeys = String(y)),
+    share: () => { const f = document.createElement('iframe'); document.body.append(f); return [typeof navigator.share, typeof f.contentWindow.navigator.share].join() },
+    frame: src => { const f = document.createElement('iframe'); f.src = src; document.body.append(f) },
+    popup: url => { window.p = window.open(url, 'signin', 'width=420,height=360'); r.popup = String(window.p && window.p.opener === window) },
+    has: () => [typeof VideoDecoder, typeof WebAssembly, typeof AudioContext, typeof RTCPeerConnection, String(!!document.createElement('canvas').getContext('webgl2')), typeof navigator.serviceWorker].join()
+  }
+</script>

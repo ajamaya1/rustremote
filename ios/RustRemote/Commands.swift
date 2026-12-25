@@ -22,7 +22,7 @@ enum CommandAsk: Identifiable {
 
 extension Model {
     /// Connected, or busy connecting.
-    func isLive(_ id: String) -> Bool { connections[id].map { $0.state.status != .closed } ?? false }
+    func isLive(_ id: String) -> Bool { status(id).map { $0 != .closed } ?? false }
 
     /// The folders there are.
     var folderNames: [String] {
@@ -94,14 +94,14 @@ struct SessionMenu: View {
     @Binding var deleting: Session?
 
     var body: some View {
-        let live = model.isLive(session.id), open = model.connections[session.id] != nil
+        let live = model.isLive(session.id), open = model.status(session.id) != nil
         if live { Button("Disconnect", systemImage: "stop") { model.disconnect(session.id) } }
         if open {
             Button("Reconnect", systemImage: "arrow.clockwise") { model.reconnect(session) }
         } else {
             Button("Connect", systemImage: "play") { model.connect(session) }
         }
-        if session.protocol.works { LoginChoices(session: session, verb: open ? "Reconnect" : "Connect") }
+        if session.protocol != .cloud { LoginChoices(session: session, verb: open ? "Reconnect" : "Connect") }
         if session.isSaved {
             Divider()
             Button("Edit", systemImage: "slider.horizontal.3") {
@@ -177,11 +177,11 @@ struct ListShortcuts: View {
             Button("Settings", action: settings).keyboardShortcut(",")
             Button("Lock") { model.lockNow() }.keyboardShortcut("l")
             if let s = chosen, s.isSaved {
-                Button("Edit") { if model.connections[s.id] != nil { model.ask = .edit(s) } }.keyboardShortcut("e")
+                Button("Edit") { if model.status(s.id) != nil { model.ask = .edit(s) } }.keyboardShortcut("e")
                 Button("Duplicate") { model.duplicate(s) }.keyboardShortcut("d")
             }
         }
-        .disabled(model.selection.map { model.connections[$0] != nil } ?? false)
+        .disabled(model.selection.map { model.status($0) != nil } ?? false)
         .opacity(0).accessibilityHidden(true).allowsHitTesting(false)
     }
 }

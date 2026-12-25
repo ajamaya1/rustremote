@@ -19,7 +19,8 @@ final class Scene: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
-        let w = UIWindow(windowScene: scene)
+        let w = WatchedWindow(windowScene: scene)
+        w.used = { [model] in model.lastTouch = Date() }
         // Not SwiftUI's own root: only this one lets a session capture the mouse.
         w.rootViewController = SessionHostingController(rootView: Root().environment(model).tint(Look.accentInk))
         w.addGestureRecognizer(TouchWatch { [model] in model.lastTouch = Date() })

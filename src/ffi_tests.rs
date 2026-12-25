@@ -508,7 +508,60 @@ fn an_old_login_is_only_sent_when_allowed() {
     rr_screen_close(n);
 }
 
-/// The header is written by hand: same names, same number of arguments, same codes.
+/// The same answers the desktop gets, and a sign-in that is kept, wiped or
+/// neither, in the order the app goes through it.
+#[test]
+fn windows_365_follows_the_desktops_rules() {
+    use web::*;
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let open = |url: &str, main, download| take(unsafe { rr_cloud_may_open(s(url), main, download) });
+    assert_eq!(open("https://login.microsoftonline.com/", true, false).0, RR_OK);
+    let (code, why) = open("http://windows.cloud.microsoft/", true, false);
+    assert!(code == RR_ERROR && why.contains("https"), "{why}");
+    let (code, why) = open("https://x.example/a.zip", true, true);
+    assert!(code == RR_ERROR && why.contains("this session") && !why.contains("tab"), "{why}");
+    assert_eq!(take(unsafe { rr_cloud_may_show(true, NONE) }).0, RR_OK);
+    assert_eq!(take(unsafe { rr_cloud_may_show(true, s("attachment; filename=x")) }).0, RR_ERROR);
+    let window = |url: &str, sized| take(unsafe { rr_cloud_window(s(url), sized) });
+    assert_eq!(window("https://x.example/", true), (RR_OK, "true".into()));
+    assert_eq!(window("https://x.example/", false), (RR_OK, "false".into()));
+    assert_eq!(window("msauth://x", true).0, RR_ERROR);
+    let words = |b: RrBytes| take(RrReply { status: 0, body: b }).1;
+    assert_eq!(words(unsafe { rr_cloud_host(s("https://a.example@b.example/x")) }), "b.example");
+    for (what, word) in [(RR_USES_CAMERA, "camera"), (RR_USES_LOCATION, "location"), (RR_USES_FILES, "Files")] {
+        assert!(words(rr_cloud_refusal(what)).contains(word));
+    }
+
+    let start = |id: &str| ok(unsafe { rr_cloud_open(s(&json!({ "id": id }).to_string())) });
+    let state = |id: &str| ok(unsafe { rr_cloud_state(s(id)) });
+    let to_wipe = || ok(rr_cloud_to_wipe()).as_array().unwrap().len();
+    // A session from the desktop, with a field the iPad doesn't show.
+    let made = r#"{"name":"Work","protocol":"CloudPc","cloud":{"stay_signed_in":true,"windows_account":true}}"#;
+    let id = ok(unsafe { rr_session_save(s(made), NONE) })["id"].as_str().unwrap().to_string();
+    assert_eq!(start("nobody")["private"], true, "never keeps what isn't saved");
+    let first = start(&id);
+    assert!(first["private"] == false && first["wiping"] == false && state(&id)["kept"] == true);
+    ok(unsafe { rr_cloud_forget(s(&id)) });
+    assert!(start(&id)["wiping"] == true && state(&id)["wiping"] == true && to_wipe() == 1);
+    ok(unsafe { rr_cloud_wiped(s(first["key"].as_str().unwrap())) });
+    assert!(state(&id)["kept"] == false && to_wipe() == 0);
+    // Switched to "sign in each time": the kept one goes.
+    assert_eq!(start(&id)["store"], first["store"]);
+    ok(unsafe { rr_session_save(s(&json!({ "id": id, "cloud": { "stay_signed_in": false } }).to_string()), NONE) });
+    assert!(start(&id)["private"] == true && to_wipe() == 1);
+    assert_eq!(ok(rr_sessions())["sessions"][0]["cloud"]["windows_account"], true);
+    ok(unsafe { rr_cloud_wiped(s(&id)) });
+    // Deleted: the same.
+    ok(unsafe { rr_session_save(s(&json!({ "id": id, "cloud": { "stay_signed_in": true } }).to_string()), NONE) });
+    start(&id);
+    ok(unsafe { rr_session_delete(s(&id)) });
+    assert_eq!(ok(rr_cloud_to_wipe())[0]["store"], first["store"]);
+    rr_vault_lock();
+    assert_eq!(take(unsafe { rr_cloud_open(s(&json!({ "id": id }).to_string())) }).0, RR_LOCKED);
+    assert_eq!(to_wipe(), 1, "also while locked");
+}
+
 #[test]
 fn a_private_key_is_kept_and_goes_with_its_session() {
     let _h = home();
@@ -527,10 +580,11 @@ fn a_private_key_is_kept_and_goes_with_its_session() {
     assert!(!vault::with(|v| v.has_secret(&key_name(&id))).unwrap());
 }
 
+/// The header is written by hand: same names, same number of arguments, same codes.
 #[test]
 fn the_header_matches() {
     let header = include_str!("../ios/Core/rustremote.h");
-    let code = concat!(include_str!("ffi.rs"), include_str!("ffi_editor.rs"), include_str!("ffi_vault.rs"));
+    let code = concat!(include_str!("ffi.rs"), include_str!("ffi_cloud.rs"), include_str!("ffi_editor.rs"), include_str!("ffi_vault.rs"));
     let args = |t: &str| if t.trim().is_empty() || t.trim() == "void" { 0 } else { t.matches(',').count() + 1 };
     let calls = |t: &str, start: &str| -> std::collections::BTreeMap<String, usize> {
         t.split(start)

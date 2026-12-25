@@ -522,7 +522,7 @@ fn delete_saved(key: &str) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Deletes a session with its password.
+/// Deletes a session with its password. Look at `rr_cloud_to_wipe` afterwards.
 ///
 /// # Safety
 /// The text is readable during the call.
@@ -535,6 +535,7 @@ pub unsafe extern "C" fn rr_session_delete(id: RrStr) -> RrReply {
             Ok(())
         })?;
         audit::log("session.deleted", &format!("session={}", if good_id(&id) { &id } else { "other" }));
+        web::forget(&id); // its Windows 365 sign-in
         delete_saved(&key_name(&id))?;
         delete_saved(&secrets::session_key(&id))?;
         Ok(Value::Null)
@@ -1620,6 +1621,8 @@ pub unsafe extern "C" fn rr_host_is_private(host: RrStr) -> bool {
 #[path = "ffi_editor.rs"]
 mod editor;
 pub use editor::rr_editor;
+#[path = "ffi_cloud.rs"]
+mod web; // Windows 365
 
 #[cfg(test)]
 #[path = "ffi_tests.rs"]

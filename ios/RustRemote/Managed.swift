@@ -45,7 +45,7 @@ final class Managed {
                 MainActor.assumeIsolated {
                     guard Managed.shared.read(), let model else { return }
                     // What is open was made under the old rules.
-                    let open = Array(model.connections.keys)
+                    let open = Array(model.connections.keys) + model.cloud.ids
                     open.forEach(model.disconnect)
                     model.refresh()
                     if !open.isEmpty { model.message = "Your organization's rules changed, so open connections were closed." }
