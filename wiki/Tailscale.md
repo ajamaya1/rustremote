@@ -1,18 +1,28 @@
 # Tailscale
 
-[Tailscale](https://tailscale.com) is a private network between your own devices, so you can reach your computers from anywhere. RustRemote doesn't include it.
+[Tailscale](https://tailscale.com) is a private network between your own devices, so you can reach your computers from anywhere. It is not part of LabCommander.
 
 ## Use it
 
 1. Install Tailscale on both computers and sign in.
-2. Open RustRemote. A **🌐 Tailscale** section appears in the list on the left.
-3. Double-click a computer to connect.
+2. Open LabCommander. **Tailscale** appears in the list on the left.
+3. Double-click a computer.
 
-RustRemote picks the method: Screen Sharing for Macs, Remote Desktop for Windows, SSH for Linux. The computer still needs that feature turned on. Phones and TVs aren't listed.
+Macs open with Screen Sharing, Windows PCs with Remote Desktop, Linux with SSH. That feature must be on, on the other computer. Phones and TVs aren't listed.
 
-- If you already saved a session for **your own** computer under its Tailscale name or address, its login is used.
-- Right-click → **Save as session** to keep it.
-- **Turn on** appears if Tailscale is off.
-- "Open the Tailscale app and sign in" means you need to sign in there.
+- A saved session for **your own** computer lends its login.
+- Right-click → **Save as session** to keep one.
+- Nothing from Tailscale is stored. The app asks the Tailscale program on your computer.
 
-Nothing from Tailscale is stored; RustRemote just asks the Tailscale program on your computer.
+The [iPad app](iPad#tailscale) links Tailscale in another way.
+
+## If it doesn't work
+
+| You see | Do this |
+|---|---|
+| Nothing under **Tailscale** | Install the Tailscale app |
+| **Tailscale is off on this computer.** | Click **Turn on** |
+| **Open the Tailscale app and sign in…** | Sign in there |
+| **Tailscale isn't answering…** | Restart the Tailscale app |
+| **No other computers yet.** | Add your other devices to Tailscale |
+| A computer says **Offline** | Wake it, and check Tailscale is on there |
