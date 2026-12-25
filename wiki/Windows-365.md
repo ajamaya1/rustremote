@@ -5,7 +5,7 @@ Use your work Cloud PC: Microsoft's Windows 365 page opens in a tab.
 ## Set it up
 
 1. **New session** → **Windows 365**.
-2. To stay signed in, turn on **Stay signed in on this PC** (Mac: **on this Mac**, needs macOS 14 or newer). Otherwise you sign in each time and nothing is kept.
+2. To stay signed in, turn on **Stay signed in on this computer** (a Mac needs macOS 14 or newer). Otherwise you sign in each time and nothing is kept.
 3. On Windows you can also turn on **Use my Windows account**.
 4. Click **Connect** and sign in.
 
@@ -13,7 +13,7 @@ A kept sign-in is stored by Microsoft Edge (Mac: by macOS), **outside** the vaul
 
 ## In the tab
 
-**Back**, **Load the page again** and **My Cloud PCs**. The site you're on is always shown.
+**Back**, **Load the page again** and **My Cloud PCs**. The site you're on is always shown. If signing in opens an extra window, it is hidden when you switch tabs or the vault locks.
 
 ## Not on a Mac
 

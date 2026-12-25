@@ -9,7 +9,7 @@
 **Everyday use**
 - [Sessions and folders](Sessions-and-folders)
 - [Windows for sessions](Own-windows)
-- [Credentials](Credentials)
+- [Logins](Logins)
 - [The vault](The-vault)
 
 **Connecting**
@@ -30,6 +30,7 @@
 **Looking after it**
 - [Mac menus and quitting](Mac-menus-and-quitting)
 - [Updates](Updates)
+- [New name](New-name)
 - [Import and export](Import-and-export)
 - [Group policy](Group-policy)
 - [Security](Security)

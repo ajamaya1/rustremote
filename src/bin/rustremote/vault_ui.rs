@@ -81,7 +81,8 @@ fn open_typed(dir: &std::path::Path, typed: &str, code: Option<&str>) -> Result<
     match open(typed) {
         Ok(v) => Ok((v, zeroize::Zeroizing::new(typed.to_string()))),
         Err(e) => match as_code(typed).filter(|c| **c != typed) {
-            Some(c) => open(&c).map(|v| (v, c)).map_err(|_| e),
+            // "Newer" means this spelling was right: say that, not "wrong password".
+            Some(c) => open(&c).map(|v| (v, c)).map_err(|second| if matches!(second, vault::OpenError::Newer) { second } else { e }),
             None => Err(e),
         },
     }
@@ -448,6 +449,7 @@ impl VaultGate {
         let r1 = self.password_field(ui, 0, &name, f32::INFINITY, idle);
         theme::above(ui, "Confirm master password");
         let r2 = self.password_field(ui, 1, "Confirm master password", f32::INFINITY, idle);
+        so_far(ui, &self.pw, &self.pw2);
         theme::small(ui, "Four or more unrelated words are strong and easy to remember. Pasting from a password manager works too.");
         theme::warn(ui, "There is NO way to recover a forgotten master password. If you lose it, the vault's contents are gone for good.");
         let enter = (r1.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -668,7 +670,12 @@ struct ChangePw {
     renew: Option<Renew>,
     /// Turning the lock off: waiting for the user to confirm.
     off_ask: bool,
-    off_msg: Option<(String, bool)>,
+    /// Going over from the passkey to a master password.
+    to_password: Option<ToPassword>,
+    /// What is asked about passkeys belongs to the choice at the top.
+    at_top: bool,
+    /// What was just asked may be below the edge of the window.
+    into_view: bool,
     /// The boxes for a new master password are open.
     changing: bool,
     /// Show what is typed in them.
@@ -681,6 +688,14 @@ struct ChangePw {
 type PasskeyJob = (passkey::Place, Receiver<Result<([u8; 32], passkey::Created), String>>);
 
 type ProofJob = Receiver<Result<vault::Proof, String>>;
+
+/// Steps from unlocking with a passkey to a password: typing it, confirming
+/// with the passkey, saving.
+enum ToPassword {
+    Typing,
+    Proving(ProofJob),
+    Saving(Receiver<Result<NewKey, String>>, vault::Proof),
+}
 
 /// Steps of replacing the master password with a new recovery code.
 enum Renew {
@@ -763,10 +778,16 @@ pub fn settings_section(ui: &mut egui::Ui) {
         Some(v) => settings_ui(ui, v),
         None => false,
     };
+    drop(guard);
     if lock {
-        save_and_lock(&mut guard);
-        audit::log("vault.locked", "reason=manual");
+        lock_by_user();
     }
+}
+
+/// Locks the vault because the user said so. The app notices.
+pub fn lock_by_user() {
+    save_and_lock(&mut vault::guard());
+    audit::log("vault.locked", "reason=manual");
 }
 
 /// An error as a sentence, to go on after it.
@@ -811,11 +832,240 @@ fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool
     ok
 }
 
+const HELLO: &str = if cfg!(windows) { "Windows Hello" } else { "Touch ID" };
+
+/// What is still wrong with a new password, while it is typed.
+fn so_far(ui: &mut egui::Ui, new: &str, again: &str) {
+    let long = new.chars().count();
+    let (text, bad) = if long == 0 {
+        return;
+    } else if long < MIN_PASSWORD_LEN {
+        (format!("{} more characters needed.", MIN_PASSWORD_LEN - long), false)
+    } else if let Err(e) = check_new_password(new) {
+        (e.to_string(), true)
+    } else if again.is_empty() {
+        ("Strong enough. Type it once more.".into(), false)
+    } else if new == again {
+        ("Strong enough, and both are the same.".into(), false)
+    } else if new.starts_with(again) {
+        ("Strong enough.".into(), false)
+    } else {
+        ("The two passwords don't match.".into(), true)
+    };
+    theme::field_note(ui, &text, bad);
+}
+
+/// How the vault is unlocked on this computer now.
+fn unlocks_with(v: &Vault) -> Unlock {
+    if v.lock_off() {
+        Unlock::Never
+    } else if v.has_local_passkey() {
+        Unlock::Hello
+    } else {
+        Unlock::Password
+    }
+}
+
+/// The one place to choose how the vault unlocks, in every direction.
+fn how_it_unlocks(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
+    let now = unlocks_with(v);
+    let idle = st.pk_job.is_none() && st.code.is_none() && st.renew.is_none() && !matches!(st.to_password, Some(ToPassword::Proving(_) | ToPassword::Saving(..)));
+    // While something is asked, the choice it is for.
+    let shown = if st.off_ask {
+        Unlock::Never
+    } else if st.to_password.is_some() {
+        Unlock::Password
+    } else if st.at_top && (st.pk_job.is_some() || matches!(st.pk_ask, Some(PasskeyChange::Add(_)))) {
+        Unlock::Hello
+    } else if st.at_top && st.pk_ask.is_some() {
+        Unlock::Password
+    } else {
+        now
+    };
+    let mut to = shown;
+    more(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add_space(8.0);
+        theme::strong(ui, "How it unlocks on this computer", 14.0);
+        let required = v.passkey_required();
+        let first = "Turn off \"Require the passkey\" first.";
+        let hello = passkey::unavailable();
+        let how = if cfg!(windows) { "face, fingerprint or PIN" } else { "or your Mac's login password" };
+        ui.add_enabled_ui(idle && (hello.is_none() || now == Unlock::Hello), |ui| theme::radio(ui, &mut to, Unlock::Hello, &format!("{HELLO} ({how})")))
+            .inner
+            .on_disabled_hover_text(hello.unwrap_or(""));
+        ui.add_enabled_ui(idle && !required, |ui| theme::radio(ui, &mut to, Unlock::Password, "A master password")).inner.on_disabled_hover_text(first);
+        ui.add_enabled_ui(idle && !required && (vault::lock_off_allowed() || now == Unlock::Never), |ui| theme::radio(ui, &mut to, Unlock::Never, "No lock: it is always open for me on this computer"))
+            .inner
+            .on_disabled_hover_text(if required { first } else { MANAGED });
+    });
+    if to != shown {
+        (st.pk_ask, st.pk_msg, st.msg, st.asking, st.off_ask, st.to_password, st.changing) = (None, None, None, false, false, None, false);
+        st.forget_confirmation();
+        st.wipe();
+        st.at_top = true;
+        if to != now {
+            choose(v, st, now, to);
+            st.into_view = true;
+        }
+    }
+    if st.off_ask {
+        more(ui, |ui| {
+            theme::warn(ui, NO_LOCK_RISK);
+            if cfg!(target_os = "macos") {
+                theme::small(ui, MAC_KEYCHAIN_NOTE);
+            }
+            ui.label("Confirm that it's you, just this once:");
+            let mut cancelled = false;
+            if confirm(ui, v, st, &mut cancelled, true) {
+                st.off_ask = false;
+                let r = v.set_lock_off(true);
+                finish(st, r, "vault.lock_off", "enabled=yes", "The vault lock is off.");
+            } else if cancelled {
+                st.off_ask = false;
+            }
+        });
+    }
+    to_password(ui, v, st);
+    if st.at_top {
+        passkey_question(ui, v, st, idle);
+        told(ui, &st.pk_msg);
+    }
+    if to == shown && std::mem::take(&mut st.into_view) {
+        ui.scroll_to_cursor(None);
+    }
+}
+
+/// Starts going over to another way to unlock, asking what it needs.
+fn choose(v: &mut Vault, st: &mut ChangePw, now: Unlock, to: Unlock) {
+    if to == Unlock::Never {
+        st.off_ask = true;
+        return;
+    }
+    if now == Unlock::Never {
+        // More secure needs no question.
+        let r = v.set_lock_off(false);
+        let failed = r.is_err();
+        finish(st, r, "vault.lock_off", "enabled=no", "The vault locks again: after 15 minutes, and with the screen.");
+        if failed || unlocks_with(v) == to {
+            return;
+        }
+        st.pk_msg = None;
+    }
+    if to == Unlock::Hello {
+        st.pk_ask = Some(PasskeyChange::Add(passkey::Place::ThisComputer));
+    } else if passkey::unavailable().is_none() {
+        st.to_password = Some(ToPassword::Typing);
+    } else if let Some(n) = local_passkey(v) {
+        // Nothing here can confirm a new password, so the old one stays.
+        st.pk_ask = Some(PasskeyChange::Remove(n));
+    }
+}
+
+fn local_passkey(v: &Vault) -> Option<usize> {
+    v.passkeys().iter().position(|s| s.kind == passkey::KIND)
+}
+
+/// A new master password, confirmed with the passkey that it replaces: whoever
+/// unlocks with a passkey may never have chosen one.
+fn to_password(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
+    st.to_password = match st.to_password.take() {
+        None => None,
+        Some(ToPassword::Typing) => {
+            let (mut go, mut cancel) = (false, false);
+            more(ui, |ui| {
+                ui.label("Choose the master password you will type from now on.");
+                let name = format!("Master password (at least {MIN_PASSWORD_LEN} characters)");
+                for (text, name) in [(&mut st.new, name.as_str()), (&mut st.confirm, "Confirm master password")] {
+                    theme::above(ui, name);
+                    let r = theme::password(ui, text, name, "", 330.0, &mut st.shown);
+                    go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                }
+                so_far(ui, &st.new, &st.confirm);
+                theme::warn(ui, format!("It replaces your old master password or recovery code, and {HELLO} no longer opens the vault. If you forget it, nobody can open the vault."));
+                let good = st.new == st.confirm && check_new_password(&st.new).is_ok();
+                ui.horizontal(|ui| {
+                    go |= ui.add_enabled(good, Button::new(Kind::Main, "Use this password")).on_hover_text(format!("{HELLO} asks one last time.")).clicked();
+                    cancel = theme::button(ui, Kind::Quiet, "Cancel").clicked();
+                });
+                go &= good;
+            });
+            if cancel {
+                st.wipe();
+                None
+            } else if go {
+                Some(ToPassword::Proving(prove(ui)))
+            } else {
+                Some(ToPassword::Typing)
+            }
+        }
+        Some(ToPassword::Proving(rx)) => match rx.try_recv() {
+            Ok(Ok(proof)) => {
+                let (tx, rx) = channel();
+                let (new, ctx) = (zeroize::Zeroizing::new(std::mem::take(&mut st.new)), ui.ctx().clone());
+                st.wipe();
+                std::thread::spawn(move || {
+                    let _ = tx.send(vault::derive_new(&new, KdfParams::DEFAULT).map_err(|e| format!("{e:#}")));
+                    ctx.request_repaint();
+                });
+                Some(ToPassword::Saving(rx, proof))
+            }
+            Ok(Err(e)) => {
+                st.pk_msg = Some((format!("Nothing changed: {e}"), true));
+                Some(ToPassword::Typing) // what was typed is still there
+            }
+            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => {
+                more(ui, |ui| theme::working(ui, "Confirm with your passkey…"));
+                Some(ToPassword::Proving(rx))
+            }
+        },
+        Some(ToPassword::Saving(rx, proof)) => match rx.try_recv() {
+            Ok(r) => {
+                st.pk_msg = Some(match r.map_err(anyhow::Error::msg).and_then(|nk| password_only(v, nk, &proof)) {
+                    Ok(()) => {
+                        SHORT_PASSWORD.store(false, Ordering::Relaxed);
+                        audit::log("vault.password_changed", "method=passkey passkeys=removed");
+                        ("Done. Your master password opens the vault from now on.".into(), false)
+                    }
+                    Err(e) => (format!("{e:#}"), true),
+                });
+                None
+            }
+            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => {
+                theme::spinner(ui);
+                Some(ToPassword::Saving(rx, proof))
+            }
+        },
+    };
+}
+
+/// The new password first: only when it is saved do the passkeys go.
+fn password_only(v: &mut Vault, new: NewKey, proof: &vault::Proof) -> anyhow::Result<()> {
+    v.reset_password(new, proof)?;
+    while let Some(n) = local_passkey(v) {
+        v.remove_passkey(n).map_err(|e| e.context("The new password works, but the passkey is still there"))?;
+    }
+    Ok(())
+}
+
+/// What is asked before a passkey is changed, and the system's dialog for it.
+fn passkey_question(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, idle: bool) {
+    if let (Some(what), true) = (st.pk_ask, idle) {
+        more(ui, |ui| ask_first(ui, v, st, what));
+    }
+    if st.pk_job.is_some() {
+        let words = if cfg!(windows) { "Follow the system's passkey dialog. It asks twice: to make the passkey, and to try it. With a phone, that means scanning twice." } else { "Follow the system's dialog." };
+        more(ui, |ui| theme::working(ui, words));
+    }
+}
+
 /// When the vault locks, while its lock is on.
 fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &rustremote::policy::Policies) {
     let mut win = v.windows_unlock_enabled() && !policy.no_windows_unlock;
     let can = !policy.no_windows_unlock && !v.passkey_required();
-    let name = if cfg!(windows) { "Unlock with Windows on this PC" } else { "Unlock with this Mac" };
+    let name = if cfg!(windows) { "Unlock with Windows on this computer" } else { "Unlock with this Mac" };
     let about = if cfg!(target_os = "macos") { format!("No password prompt. Any program running under your account could then open the vault. {MAC_KEYCHAIN_NOTE}") } else { "No password prompt. Any program running under your account could then open the vault.".into() };
     let r = ui.add_enabled_ui(can, |ui| theme::switch_row(ui, name, &about, &mut win)).inner;
     if r.on_disabled_hover_text(if policy.no_windows_unlock { MANAGED } else { "Turn off \"Require the passkey\" first." }).changed() {
@@ -954,40 +1204,7 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
     let file = store::data_file().display().to_string();
     theme::row(ui, "Encrypted file", &file, 110.0, |ui| lock = theme::button(ui, Kind::Normal, "Lock now").clicked());
     theme::line(ui);
-    let mut off = v.lock_off();
-    let can = off || (vault::lock_off_allowed() && !v.passkey_required());
-    let row = ui.add_enabled_ui(can, |ui| theme::switch_row(ui, "Turn off the vault lock", "Never ask me to unlock it on this computer. The file itself stays encrypted.", &mut off)).inner;
-    if row.on_disabled_hover_text(if v.passkey_required() { "Turn off \"Require the passkey\" first." } else { MANAGED }).changed() {
-        (st.pk_ask, st.pk_msg, st.off_msg, st.msg, st.asking) = (None, None, None, None, false);
-        st.forget_confirmation();
-        st.off_ask = off;
-        if !off {
-            let r = v.set_lock_off(false);
-            finish(&mut st, r, "vault.lock_off", "enabled=no", "The vault locks again: after 15 minutes, and with the screen.");
-            st.off_msg = st.pk_msg.take();
-        }
-    }
-    if st.off_ask {
-        more(ui, |ui| {
-            theme::warn(ui, NO_LOCK_RISK);
-            if cfg!(target_os = "macos") {
-                theme::small(ui, MAC_KEYCHAIN_NOTE);
-            }
-            ui.label("Confirm that it's you, just this once:");
-            let mut cancelled = false;
-            if confirm(ui, v, &mut st, &mut cancelled, true) {
-                st.off_ask = false;
-                let r = v.set_lock_off(true);
-                finish(&mut st, r, "vault.lock_off", "enabled=yes", "The vault lock is off.");
-            } else if cancelled {
-                st.off_ask = false;
-            }
-            if st.pk_msg.is_some() {
-                st.off_msg = st.pk_msg.take();
-            }
-        });
-    }
-    told(ui, &st.off_msg);
+    how_it_unlocks(ui, v, &mut st);
     theme::line(ui);
     if !v.lock_off() {
         lock_settings(ui, v, &mut st, policy);
@@ -1018,7 +1235,8 @@ fn change_password(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
     let open = st.changing || st.job.is_some();
     theme::row(ui, "Master password", &about, 110.0, |ui| {
         if !open && theme::button(ui, Kind::Normal, "Change…").clicked() {
-            (st.changing, st.msg) = (true, None);
+            st.wipe(); // the boxes are shared with going over to a password
+            (st.changing, st.msg, st.to_password) = (true, None, None);
         }
     });
     if open {
@@ -1036,6 +1254,7 @@ fn new_password(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
             theme::above(ui, name);
             theme::password(ui, text, name, "", 330.0, &mut st.shown);
         }
+        so_far(ui, &st.new, &st.confirm);
     });
     if working {
         theme::working(ui, "Re-encrypting…");
@@ -1135,7 +1354,7 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
             Err(TryRecvError::Empty) => {}
         }
     }
-    let idle = st.pk_job.is_none() && st.code.is_none() && st.renew.is_none();
+    let idle = st.pk_job.is_none() && st.code.is_none() && st.renew.is_none() && st.to_password.is_none();
     let mut ask = None;
     for (n, s) in v.passkeys().iter().enumerate() {
         let about = if s.kind == passkey::KIND { "" } else { "For another kind of computer." };
@@ -1147,7 +1366,7 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
         theme::line(ui);
     }
     if passkey::unavailable().is_none() {
-        let (here, hint) = if cfg!(windows) { ("Windows Hello on this PC", "Face, fingerprint or PIN.") } else { ("This Mac", "Touch ID or your Mac's login password.") };
+        let (here, hint) = if cfg!(windows) { ("Windows Hello on this computer", "Face, fingerprint or PIN.") } else { ("This Mac", "Touch ID or your Mac's login password.") };
         theme::row(ui, here, hint, 110.0, |ui| {
             if ui.add_enabled(idle, Button::new(Kind::Normal, "Add…")).clicked() {
                 ask = Some(PasskeyChange::Add(passkey::Place::ThisComputer));
@@ -1179,7 +1398,7 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
             theme::row(ui, "New recovery code", "If you lost your master password or first recovery code: confirm with your passkey and get a new one.", 110.0, |ui| {
                 if ui.add_enabled(idle, Button::new(Kind::Normal, "Make one…")).clicked() {
                     st.forget_confirmation();
-                    (st.pk_ask, st.pk_msg, st.off_ask) = (None, None, false);
+                    (st.pk_ask, st.pk_msg, st.off_ask, st.to_password, st.at_top) = (None, None, false, None, false);
                     st.renew = Some(Renew::Confirming(prove(ui)));
                 }
             });
@@ -1187,16 +1406,12 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
         }
     }
     if ask.is_some() {
-        (st.pk_ask, st.pk_msg, st.off_ask) = (ask, None, false);
+        (st.pk_ask, st.pk_msg, st.off_ask, st.to_password, st.at_top) = (ask, None, false, None, false);
         st.forget_confirmation();
     }
 
-    if let (Some(what), true) = (st.pk_ask, idle) {
-        more(ui, |ui| ask_first(ui, v, st, what));
-    }
-    if st.pk_job.is_some() {
-        let words = if cfg!(windows) { "Follow the system's passkey dialog. It asks twice: to make the passkey, and to try it. With a phone, that means scanning twice." } else { "Follow the system's dialog." };
-        more(ui, |ui| theme::working(ui, words));
+    if !st.at_top {
+        passkey_question(ui, v, st, idle);
     }
     if let Some(code) = st.code.clone() {
         more(ui, |ui| second_code(ui, v, st, &code));
@@ -1218,7 +1433,9 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
         None => {}
     }
     renew_code(ui, v, st);
-    told(ui, &st.pk_msg);
+    if !st.at_top {
+        told(ui, &st.pk_msg);
+    }
 }
 
 /// Confirms a change of the passkeys, then makes it.
@@ -1448,6 +1665,42 @@ mod tests {
         assert!(!needs_password(&v, PasskeyChange::Require(false)));
         let (two, v) = with_passkeys(2);
         assert!(!needs_password(&v, PasskeyChange::Remove(0)));
+        let _ = (std::fs::remove_dir_all(one), std::fs::remove_dir_all(two));
+    }
+
+    #[test]
+    fn from_the_passkey_to_a_password() {
+        let (dir, mut v) = with_passkeys(2);
+        assert!(unlocks_with(&v) == Unlock::Hello);
+        let proof = Vault::prove_passkey(&dir, stand_in).unwrap();
+        let new = random_password();
+        password_only(&mut v, vault::derive_new(&new, KdfParams { m_kib: 64, t: 1, p: 1 }).unwrap(), &proof).unwrap();
+        assert!(unlocks_with(&v) == Unlock::Password && v.passkeys().is_empty());
+        drop(v);
+        assert!(Vault::open(&dir, &new).is_ok());
+        assert!(Vault::open_passkey(&dir, stand_in).is_err());
+        // An old answer of the passkey is worth nothing now.
+        let mut v = Vault::open(&dir, &new).unwrap();
+        assert!(password_only(&mut v, vault::derive_new("x", KdfParams { m_kib: 64, t: 1, p: 1 }).unwrap(), &proof).is_err());
+        drop(v);
+        assert!(Vault::open(&dir, &new).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn choosing_asks_only_what_it_needs() {
+        let (one, mut v) = with_passkeys(0);
+        let mut st = ChangePw::default();
+        choose(&mut v, &mut st, Unlock::Password, Unlock::Hello);
+        assert!(matches!(st.pk_ask, Some(PasskeyChange::Add(passkey::Place::ThisComputer))));
+        let mut st = ChangePw::default();
+        choose(&mut v, &mut st, Unlock::Password, Unlock::Never);
+        assert!(st.off_ask && !v.lock_off(), "nothing is turned off before it is confirmed");
+        let (two, mut v) = with_passkeys(1);
+        let mut st = ChangePw::default();
+        choose(&mut v, &mut st, Unlock::Hello, Unlock::Password);
+        assert!(st.to_password.is_some() || matches!(st.pk_ask, Some(PasskeyChange::Remove(0))));
+        assert!(v.has_local_passkey());
         let _ = (std::fs::remove_dir_all(one), std::fs::remove_dir_all(two));
     }
 

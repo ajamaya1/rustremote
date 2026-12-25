@@ -20,7 +20,7 @@ Hold the mouse over the button to see why.
 | has no download for this computer yet | The Mac file may still be building. Try later |
 | signature is not valid / doesn't match the signed hash / was changed after it was checked | It was **not** installed. Try again; if it repeats, report it |
 | isn't signed / no SHA256SUMS.txt | The release is incomplete. Try later |
-| this copy isn't inside RustRemote.app | Mac: move the app to Applications and use that copy |
+| this copy isn't inside an app folder | Mac: move the app to Applications and use that copy |
 | can't write next to the app / couldn't move the old version aside | Mac: make sure you can change the Applications folder, or [install by hand](Installing) |
 
 ## Live video won't start
@@ -33,7 +33,7 @@ See "This computer can't prove it is your Mac" in [Connecting to a Mac](Connecti
 
 ## Can't log in with RDP
 
-Try `.\user` for a local account, or your full email for a Microsoft account. Right-click the tab → **Reconnect as…**, and check **Show log** for the error code.
+Try `.\user` for a local account, or your full email for a Microsoft account. Click **Reconnect** to type the login again, and check **Show log** for the error code.
 
 ## Can't connect at all
 

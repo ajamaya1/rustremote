@@ -234,9 +234,14 @@ pub struct Session {
     pub port: u16,
     /// Use a shared credential instead of the fields below.
     pub credential_id: Option<String>,
+    /// Use the login of the folder it is in. Without one there, as if this
+    /// were off.
+    pub folder_login: bool,
     pub username: String,
     pub domain: String,
     pub notes: String,
+    /// Also listed at the top.
+    pub favorite: bool,
     pub vnc: VncOptions,
     pub rdp: RdpOptions,
     pub ssh: SshOptions,
@@ -256,9 +261,11 @@ impl Default for Session {
             host: String::new(),
             port: Protocol::Rdp.default_port(),
             credential_id: None,
+            folder_login: false,
             username: String::new(),
             domain: String::new(),
             notes: String::new(),
+            favorite: false,
             vnc: VncOptions::default(),
             rdp: RdpOptions::default(),
             ssh: SshOptions::default(),
@@ -283,8 +290,24 @@ pub struct Credential {
 
 impl Default for Credential {
     fn default() -> Self {
-        Self { id: new_id(), name: "New credential".into(), username: String::new(), domain: String::new(), other: Extra::new() }
+        Self { id: new_id(), name: "New login".into(), username: String::new(), domain: String::new(), other: Extra::new() }
     }
+}
+
+/// What is known about a folder beside the sessions in it (`Session::group`).
+/// A folder that is only the name on its sessions has no record.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Folder {
+    /// Empty: the sessions without a folder.
+    pub name: String,
+    /// The shared credential for the sessions that use the folder's login.
+    pub credential_id: Option<String>,
+    /// Folded up in the list.
+    pub closed: bool,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 /// Which program handles RDP sessions.
@@ -307,6 +330,8 @@ pub struct Settings {
     pub rdp_args_via_stdin: bool,
     /// Open sessions as tabs inside the main window (false = separate windows).
     pub open_in_tabs: bool,
+    /// A double-click on the session that is on screen ends it.
+    pub double_click_ends: bool,
     /// See [`Extra`].
     #[serde(flatten)]
     pub other: Extra,
@@ -314,7 +339,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { rdp_engine: RdpEngine::Windows, freerdp_path: String::new(), rdp_args_via_stdin: true, open_in_tabs: true, other: Extra::new() }
+        Self { rdp_engine: RdpEngine::Windows, freerdp_path: String::new(), rdp_args_via_stdin: true, open_in_tabs: true, double_click_ends: true, other: Extra::new() }
     }
 }
 
@@ -324,6 +349,9 @@ pub struct Store {
     pub sessions: Vec<Session>,
     pub credentials: Vec<Credential>,
     pub settings: Settings,
+    pub folders: Vec<Folder>,
+    /// The sessions connected to last, newest first.
+    pub recent: Vec<String>,
     /// See [`Extra`].
     #[serde(flatten)]
     pub other: Extra,
@@ -362,6 +390,44 @@ impl Store {
 
     pub fn credential(&self, id: &str) -> Option<&Credential> {
         self.credentials.iter().find(|c| c.id == id)
+    }
+
+    pub fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn folder(&self, name: &str) -> Option<&Folder> {
+        self.folders.iter().find(|f| f.name == name)
+    }
+
+    /// The record of a folder, made if there is none yet.
+    pub fn folder_mut(&mut self, name: &str) -> &mut Folder {
+        let at = self.folders.iter().position(|f| f.name == name).unwrap_or_else(|| {
+            self.folders.push(Folder { name: name.into(), ..Folder::default() });
+            self.folders.len() - 1
+        });
+        &mut self.folders[at]
+    }
+
+    /// Every folder there is, also empty ones, by name.
+    pub fn folder_names(&self) -> Vec<String> {
+        let all = self.sessions.iter().map(|s| &s.group).chain(self.folders.iter().map(|f| &f.name));
+        let mut names: Vec<String> = all.filter(|n| !n.is_empty()).cloned().collect();
+        names.sort_by_key(|n| (n.to_lowercase(), n.clone()));
+        names.dedup();
+        names
+    }
+
+    /// The shared credential of a folder.
+    pub fn folder_credential(&self, name: &str) -> Option<&Credential> {
+        self.folder(name)?.credential_id.as_deref().and_then(|id| self.credential(id))
+    }
+
+    /// The shared credential a session signs in with: its folder's or its own
+    /// choice. None: what is typed in the session itself, or asked for.
+    pub fn login_of(&self, s: &Session) -> Option<&Credential> {
+        let folder = if s.folder_login { self.folder_credential(&s.group) } else { None };
+        folder.or_else(|| s.credential_id.as_deref().and_then(|id| self.credential(id)))
     }
 }
 

@@ -370,7 +370,7 @@ pub extern "C" fn rr_sessions() -> RrReply {
             };
             let mut sessions: Vec<Value> = v.store().sessions.iter().map(|s| with_flag(serde_json::to_value(s), secrets::session_key(&s.id))).collect::<Result<_, _>>()?;
             for (j, s) in sessions.iter_mut().zip(&v.store().sessions) {
-                j["has_key"] = v.has_secret(&key_name(&s.id)).into();
+                j["has_key"] = v.has_secret(&secrets::session_ssh_key(&s.id)).into();
             }
             let credentials: Vec<Value> = v.store().credentials.iter().map(|c| with_flag(serde_json::to_value(c), secrets::credential_key(&c.id))).collect::<Result<_, _>>()?;
             Ok(json!({ "sessions": sessions, "credentials": credentials }))
@@ -487,7 +487,7 @@ pub unsafe extern "C" fn rr_session_delete(id: RrStr) -> RrReply {
             st.sessions.retain(|s| s.id != *id);
             Ok(())
         })?;
-        secrets::delete(&key_name(&id))?;
+        secrets::delete(&secrets::session_ssh_key(&id))?;
         secrets::delete(&secrets::session_key(&id))?;
         Ok(Value::Null)
     })
@@ -506,8 +506,12 @@ pub unsafe extern "C" fn rr_credential_delete(id: RrStr) -> RrReply {
             for s in st.sessions.iter_mut().filter(|s| s.credential_id.as_deref() == Some(id.as_str())) {
                 s.credential_id = None;
             }
+            for f in st.folders.iter_mut().filter(|f| f.credential_id.as_deref() == Some(id.as_str())) {
+                f.credential_id = None;
+            }
             Ok(())
         })?;
+        secrets::delete(&secrets::credential_ssh_key(&id))?;
         secrets::delete(&secrets::credential_key(&id))?;
         Ok(Value::Null)
     })
@@ -526,11 +530,11 @@ pub unsafe extern "C" fn rr_session_set_key(id: RrStr, key: RrStr) -> RrReply {
             return Err(Fail(RR_ERROR, "Save the session first.".into()));
         }
         if key.trim().is_empty() {
-            secrets::delete(&key_name(&id))?;
+            secrets::delete(&secrets::session_ssh_key(&id))?;
         } else if !key.contains("PRIVATE KEY") && !key.trim_start().starts_with("PuTTY-User-Key-File") {
             return Err(Fail(RR_ERROR, "That isn't a private key. It starts with a line like \"-----BEGIN OPENSSH PRIVATE KEY-----\".".into()));
         } else {
-            secrets::set(&key_name(&id), &format!("{}\n", key.trim()))?;
+            secrets::set(&secrets::session_ssh_key(&id), &format!("{}\n", key.trim()))?;
         }
         Ok(Value::Null)
     })
@@ -811,6 +815,8 @@ struct Screen {
     session: String,
     view_only: bool,
     clipboard: bool,
+    /// SSH: pasting there is typing, and never touches the other clipboard.
+    terminal: bool,
     /// Why there is no live video although the session asks for it.
     live_missing: Option<String>,
     state: Mutex<State>,
@@ -1037,17 +1043,16 @@ impl Input {
 
 /// Finds the login of a session, or says that it has to be asked for.
 fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> Result<Login, Fail> {
-    let shared = match s.credential_id.as_deref() {
-        Some(id) => vault::with(|v| v.store().credential(id).cloned()).flatten(),
-        None => None,
-    };
+    let shared = vault::with(|v| v.store().login_of(s).cloned()).flatten();
     let key = match &shared {
         Some(c) => Some(secrets::credential_key(&c.id)),
         None => saved.then(|| secrets::session_key(&s.id)),
     };
     let username = shared.as_ref().map_or(&s.username, |c| &c.username).clone();
     if let Some(l) = typed {
-        if let Some(key) = key.filter(|_| remember) {
+        // Not under a shared login for a name typed over its own: every session
+        // using it would send the wrong password.
+        if let Some(key) = key.filter(|_| remember && shared.as_ref().is_none_or(|c| c.username == l.username)) {
             secrets::set(&key, &l.password)?;
         }
         if saved && shared.is_none() && l.username != s.username {
@@ -1067,11 +1072,6 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
             Err(Fail(RR_NEEDS_LOGIN, ask.to_string()))
         }
     }
-}
-
-/// Where an SSH session's private key is kept.
-fn key_name(session: &str) -> String {
-    secrets::session_key(&format!("{session}:key"))
 }
 
 /// The number called `name` in `v`, or 0.
@@ -1100,7 +1100,7 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
         let mut s = match saved {
             Some(s) => s,
             // Never with a saved login: it isn't known whose computer this is.
-            None => Session { credential_id: None, ..patched(&Session::default(), fields)? },
+            None => Session { credential_id: None, folder_login: false, ..patched(&Session::default(), fields)? },
         };
         s.host = s.host.trim().to_string();
         if s.protocol == Protocol::CloudPc {
@@ -1114,11 +1114,7 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
         }
         // Someone who types "name@company" or "DOMAIN\name" means just that.
         let own_domain = typed.as_ref().is_some_and(|l| l.username.contains(['\\', '@']));
-        let domain = match s.credential_id.as_deref() {
-            _ if own_domain => String::new(),
-            Some(id) => vault::with(|v| v.store().credential(id).map(|c| c.domain.clone())).flatten().unwrap_or_default(),
-            None => s.domain.clone(),
-        };
+        let domain = if own_domain { String::new() } else { vault::with(|v| v.store().login_of(&s).map(|c| c.domain.clone())).flatten().unwrap_or_else(|| s.domain.clone()) };
         let login = login_for(&s, is_saved, typed, remember)?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let what = format!("session={} protocol={}", if good_id(&s.id) { &s.id } else { "other" }, s.protocol.label());
@@ -1147,7 +1143,7 @@ fn start_remote(s: &Session, domain: &str, login: Login, view: View, news: Arc<d
         Protocol::Rdp => Ok(remote::rdp::start(remote::rdp::options(s, domain, login, view, folder.join("rdp-known-pcs.txt"), rules), s.rdp.dynamic_resolution, news)),
         #[cfg(target_os = "ios")]
         Protocol::Ssh => {
-            let key = secrets::get(&key_name(&s.id)).filter(|_| good_id(&s.id)).map(Zeroizing::new);
+            let key = secrets::ssh_key_for(s).filter(|_| good_id(&s.id)).and_then(|k| secrets::get(&k)).map(Zeroizing::new);
             let failed = |e| Fail(RR_ERROR, e);
             let o = remote::ssh::options(s, login, key, view, folder.join("known_hosts"), rules).map_err(failed)?;
             remote::ssh::start(o, news).map_err(failed)
@@ -1176,6 +1172,7 @@ fn new_screen(s: &Session, wake: Wake) -> Screen {
         session: s.id.clone(),
         view_only: is_vnc && s.vnc.view_only,
         clipboard: clipboard && !policy::get().no_clipboard,
+        terminal: s.protocol == Protocol::Ssh,
         live_missing: None,
         state: Mutex::new(State { status: "connecting", log: vec![format!("Connecting to {}:{} ...", s.host, s.port)], ..State::default() }),
         remote: OnceLock::new(),
@@ -1520,20 +1517,29 @@ pub extern "C" fn rr_screen_release_all(screen_id: u64) {
 }
 
 /// Puts text on the other computer's clipboard, or pastes it into a terminal.
-/// False if it can't take it.
+/// `RR_CLIP_SENT`, or `RR_CLIP_TYPE` if it can't take it and the text may be
+/// typed instead, or `RR_CLIP_NOT_ALLOWED`: then don't get it there another way.
 ///
 /// # Safety
 /// The text is readable during the call.
 #[no_mangle]
-pub unsafe extern "C" fn rr_screen_send_clipboard(screen_id: u64, clip: RrStr) -> bool {
+pub unsafe extern "C" fn rr_screen_send_clipboard(screen_id: u64, clip: RrStr) -> i32 {
     quiet(|| {
-        let (Some(sc), Ok(t)) = (screen(screen_id), text(clip)) else { return false };
-        if let Some(r) = sc.remote() {
-            return r.paste(&t);
+        let (Some(sc), Ok(t)) = (screen(screen_id), text(clip)) else { return RR_CLIP_NOT_ALLOWED };
+        if sc.view_only || (!sc.terminal && policy::get().no_clipboard) {
+            return RR_CLIP_NOT_ALLOWED;
         }
-        sc.clipboard && !sc.view_only && sc.shared().is_some_and(|sh| sh.send_clipboard(&t))
+        let sent = match sc.remote() {
+            Some(r) => r.paste(&t),
+            None => sc.clipboard && sc.shared().is_some_and(|sh| sh.send_clipboard(&t)),
+        };
+        if sent { RR_CLIP_SENT } else { RR_CLIP_TYPE }
     })
 }
+
+pub const RR_CLIP_NOT_ALLOWED: i32 = 0;
+pub const RR_CLIP_SENT: i32 = 1;
+pub const RR_CLIP_TYPE: i32 = 2;
 
 /// What was copied on the other computer since the last call, as plain text.
 #[no_mangle]

@@ -7,13 +7,22 @@
 #[path = "rdp_engine.rs"]
 mod engine;
 
+/// The certificates the user chose to trust.
+const KNOWN: &str = "rdp-known-pcs.txt";
+
+/// Forgets the certificate of a PC. False: none was remembered.
+pub fn forget_certificate(dir: &std::path::Path, host: &str, port: u16) -> Result<bool> {
+    forget_fingerprint(&dir.join(KNOWN), &Destination::from_parts(host, port).to_string())
+}
+
 use self::engine::*;
 use crate::theme;
 use crate::launch::{split_user, ResolvedCreds};
 use crate::store::{RdpNetwork, Session};
-use crate::tabs::{TabHost, TabSession, TabStatus, Wake};
+use crate::tabs::{behind_dialog, TabHost, TabSession, TabStatus, Wake};
 use crate::vnc_tab::{fit_rect, map_pointer, texture_step};
 use anyhow::Result;
+use ironrdp::client::config::Destination;
 use eframe::egui::{
     self, Align2, Color32, ColorImage, Context, CursorIcon, Event, EventFilter, FontId, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2,
     Rect, RichText, Sense, TextureHandle, TextureOptions, Vec2,
@@ -384,7 +393,7 @@ impl RdpTab {
                 password: Zeroizing::new(c.password.clone()),
                 allow_no_nla: o.allow_no_nla,
                 opts: o,
-                known: crate::store::data_dir().join("rdp-known-pcs.txt"),
+                known: crate::store::data_dir().join(KNOWN),
             }),
             sh: None,
             wake: None,
@@ -431,7 +440,7 @@ impl RdpTab {
         self.wake = Some(wake);
         if p.user.is_empty() || p.password.is_empty() {
             sh.set(TabStatus::Closed(Some(
-                "A username and password are needed. Right-click the tab > \"Reconnect as…\" to enter them.".into(),
+                "A user name and password are needed. Click \"Reconnect\" to enter them.".into(),
             )));
             return;
         }
@@ -594,24 +603,24 @@ impl RdpTab {
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area), |ui| {
             egui::Frame::popup(ui.style()).inner_margin(16.0).show(ui, |ui| {
                 if ask.changed {
-                    ui.label(RichText::new("This PC's certificate has CHANGED").color(theme::of(ui.ctx()).bad).font(theme::strong_font(ui.ctx(), 17.0)));
+                    ui.label(RichText::new("This computer's key has changed").color(theme::of(ui.ctx()).bad).font(theme::strong_font(ui.ctx(), 17.0)));
                     ui.add_space(6.0);
                     ui.label(format!(
-                        "{} showed a different certificate than the one you trusted. Windows renews it every few months, but this can \
-                         also mean that someone is intercepting the connection. If you aren't sure, cancel and check on the PC.",
+                        "{} showed another key than the one you trusted. That is normal after a reinstall, and Windows renews its key now \
+                         and then. It can also mean that someone answers in its place. If you don't know why, cancel and check on that computer.",
                         ask.endpoint
                     ));
                 } else {
-                    ui.label(RichText::new("Do you trust this PC?").font(theme::strong_font(ui.ctx(), 17.0)));
+                    ui.label(RichText::new("Do you trust this computer?").font(theme::strong_font(ui.ctx(), 17.0)));
                     ui.add_space(6.0);
                     ui.label(format!(
-                        "The identity of {} can't be verified, which is normal for a PC that isn't managed by a company. \
-                         Your password has not been sent yet.",
+                        "You haven't connected to {} before, so it can't be checked that it is the right one. Your password has not been sent \
+                         yet. If you can, compare this fingerprint with the one on that computer.",
                         ask.endpoint
                     ));
                 }
                 ui.add_space(6.0);
-                theme::quiet(ui, "Certificate fingerprint (SHA-256):");
+                theme::quiet(ui, "Fingerprint (SHA-256):");
                 ui.add(egui::Label::new(RichText::new(&ask.fingerprint).monospace().size(11.0)).wrap());
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
@@ -621,7 +630,7 @@ impl RdpTab {
                     if theme::button(ui, theme::Kind::Normal, "Connect once").clicked() {
                         let _ = ask.reply.send(Answer::Once);
                     }
-                    let always = if ask.changed { "Trust the new certificate" } else { "Connect and remember" };
+                    let always = if ask.changed { "Trust the new key" } else { "Connect and remember" };
                     if theme::button(ui, theme::Kind::Normal, always).clicked() {
                         let _ = ask.reply.send(Answer::Always);
                     }
@@ -760,7 +769,10 @@ impl TabSession for RdpTab {
         }
         self.follow_size(&ctx, &sh, want);
 
-        if !self.focus_requested || resp.clicked() || resp.drag_started() || resp.is_pointer_button_down_on() {
+        if behind_dialog(ui) {
+            resp.surrender_focus();
+            self.focus_requested = false; // taken when the dialog has gone
+        } else if !self.focus_requested || resp.clicked() || resp.drag_started() || resp.is_pointer_button_down_on() {
             resp.request_focus();
             self.focus_requested = true;
         }

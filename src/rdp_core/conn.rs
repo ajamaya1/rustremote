@@ -132,7 +132,7 @@ fn build_config(o: &Options, sh: &Arc<Shared>) -> Result<Config, String> {
         .with_password(o.password.as_str())
         .with_client_build(0)
         .with_client_dir("C:\\Windows\\System32\\mstscax.dll")
-        .with_client_name("RustRemote")
+        .with_client_name(crate::NAME)
         .with_platform(MajorPlatformType::MACINTOSH)
         .with_keyboard_layout(0x409) // see input.rs: characters a US keyboard lacks are sent as text
         .with_desktop_width(size.width())
@@ -480,7 +480,7 @@ async fn pause(sh: &Shared, time: Duration) -> bool {
 
 pub fn run_session(o: Options, sh: Arc<Shared>) {
     if o.user.trim().is_empty() || o.password.is_empty() {
-        return sh.set(Status::Closed(Some(Failure::new(FailureKind::NeedLogin, "A username and password are needed."))));
+        return sh.set(Status::Closed(Some(Failure::new(FailureKind::NeedLogin, "A user name and password are needed."))));
     }
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,

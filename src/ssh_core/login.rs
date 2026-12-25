@@ -260,7 +260,7 @@ impl Link {
         let name = known_hosts::name(&hop.host, hop.port);
         let known = known_hosts::algorithms(&opt.known_hosts, &name);
         let mut config = client::Config::default();
-        config.client_id = SshId::Standard(concat!("SSH-2.0-RustRemote_", env!("CARGO_PKG_VERSION")).into());
+        config.client_id = SshId::Standard(format!("SSH-2.0-{}_{}", rustremote::NAME, env!("CARGO_PKG_VERSION")).into());
         config.preferred = algorithms(legacy, opt.compression, &known);
         config.gex = GexParams::new(2048, 4096, 8192)?;
         config.max_channels = 256;

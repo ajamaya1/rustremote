@@ -39,7 +39,7 @@ Tools: Xcode or its command line tools (`xcode-select --install`; `swiftc`, `pyt
 cargo build --release --locked
 cargo test --release --locked
 cargo clippy --locked --all-targets -- -D warnings
-./release-mac.sh                       # tests, build, checks, RustRemote.app and a zip in dist/
+./release-mac.sh                       # tests, build, checks, LabCommander.app and its zips in dist/
 ```
 
 The app is signed ad hoc. To use a Developer ID, set `SIGN_ID="Developer ID Application: <name>"`; notarising is up to you. The script builds for the Mac it runs on (Apple silicon or Intel).

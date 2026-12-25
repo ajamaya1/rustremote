@@ -78,15 +78,18 @@ pub enum OpenError {
     Io(String),
     /// The password alone isn't enough.
     NeedsPasskey,
+    /// Written by a later version: not damaged, and not to be touched.
+    Newer,
 }
 
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OpenError::BadPassword => write!(f, "Wrong password (or the vault file has been modified)."),
+            OpenError::BadPassword => write!(f, "Wrong password. Check Caps Lock and the keyboard language, or type your recovery code. If it is right, the vault file was changed or damaged: use a backup."),
             OpenError::Corrupt(m) => write!(f, "The vault file is damaged: {m}."),
             OpenError::Io(m) => write!(f, "Could not read the vault: {m}"),
             OpenError::NeedsPasskey => write!(f, "This vault needs its passkey, or your password and the recovery code."),
+            OpenError::Newer => write!(f, "This vault was made by a newer version of {}. Update the app to open it. The vault has not been changed.", rustremote::NAME),
         }
     }
 }
@@ -157,7 +160,7 @@ pub fn check_new_password(pw: &str) -> Result<()> {
     const COMMON: &[&str] = &[
         "password", "passwort", "passw", "letmein", "welcome", "qwerty", "qwertz", "azerty", "asdf", "zxcv", "admin",
         "administrator", "iloveyou", "monkey", "dragon", "football", "baseball", "sunshine", "princess", "superman", "batman",
-        "master", "shadow", "trustno", "changeme", "secret", "login", "abc", "rustremote", "vault", "remote", "desktop",
+        "master", "shadow", "trustno", "changeme", "secret", "login", "abc", "rustremote", "labcommander", "vault", "remote", "desktop",
         "windows", "microsoft", "apple", "spring", "summer", "autumn", "winter", "my", "the", "is", "this",
     ];
     // What is left after removing common words, the Windows account name and runs like "1234".
@@ -178,10 +181,9 @@ pub fn check_new_password(pw: &str) -> Result<()> {
         c.len() > 1 && steps * 10 >= (c.len() - 1) * 7
     };
     const ROWS: &str = "qwertyuiopasdfghjklzxcvbnm";
-    let repeated = (1..=low.len() / 2).any(|n| low.is_char_boundary(n) && n <= 6 && low.len() > n && {
-        let unit = &low.as_bytes()[..n];
-        low.as_bytes().chunks(n).all(|c| unit.starts_with(c))
-    });
+    // By characters: a letter outside English is more than one byte.
+    let chars: Vec<char> = low.chars().collect();
+    let repeated = (1..=chars.len() / 2).any(|n| n <= 6 && chars.chunks(n).all(|c| chars[..n].starts_with(c)));
     let digits_and_symbols = low.chars().filter(|c| !c.is_alphabetic()).count();
     if distinct < 6 || repeated || run(&low) || ROWS.contains(&low) || (rest.chars().count() < 4 && digits_and_symbols < 12) {
         bail!("That master password is too easy to guess. Try four or more unrelated words.");
@@ -271,7 +273,21 @@ fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], OpenError> 
     bytes.get(at..).and_then(|b| b.first_chunk()).copied().ok_or(OpenError::Corrupt("it isn't a vault"))
 }
 
+/// The fourth byte of the mark at the start counts the layouts: 1 and 2 so far.
+fn newer_layout(bytes: &[u8]) -> bool {
+    matches!(bytes, [b'R', b'R', b'V', b'3'..=b'9', ..])
+}
+
+/// For a payload that decrypted, so it is exactly what was written: one that
+/// is sound JSON but doesn't fit was written by a later version.
+fn unreadable(e: serde_json::Error) -> OpenError {
+    if e.is_data() { OpenError::Newer } else { OpenError::Corrupt("payload is not valid") }
+}
+
 fn parse(bytes: &[u8]) -> Result<Parsed<'_>, OpenError> {
+    if newer_layout(bytes) {
+        return Err(OpenError::Newer);
+    }
     if bytes.len() < HEADER_LEN + 16 || &bytes[..4] != MAGIC {
         return Err(OpenError::Corrupt("it isn't a vault"));
     }
@@ -561,7 +577,7 @@ impl Vault {
 
     fn finish2(dir: &Path, key: Key, p: &Parsed2) -> Result<Vault, OpenError> {
         let plain = p.decrypt(&key)?;
-        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
+        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(unreadable)?;
         let k = p.passkeys.ok_or(OpenError::Corrupt("payload is not valid"))?;
         k.password.kdf().validate()?;
         let pw = PwKey { salt: k.password.salt()?, kdf: k.password.kdf(), public: unhex32(&k.password.wrapped).ok_or(OpenError::Corrupt("payload is not valid"))? };
@@ -800,6 +816,9 @@ pub fn open_export(bytes: &[u8], password: &str, code: Option<&str>) -> Result<I
             _ => anyhow!("The file is damaged."),
         })?);
     }
+    if newer_layout(bytes) {
+        bail!(OpenError::Newer);
+    }
     if bytes.len() < HEADER_LEN + 16 || (&bytes[..4] != EXPORT_MAGIC && &bytes[..4] != MAGIC) {
         bail!("That isn't an export of {}, or it is damaged.", rustremote::NAME);
     }
@@ -850,6 +869,10 @@ impl Import {
             check(&mut s.id, session_key, &mut self.secrets);
             s.credential_id = s.credential_id.take().and_then(|c| moved.get(&c).cloned());
         }
+        for f in &mut self.store.folders {
+            f.credential_id = f.credential_id.take().and_then(|c| moved.get(&c).cloned());
+        }
+        self.store.recent.clear();
         old.values_mut().for_each(Zeroize::zeroize);
         self.store.settings = Default::default(); // it names programs to run
         // What this version doesn't know it can't warn about either, and a
@@ -857,6 +880,7 @@ impl Import {
         let mut drop = |o: &mut Extra| self.newer |= !std::mem::take(o).is_empty();
         drop(&mut self.store.other);
         self.store.credentials.iter_mut().for_each(|c| drop(&mut c.other));
+        self.store.folders.iter_mut().for_each(|f| drop(&mut f.other));
         for s in &mut self.store.sessions {
             [&mut s.other, &mut s.vnc.other, &mut s.rdp.other, &mut s.ssh.other, &mut s.cloud.other].into_iter().for_each(&mut drop);
         }
@@ -915,6 +939,24 @@ impl Vault {
             done.sessions += 1;
             keys.extend([session_key(&s.id), session_ssh_key(&s.id)]);
         }
+        for f in &i.store.folders {
+            match self.store.folders.iter_mut().find(|x| x.name == f.name) {
+                // Its login is sent to the computers in it: never changed unasked.
+                Some(_) if !replace => {}
+                Some(x) => x.credential_id = f.credential_id.clone(),
+                None => self.store.folders.push(f.clone()),
+            }
+        }
+        // A session from the file never gets a login that is only here, just
+        // because the names of the folders are the same.
+        for s in i.store.sessions.iter().filter(|s| s.folder_login && keys.contains(&session_key(&s.id))) {
+            let theirs = i.store.login_of(s).map(|c| c.id.clone());
+            if self.store.folder_credential(&s.group).map(|c| c.id.clone()) != theirs {
+                if let Some(mine) = self.store.sessions.iter_mut().find(|x| x.id == s.id) {
+                    (mine.folder_login, mine.credential_id) = (false, theirs);
+                }
+            }
+        }
         if !rustremote::policy::get().no_saved_passwords {
             for k in keys {
                 if let Some(p) = i.secrets.get(&k) {
@@ -963,7 +1005,7 @@ pub fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let ent = CRYPT_INTEGER_BLOB { cbData: entropy.len() as u32, pbData: entropy.as_ptr() as *mut u8 };
         let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
         if CryptUnprotectData(&input, std::ptr::null_mut(), &ent, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) == 0 {
-            bail!("Windows could not unprotect the key (different user or PC?)");
+            bail!("Windows could not unprotect the key (different user or computer?)");
         }
         let v = Zeroizing::new(std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec());
         std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
@@ -1264,7 +1306,7 @@ impl Vault {
 
     fn finish(dir: &Path, key: Key, pr: &Parsed) -> Result<Vault, OpenError> {
         let plain = decrypt(&key, pr)?;
-        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
+        let p: PayloadOwned = serde_json::from_slice(&plain).map_err(unreadable)?;
         drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
         Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows, other: p.other })
     }

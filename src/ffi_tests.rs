@@ -463,7 +463,7 @@ fn a_mac_shows_its_screen_and_takes_input() {
         frame(&mut v);
         v.pixels[50 * SIZE.0 + 100] == 0x2f6097
     });
-    assert!(unsafe { rr_screen_send_clipboard(n, s("hello")) });
+    assert_eq!(unsafe { rr_screen_send_clipboard(n, s("hello")) }, RR_CLIP_SENT);
     assert!(heard.recv_timeout(Duration::from_secs(10)).unwrap().ends_with(b"hello"));
 
     // A new view gets everything again.
@@ -542,7 +542,7 @@ fn a_private_key_is_kept_and_goes_with_its_session() {
     assert!(set(&id, " ") == RR_OK && has() == false);
     set(&id, key);
     ok(unsafe { rr_session_delete(s(&id)) });
-    assert!(!vault::with(|v| v.has_secret(&key_name(&id))).unwrap());
+    assert!(!vault::with(|v| v.has_secret(&secrets::session_ssh_key(&id))).unwrap());
 }
 
 #[test]
@@ -569,5 +569,25 @@ fn the_header_matches() {
     for line in code.lines().filter_map(|l| l.strip_prefix("pub const RR_")) {
         let (name, value) = line.trim_end_matches(';').split_once(": i32 = ").unwrap();
         assert!(header.contains(&format!("RR_{name} = {value}")), "{name}");
+    }
+}
+
+#[test]
+fn a_shared_login_only_takes_a_password_for_its_own_name() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let login = store::Credential { id: store::new_id(), name: "Lab".into(), username: "dan".into(), ..Default::default() };
+    let key = secrets::credential_key(&login.id);
+    change(|st| {
+        st.credentials.push(login.clone());
+        Ok(())
+    })
+    .unwrap();
+    secrets::set(&key, "old").unwrap();
+    let session = Session { credential_id: Some(login.id.clone()), ..Session::default() };
+    let typed = |name: &str| Some(Login { username: name.into(), password: zeroize::Zeroizing::new("new".into()) });
+    for (name, kept) in [("eve", "old"), ("dan", "new")] {
+        assert_eq!(login_for(&session, true, typed(name), true).ok().unwrap().username, name);
+        assert_eq!(secrets::get(&key).as_deref(), Some(kept), "{name}");
     }
 }

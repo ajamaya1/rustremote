@@ -4,9 +4,10 @@
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 
 use crate::login::Limit;
+use crate::Refused;
 
 /// "host" -> 5900, "host:1" -> 5901, "host:5905" -> 5905, "host::5900" -> 5900,
 /// "[v6addr]:1" also accepted.
@@ -86,22 +87,22 @@ fn check_addresses(ip: std::net::IpAddr, local: std::net::IpAddr, allow_public: 
     // Tailscale when the connection actually leaves from a Tailscale address.
     if let Some(range) = tailscale_range(ip) {
         if tailscale_range(local) != Some(range) {
-            return Err(anyhow!(
-                "security check: Tailscale is off. {ip} is a Tailscale address, but this connection would go over \
+            bail!(Refused(format!(
+                "Tailscale is off. {ip} is a Tailscale address, but this connection would go over \
                  the ordinary network, where someone else can answer for it. Turn Tailscale on. To override, turn \
                  on \"Allow unencrypted VNC over the internet\" for this session"
-            ));
+            )));
         }
         return Ok(());
     }
     if is_private(ip) || same_ipv6_network(ip, local) {
         return Ok(());
     }
-    Err(anyhow!(
-        "security check: {ip} is a public internet address, and VNC doesn't encrypt your screen or keystrokes. \
+    bail!(Refused(format!(
+        "{ip} is a public internet address, and VNC doesn't encrypt your screen or keystrokes. \
          Connect through a VPN such as Tailscale, or an SSH session with a port forward. To override, turn on \
          \"Allow unencrypted VNC over the internet\" for this session"
-    ))
+    )))
 }
 
 /// Which of Tailscale's two ranges an address is in: 100.64.0.0/10 or
@@ -221,8 +222,8 @@ mod peer_tests {
     fn tailscale_addresses_need_tailscale() {
         let check = |peer: &str, local: &str, allow: bool| super::check_addresses(peer.parse().unwrap(), local.parse().unwrap(), allow);
         for (peer, local) in [("100.64.0.5", "192.168.1.9"), ("100.127.255.254", "10.0.0.2"), ("::ffff:100.64.0.5", "192.168.1.9"), ("fd7a:115c:a1e0::5", "fd00::9"), ("fd7a:115c:a1e0:ab12::5", "fd7a:115c:a1e1::9")] {
-            let e = check(peer, local, false).unwrap_err().to_string();
-            assert!(e.starts_with("security check: Tailscale is off"), "{peer} from {local}: {e}");
+            let e = check(peer, local, false).unwrap_err();
+            assert!(crate::refused(&e) && e.to_string().starts_with("Tailscale is off"), "{peer} from {local}: {e}");
             assert!(check(peer, local, true).is_ok());
         }
         for (peer, local) in [("100.64.0.5", "100.64.0.2"), ("::ffff:100.64.0.5", "100.100.1.1"), ("fd7a:115c:a1e0:ab12::5", "fd7a:115c:a1e0::9"), ("192.168.1.5", "192.168.1.9"), ("127.0.0.1", "127.0.0.1")] {

@@ -16,7 +16,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler,
+    SourceChangedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, RECT};
@@ -90,6 +90,9 @@ fn take(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
 struct Shared {
     page: Page,
     controller: RefCell<Option<ICoreWebView2Controller>>,
+    /// What makes views, and whether they keep nothing: for sign-in windows.
+    env: RefCell<Option<(ICoreWebView2Environment, bool)>>,
+    popups: RefCell<Vec<Popup>>,
 }
 
 impl std::ops::Deref for Shared {
@@ -104,6 +107,205 @@ impl Shared {
         let c = self.controller.borrow().clone()?;
         // SAFETY: plain call on a live object.
         unsafe { c.CoreWebView2() }.ok()
+    }
+}
+
+/// A small sign-in window. Our own rather than Edge's, so that it follows the
+/// same rules as the tab, and is out of sight whenever the tab is: when the
+/// vault locks, above all.
+struct Popup {
+    window: isize,
+    /// None while Edge is starting it.
+    controller: Option<ICoreWebView2Controller>,
+}
+
+mod popup {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Weak;
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, RECT as Rect, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{self as win, *};
+
+    thread_local! {
+        /// The tab each window belongs to.
+        static OWNERS: RefCell<Vec<(isize, Weak<Shared>)>> = const { RefCell::new(Vec::new()) };
+        static REGISTERED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn owner(window: isize) -> Option<Rc<Shared>> {
+        OWNERS.with_borrow(|o| o.iter().find(|(w, _)| *w == window).and_then(|(_, sh)| sh.upgrade()))
+    }
+
+    fn controller(sh: &Shared, window: isize) -> Option<ICoreWebView2Controller> {
+        sh.popups.borrow().iter().find(|p| p.window == window).and_then(|p| p.controller.clone())
+    }
+
+    unsafe extern "system" fn on_message(w: isize, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+        match m {
+            WM_CLOSE => {
+                match owner(w) {
+                    Some(sh) => close(&sh, |p| p.window == w),
+                    None => _ = DestroyWindow(w),
+                }
+                return 0;
+            }
+            WM_SIZE => {
+                if let Some(c) = owner(w).and_then(|sh| controller(&sh, w)) {
+                    let _ = c.SetBounds(inside(w));
+                }
+            }
+            WM_SETFOCUS => {
+                if let Some(c) = owner(w).and_then(|sh| controller(&sh, w)) {
+                    let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+            }
+            _ => {}
+        }
+        DefWindowProcW(w, m, a, b)
+    }
+
+    fn inside(w: isize) -> RECT {
+        let mut r = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: an out-parameter; a stale window leaves it empty.
+        unsafe { GetClientRect(w, &mut r) };
+        RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// There is no address bar: the title says which site it is, so that nobody
+    /// types a password into the wrong one.
+    fn set_title(window: isize, url: &str) {
+        let site = host_of(url);
+        let title = wide(&if site.is_empty() { "Windows 365".into() } else { format!("{site} \u{2013} Windows 365") });
+        // SAFETY: a terminated string.
+        unsafe { SetWindowTextW(window, title.as_ptr()) };
+    }
+
+    /// Answers the page's wish for a window of `size` (in points).
+    pub fn open(sh: &Rc<Shared>, args: &ICoreWebView2NewWindowRequestedEventArgs, size: (u32, u32)) -> Result<()> {
+        let (env, private) = sh.env.borrow().clone().ok_or_else(|| anyhow!("no environment"))?;
+        let mut main = HWND::default();
+        let c = sh.controller.borrow().clone().ok_or_else(|| anyhow!("no page"))?;
+        // SAFETY: documented window and WebView2 calls on the window's thread;
+        // strings are terminated and live through their call.
+        unsafe {
+            c.ParentWindow(&mut main)?;
+            let main = GetAncestor(main.0 as isize, GA_ROOT);
+            let class = wide("RustRemoteSignIn");
+            if !REGISTERED.replace(true) {
+                let mut k: WNDCLASSW = std::mem::zeroed();
+                k.lpfnWndProc = Some(on_message);
+                (k.hInstance, k.lpszClassName) = (GetModuleHandleW(std::ptr::null()), class.as_ptr());
+                (k.hCursor, k.hbrBackground) = (LoadCursorW(0, IDC_ARROW), 6); // COLOR_WINDOW + 1
+                RegisterClassW(&k);
+            }
+            let scale = |v: u32, most: u32| (v.clamp(300, most) * GetDpiForWindow(main).max(96) / 96) as i32;
+            let (w, h) = (scale(size.0, 1000), scale(size.1, 800));
+            let mut r = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+            GetWindowRect(main, &mut r);
+            let (x, y) = ((r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2);
+            let style = WS_POPUPWINDOW | WS_CAPTION | WS_THICKFRAME | win::WS_CLIPCHILDREN;
+            let window = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, x, y.max(0), w, h, main, 0, GetModuleHandleW(std::ptr::null()), std::ptr::null());
+            if window == 0 {
+                return Err(anyhow!("no window"));
+            }
+            set_title(window, "");
+            OWNERS.with_borrow_mut(|o| o.push((window, Rc::downgrade(sh))));
+            sh.popups.borrow_mut().push(Popup { window, controller: None });
+
+            let wait = args.GetDeferral()?;
+            args.SetHandled(BOOL::from(true))?;
+            let (tab, args) = (sh.clone(), args.clone());
+            let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, c| {
+                let r = hr.map_err(|e| anyhow!("{e}")).and_then(|()| c.ok_or_else(|| anyhow!("no controller")));
+                if let Err(e) = r.and_then(|c| ready(&tab, window, c, &args)) {
+                    tab.log(format!("a sign-in window could not open: {e}"));
+                    close(&tab, |p| p.window == window);
+                }
+                wait.Complete()
+            }));
+            let r = make_controller(&env, HWND(window as *mut c_void), private, &done);
+            if r.is_err() {
+                close(sh, |p| p.window == window);
+            }
+            r
+        }
+    }
+
+    fn ready(sh: &Rc<Shared>, window: isize, c: ICoreWebView2Controller, args: &ICoreWebView2NewWindowRequestedEventArgs) -> Result<()> {
+        // SAFETY: documented WebView2 calls with live objects, on the window's thread.
+        unsafe {
+            let known = sh.popups.borrow_mut().iter_mut().find(|p| p.window == window).map(|p| p.controller = Some(c.clone())).is_some();
+            if !known {
+                return Ok(c.Close()?); // closed meanwhile, with its tab perhaps
+            }
+            c.SetBounds(inside(window))?;
+            let v = c.CoreWebView2()?;
+            protect(sh, &v)?;
+            let mut token = EventRegistrationToken::default();
+            v.add_SourceChanged(
+                &SourceChangedEventHandler::create(Box::new(move |view, _| {
+                    if let Some(v) = view {
+                        set_title(window, &take(|p| v.Source(p)));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            let w = Rc::downgrade(sh);
+            v.add_WindowCloseRequested(
+                &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                    // Not from inside its own event: the window does it next.
+                    if w.strong_count() > 0 {
+                        PostMessageW(window, WM_CLOSE, 0, 0);
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            args.SetNewWindow(&v)?;
+            sh.log("opened a sign-in window");
+            if sh.visible.get() {
+                show(sh, true);
+                SetForegroundWindow(window);
+            } else {
+                c.SetIsVisible(BOOL::from(false))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sign-in windows go with their tab: on top of it, or out of sight.
+    pub fn show(sh: &Shared, on: bool) {
+        let all: Vec<_> = sh.popups.borrow().iter().map(|p| (p.window, p.controller.clone())).collect();
+        for (window, c) in all {
+            let Some(c) = c else { continue };
+            // SAFETY: plain calls on live objects; a stale window is refused.
+            unsafe {
+                let _ = c.SetIsVisible(BOOL::from(on));
+                ShowWindow(window, if on { SW_SHOWNA } else { SW_HIDE });
+            }
+        }
+    }
+
+    pub fn close(sh: &Shared, which: impl Fn(&Popup) -> bool) {
+        let (gone, stay): (Vec<_>, Vec<_>) = sh.popups.take().into_iter().partition(which);
+        sh.popups.replace(stay);
+        for p in gone {
+            OWNERS.with_borrow_mut(|o| o.retain(|(w, _)| *w != p.window));
+            // SAFETY: closes our own view and window; neither is used afterwards.
+            unsafe {
+                if let Some(c) = p.controller {
+                    let _ = c.Close();
+                }
+                DestroyWindow(p.window);
+            }
+        }
     }
 }
 
@@ -124,7 +326,7 @@ pub struct CloudTab {
 impl CloudTab {
     pub fn new(s: &Session, ctx: &egui::Context) -> Self {
         let private = rules::private(s, rustremote::policy::get());
-        let sh = Shared { page: Page::new(ctx), controller: RefCell::new(None) };
+        let sh = Shared { page: Page::new(ctx), controller: RefCell::new(None), env: RefCell::new(None), popups: RefCell::default() };
         Self {
             sh: Rc::new(sh),
             id: s.id.clone(),
@@ -193,6 +395,7 @@ impl CloudTab {
                 // SAFETY: plain call on a live object.
                 let _ = unsafe { c.SetIsVisible(BOOL::from(on)) };
             }
+            popup::show(&self.sh, on);
         }
     }
 }
@@ -209,25 +412,25 @@ fn make_view(sh: &Rc<Shared>, env: &ICoreWebView2Environment, parent: HWND, boun
         }
         Ok(())
     }));
+    *sh.env.borrow_mut() = Some((env.clone(), private));
+    make_controller(env, parent, private, &done)
+}
+
+fn make_controller(env: &ICoreWebView2Environment, parent: HWND, private: bool, done: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler) -> Result<()> {
     // SAFETY: documented WebView2 calls with live objects.
     unsafe {
         let env10: ICoreWebView2Environment10 = env.cast()?;
         let o = env10.CreateCoreWebView2ControllerOptions()?;
         o.SetIsInPrivateModeEnabled(BOOL::from(private))?;
-        env10.CreateCoreWebView2ControllerWithOptions(parent, &o, &done)?;
+        env10.CreateCoreWebView2ControllerWithOptions(parent, &o, done)?;
     }
     Ok(())
 }
 
-fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<()> {
+/// The rules for every page, in the tab and in a sign-in window.
+fn protect(sh: &Rc<Shared>, v: &ICoreWebView2) -> Result<()> {
     // SAFETY: documented WebView2 calls with live objects, all on the window's thread.
     unsafe {
-        if sh.closed.get() {
-            return Ok(c.Close()?); // the tab was closed meanwhile
-        }
-        c.SetBounds(bounds)?;
-        c.SetIsVisible(BOOL::from(sh.visible.get()))?; // hidden while starting
-        let v = c.CoreWebView2()?;
         let s: ICoreWebView2Settings4 = v.Settings()?.cast()?;
         s.SetAreDevToolsEnabled(false)?;
         s.SetAreHostObjectsAllowed(false)?;
@@ -251,6 +454,52 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
             })),
             &mut token,
         )?;
+        let w = Rc::downgrade(sh);
+        v.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |view, args| {
+                let (Some(sh), Some(v), Some(a)) = (w.upgrade(), view, args) else { return Ok(()) };
+                let url = take(|p| a.Uri(p));
+                let mut popup = BOOL::default();
+                if let Ok(f) = a.WindowFeatures() {
+                    f.HasSize(&mut popup)?;
+                }
+                match new_window(&url, popup.as_bool()) {
+                    NewWindow::Block => a.SetHandled(BOOL::from(true))?,
+                    NewWindow::ThisTab => {
+                        a.SetHandled(BOOL::from(true))?;
+                        sh.log(format!("opening {} in this tab", host_of(&url)));
+                        v.Navigate(&HSTRING::from(url))?;
+                    }
+                    NewWindow::Popup => {
+                        let (mut width, mut height) = (0, 0);
+                        if let Ok(f) = a.WindowFeatures() {
+                            let _ = (f.Width(&mut width), f.Height(&mut height));
+                        }
+                        if let Err(e) = popup::open(&sh, &a, (width, height)) {
+                            sh.log(format!("a sign-in window could not open: {e}"));
+                            a.SetHandled(BOOL::from(true))?;
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
+}
+
+fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<()> {
+    // SAFETY: documented WebView2 calls with live objects, all on the window's thread.
+    unsafe {
+        if sh.closed.get() {
+            return Ok(c.Close()?); // the tab was closed meanwhile
+        }
+        c.SetBounds(bounds)?;
+        c.SetIsVisible(BOOL::from(sh.visible.get()))?; // hidden while starting
+        let v = c.CoreWebView2()?;
+        protect(sh, &v)?;
+        let mut token = EventRegistrationToken::default();
         let w = Rc::downgrade(sh);
         v.add_SourceChanged(
             &SourceChangedEventHandler::create(Box::new(move |view, _| {
@@ -281,28 +530,6 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
             &mut token,
         )?;
         let w = Rc::downgrade(sh);
-        v.add_NewWindowRequested(
-            &NewWindowRequestedEventHandler::create(Box::new(move |view, args| {
-                let (Some(sh), Some(v), Some(a)) = (w.upgrade(), view, args) else { return Ok(()) };
-                let url = take(|p| a.Uri(p));
-                let mut popup = BOOL::default();
-                if let Ok(f) = a.WindowFeatures() {
-                    f.HasSize(&mut popup)?;
-                }
-                match new_window(&url, popup.as_bool()) {
-                    NewWindow::Block => a.SetHandled(BOOL::from(true))?,
-                    NewWindow::ThisTab => {
-                        a.SetHandled(BOOL::from(true))?;
-                        sh.log(format!("opening {} in this tab", host_of(&url)));
-                        v.Navigate(&HSTRING::from(url))?;
-                    }
-                    NewWindow::Popup => {}
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        let w = Rc::downgrade(sh);
         v.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |view, args| {
                 if let (Some(sh), Some(a)) = (w.upgrade(), args) {
@@ -310,6 +537,7 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
                     a.ProcessFailedKind(&mut kind)?;
                     if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
                         sh.controller.borrow_mut().take();
+                        popup::close(&sh, |_| true);
                         sh.fail("Microsoft Edge WebView2 ended unexpectedly".into());
                     } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
                         sh.log("the page crashed; loading it again");
@@ -407,6 +635,7 @@ impl TabSession for CloudTab {
         if self.shown {
             give_back_keyboard(self.parent);
         }
+        popup::close(&self.sh, |_| true);
         let c = self.sh.controller.borrow_mut().take();
         if let Some(c) = c {
             // SAFETY: closes our own view; the object isn't used afterwards.
@@ -487,6 +716,97 @@ mod tests {
         while d.exists() || rules::is_wiping(&id) {
             assert!(t.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Edge itself obeys variables like WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+    /// (a debugging port, say), whatever the app asks for. This one names a
+    /// browser that isn't there, which is easy to see.
+    #[test]
+    fn variables_cannot_change_the_browser() {
+        const CHILD: &str = "RR_WEBVIEW_CHILD";
+        const FOLDER: &str = "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "cloudpc::tests::variables_cannot_change_the_browser", "--nocapture"])
+                .env(CHILD, "1")
+                .env(FOLDER, "C:\\rr-no-such-folder")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let version = || {
+            let mut v = PWSTR::null();
+            // SAFETY: an out-parameter; the string is freed by `take`.
+            unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut v) }.map(|()| take(|p| {
+                // SAFETY: a valid out-parameter.
+                unsafe { *p = v };
+                Ok(())
+            }))
+        };
+        let before = version();
+        assert!(before.as_ref().map_or(true, String::is_empty), "the variable is obeyed: {before:?}");
+        crate::winsec::harden_process();
+        match version() {
+            Ok(v) if !v.is_empty() => {}
+            // Fine on a computer without WebView2, but only there.
+            other => assert!(!std::path::Path::new("C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application").exists(), "{other:?}"),
+        }
+    }
+
+    /// A sign-in window follows the tab's rules, is out of sight when the tab
+    /// is (a locked vault), and goes with it. Shows a small window for a moment.
+    #[test]
+    #[ignore = "needs internet"]
+    fn a_sign_in_window_goes_with_its_tab() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextW, IsWindow, IsWindowVisible};
+        crate::winsec::harden_process();
+        let mut tab = CloudTab::new(&Session { protocol: store::Protocol::CloudPc, ..Session::default() }, &egui::Context::default());
+        // SAFETY: windows of our own on this thread, destroyed below.
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 1100, 800, None, None, None, None).unwrap();
+            tab.start(parent, RECT { left: 0, top: 0, right: 1000, bottom: 700 }).unwrap();
+            let until = |what: &str, done: &dyn Fn() -> bool| {
+                let t = Instant::now();
+                while !done() {
+                    assert!(t.elapsed() < Duration::from_secs(60), "{what}: {:?}", tab.sh.page.log.borrow());
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            };
+            until("the page", &|| host_of(&tab.sh.url.borrow()) == "login.microsoftonline.com");
+            let run = |js: PCWSTR| tab.sh.view().unwrap().ExecuteScript(js, None).unwrap();
+            let popups = || tab.sh.popups.borrow().iter().filter(|p| p.controller.is_some()).map(|p| p.window).collect::<Vec<_>>();
+            let open = w!("window.rr = window.open('https://login.microsoftonline.com/', '', 'width=300,height=300')");
+            run(open);
+            until("the window", &|| popups().len() == 1);
+            let first = popups()[0];
+            assert!(IsWindowVisible(first) != 0);
+            until("the site in its title", &|| {
+                let mut t = [0u16; 100];
+                let n = GetWindowTextW(first, t.as_mut_ptr(), 100);
+                String::from_utf16_lossy(&t[..n as usize]).starts_with("login.")
+            });
+            run(w!("window.rr.location = 'http://plain.invalid/'"));
+            until("the refusal", &|| tab.sh.page.log.borrow().iter().any(|l| l.contains("isn't encrypted")));
+            popup::show(&tab.sh, false);
+            assert!(IsWindowVisible(first) == 0);
+            popup::show(&tab.sh, true);
+            assert!(IsWindowVisible(first) != 0);
+            run(w!("window.rr.close()"));
+            until("the page to close it", &|| popups().is_empty());
+            assert!(IsWindow(first) == 0);
+            run(open);
+            until("another window", &|| popups().len() == 1);
+            let second = popups()[0];
+            tab.disconnect();
+            assert!(IsWindow(second) == 0);
+            let _ = DestroyWindow(parent);
         }
     }
 

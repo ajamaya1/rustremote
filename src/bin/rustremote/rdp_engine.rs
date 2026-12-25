@@ -92,6 +92,19 @@ pub fn remember_fingerprint(file: &Path, endpoint: &str, fp: &str) -> Result<()>
     Ok(())
 }
 
+/// Forgets the certificate of a PC. False: none was remembered.
+pub fn forget_fingerprint(file: &Path, endpoint: &str) -> Result<bool> {
+    let old = std::fs::read_to_string(file).unwrap_or_default();
+    let text: String = old.lines().filter(|l| line_for(l, endpoint).is_none()).map(|l| format!("{l}\n")).collect();
+    if text.lines().count() == old.lines().count() {
+        return Ok(false);
+    }
+    let tmp = file.with_extension("tmp");
+    crate::winsec::write_private(&tmp, text.as_bytes())?;
+    std::fs::rename(&tmp, file)?;
+    Ok(true)
+}
+
 fn fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
@@ -380,7 +393,7 @@ fn build_config(p: &Params, sh: &Arc<Shared>, clipboard: bool, pictures: Picture
         .with_password(p.password.as_str())
         .with_client_build(0)
         .with_client_dir("C:\\Windows\\System32\\mstscax.dll")
-        .with_client_name("RustRemote")
+        .with_client_name(rustremote::NAME)
         .with_platform(MajorPlatformType::MACINTOSH)
         .with_keyboard_layout(0x409) // see Keys: characters a US keyboard lacks are sent as text
         .with_desktop_width(w)
@@ -469,7 +482,7 @@ fn causes(e: &dyn std::error::Error) -> String {
     out
 }
 
-const LOGIN_TIP: &str = "Right-click the tab > \"Reconnect as…\" to retype the login. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.";
+const LOGIN_TIP: &str = "Click \"Reconnect\" to type the login again. For a local account on that PC use .\\user or PCNAME\\user; for a Microsoft account use the full email.";
 
 /// The server would not, or could not, do Network Level Authentication.
 fn wants_no_nla(e: &ConnectorError) -> bool {
@@ -484,7 +497,7 @@ fn wants_no_nla(e: &ConnectorError) -> bool {
     }
 }
 
-const NO_NLA: &str = "This PC didn't offer Network Level Authentication (NLA), so the password was not sent. Turn on NLA in the PC's Remote Desktop settings.";
+const NO_NLA: &str = "The PC didn't offer Network Level Authentication (NLA), so the password was not sent. Turn on NLA in the PC's Remote Desktop settings.";
 
 fn explain_failure(e: &ConnectorError, refused: bool, strict: bool, allow_no_nla: bool) -> End {
     let text = causes(e);
@@ -625,7 +638,7 @@ async fn one_connection(client: RdpClient, rx: &mut OutputEventReceiver, sh: &Sh
             RdpOutputEvent::AutoReconnecting { response, .. } => {
                 let _ = response.send(AutoReconnectDecision::Stop); // we reconnect ourselves
             }
-            RdpOutputEvent::DisplayResizeFallback(_) => sh.log("this PC can't change the size of a running session; reconnecting"),
+            RdpOutputEvent::DisplayResizeFallback(_) => sh.log("the PC can't change the size of a running session; reconnecting"),
             RdpOutputEvent::ServerRedirected { target } => sh.log(format!("sent on to {target}")),
             RdpOutputEvent::LogonError(e) => sh.log(format!("login message from the PC: {e:?}")),
             RdpOutputEvent::ConnectionFailure(e) => {

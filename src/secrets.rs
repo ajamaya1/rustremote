@@ -28,7 +28,7 @@ pub fn credential_ssh_key(id: &str) -> String {
 
 /// The key in the vault that a session logs in with: its login's, or its own.
 pub fn ssh_key_for(s: &crate::store::Session) -> Option<String> {
-    let login = s.credential_id.as_deref().map(credential_ssh_key);
+    let login = crate::vault::with(|v| v.store().login_of(s).map(|c| credential_ssh_key(&c.id))).flatten();
     [login, Some(session_ssh_key(&s.id))].into_iter().flatten().find(|k| has(k))
 }
 

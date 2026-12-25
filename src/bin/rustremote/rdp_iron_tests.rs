@@ -145,8 +145,17 @@ fn remembered_certificates() {
     remember_fingerprint(&f, "PC1", "CC").unwrap();
     assert_eq!(known_fingerprint(&f, "pc1").as_deref(), Some("CC"));
     assert_eq!(known_fingerprint(&f, "pc2").as_deref(), Some("BB"));
+
     assert_eq!(std::fs::read_to_string(&f).unwrap().lines().count(), 2);
     assert!(!std::fs::read_to_string(&f).unwrap().to_lowercase().contains("pc1"), "names are hidden");
+    assert!(forget_fingerprint(&f, "Pc1").unwrap() && !forget_fingerprint(&f, "pc1").unwrap());
+    assert_eq!((known_fingerprint(&f, "pc1"), known_fingerprint(&f, "pc2").as_deref()), (None, Some("BB")));
+    // The name it is remembered under is the one the connection uses.
+    let d = f.with_extension("d");
+    std::fs::create_dir_all(&d).unwrap();
+    remember_fingerprint(&d.join(KNOWN), "box.example.com:3390", "DD").unwrap();
+    assert!(!forget_certificate(&d, "box.example.com", 3389).unwrap() && forget_certificate(&d, "Box.example.com", 3390).unwrap());
+    std::fs::remove_dir_all(&d).unwrap();
     std::fs::remove_file(&f).unwrap();
 }
 
@@ -416,6 +425,24 @@ fn connects_draws_sends_input_and_reconnects() {
         let (k, m) = (lock(&pc.keys).join(" "), lock(&pc.mouse).join(" "));
         k.contains("Pressed { code: 30") && k.contains("Released { code: 30") && m.contains("Left, pressed: true") && m.contains("Left, pressed: false")
     });
+
+    // A dialog open over it keeps the keyboard, even with no field in use.
+    lock(&pc.keys).clear();
+    let behind = |t: &mut RdpTab, events: Vec<Event>| {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 560.0))), events, focused: true, ..Default::default() };
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: 1.0 }));
+            egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| ui.label("Log in"));
+        });
+    };
+    behind(&mut t, vec![]);
+    behind(&mut t, vec![]);
+    behind(&mut t, vec![key(Key::Z, Key::Z, true, Modifiers::NONE), text("z"), key(Key::Z, Key::Z, false, Modifiers::NONE)]);
+    for _ in 0..3 {
+        frame(&ctx, &mut t, vec![]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!lock(&pc.keys).join(" ").contains("code: 44"), "typed into the dialog, sent to the PC");
 
     // Moved to its own window with a key held down: the key is let go, the
     // connection stays, and typing goes on there.

@@ -12,6 +12,7 @@ mod cloudpc;
 #[cfg_attr(not(windows), path = "pty_unix.rs")]
 mod conpty;
 mod fonts;
+mod known;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
 #[cfg(target_os = "macos")]
@@ -49,10 +50,6 @@ use rustremote::{audit, passkey, secrets, store, sync_vault, vault, winsec};
 
 fn main() {
     winsec::harden_process();
-    // Some TLS code writes each connection's keys to the file this names, for
-    // debugging. Nothing here should: forget it before any thread starts, for
-    // this program and the ones it starts.
-    std::env::remove_var("SSLKEYLOGFILE");
     // Started by ssh.exe as SSH_ASKPASS: answer the prompt and exit.
     // (Windows only: elsewhere ssh always runs in a tab and asks there.)
     if let (true, Ok(key)) = (cfg!(windows), std::env::var(launch::ASKPASS_ENV)) {

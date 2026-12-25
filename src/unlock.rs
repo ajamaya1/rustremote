@@ -38,7 +38,8 @@ pub fn open_typed(dir: &Path, typed: &str, code: Option<&str>) -> Result<(Vault,
     match open(typed) {
         Ok(v) => Ok((v, Zeroizing::new(typed.to_string()))),
         Err(e) => match as_code(typed).filter(|c| **c != typed) {
-            Some(c) => open(&c).map(|v| (v, c)).map_err(|_| e),
+            // "Newer" means this spelling was right: say that, not "wrong password".
+            Some(c) => open(&c).map(|v| (v, c)).map_err(|second| if matches!(second, OpenError::Newer) { second } else { e }),
             None => Err(e),
         },
     }
@@ -48,7 +49,7 @@ pub fn open_typed(dir: &Path, typed: &str, code: Option<&str>) -> Result<(Vault,
 pub fn open_export(bytes: &[u8], pw: &str, code: Option<&str>) -> anyhow::Result<Import> {
     vault::open_export(bytes, pw, code).or_else(|e| match as_code(pw).filter(|c| **c != pw) {
         // The other spelling may be right and still need the code.
-        Some(c) => vault::open_export(bytes, &c, code).map_err(|second| if second.to_string() == vault::NEEDS_CODE { second } else { e }),
+        Some(c) => vault::open_export(bytes, &c, code).map_err(|second| if second.to_string() == vault::NEEDS_CODE || second.to_string().contains("newer version") { second } else { e }),
         None => Err(e),
     })
 }

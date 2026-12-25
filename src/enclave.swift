@@ -83,8 +83,8 @@ public func rrEnclaveOpen(_ idPtr: UnsafePointer<UInt8>, _ len: Int, _ salt: Uns
     let context = LAContext()
     #if os(iOS)
     context.localizedReason = "Unlock your vault"
-    #else
-    context.localizedReason = "unlock your RustRemote vault"
+    #else // the Mac puts the app's name in front: "<name> is trying to ..."
+    context.localizedReason = "unlock your vault"
     #endif
     guard let key = try? SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: Data(id[2..<2 + n]), authenticationContext: context),
           let other = try? P256.KeyAgreement.PublicKey(rawRepresentation: Data(id[(2 + n)...]))

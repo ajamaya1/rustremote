@@ -7,7 +7,7 @@ Windows uses Microsoft's own Remote Desktop. The Mac version has its own built i
 ## Connect
 
 1. **New session** → **RDP**.
-2. Type the host, username and password. **Domain** is optional.
+2. Type the host, user name and password. **Domain** is optional.
 3. Click **Connect**.
 
 - Local account on that PC: `.\user` or `PCNAME\user`.
@@ -27,13 +27,15 @@ Windows uses Microsoft's own Remote Desktop. The Mac version has its own built i
 - **Ignore certificate errors** (not recommended)
 - **RD Gateway**
 - **Mac only:** **Allow PCs without Network Level Authentication** (not recommended).
-- **Windows only:** **Use all monitors**, **Extra FreeRDP arguments**, and **H.264 graphics** with FreeRDP.
+- **Windows only:** **Use all monitors**, and with FreeRDP also **H.264 graphics** and **Extra FreeRDP arguments** (shown once **RDP app for separate windows** is **FreeRDP 3**).
 
-## "Do you trust this PC?" (Mac)
+## "Do you trust this computer?" (Mac)
 
-The first time, you see the PC's certificate fingerprint **before** your password is sent. Choose **Cancel**, **Connect once** or **Connect and remember**. If you later see **This PC's certificate has CHANGED** and don't know why, cancel and check.
+The first time, you see the PC's fingerprint **before** your password is sent. Choose **Cancel**, **Connect once** or **Connect and remember**. If you later see **This computer's key has changed** and don't know why, cancel and check.
 
 On Windows, Windows shows its own warnings.
+
+To be asked again, right-click the session → **Forget this computer's key…**.
 
 ## Keys
 
@@ -47,7 +49,7 @@ To use other windows instead of tabs, see [Windows for sessions](Own-windows).
 The tab says why. The usual reasons:
 
 - **The PC can't be reached:** is it on, awake, with Remote Desktop turned on?
-- **The name or password isn't accepted:** right-click the tab → **Reconnect as…**.
+- **The name or password isn't accepted:** click **Reconnect** and type them again.
 - **This account isn't allowed to use Remote Desktop:** someone who manages the PC can allow it.
 - **Didn't offer Network Level Authentication (Mac):** turn it on in the PC's Remote Desktop settings.
 - Right-click the tab → **Show log** for details.
