@@ -185,13 +185,13 @@ Logging in:
 
 ## VNC: live video
 
-RustRemote can use the same video mode as Screen Sharing between two Macs. The Mac sends its screen as an encrypted 60 fps video, and the graphics card decodes it. It needs all of this:
+RustRemote can use the same video mode as Screen Sharing between two Macs. The Mac sends its screen as an encrypted 60 fps video, and the graphics chip decodes it. It needs all of this:
 
-- the Mac has Apple silicon and macOS 14 or newer, one screen, and you log in with a Mac account,
-- this is a Windows PC with an NVIDIA graphics card that decodes HEVC 4:4:4 (RTX 20 series or newer),
-- UDP ports 5900 and 5901 aren't blocked between the two, or used by another live session on this PC.
+- the Mac you connect to has Apple silicon and macOS 14 or newer, one screen, and you log in with a Mac account,
+- this computer is a Mac with Apple silicon, or a Windows PC with an NVIDIA graphics card (RTX 20 series or newer) or Microsoft's "HEVC Video Extensions" (many PCs have them; otherwise from the Microsoft Store). With the extensions, Intel graphics from 10th-generation Core and Arc decode the video if their driver offers it; on other PCs, such as those with AMD graphics, the processor does, which can stutter when the whole screen moves,
+- UDP ports 5900 and 5901 aren't blocked between the two, or used by another live session on this computer. If this is a Mac, someone who is viewing its screen live over the same network also uses them. Just having Screen Sharing turned on is fine.
 
-If it can't start, the tab says why and keeps trying; it never switches to the standard mode by itself. Without a Mac user name in the session, RustRemote asks for one. The tab shows **Live video** next to the frame rate. Sound isn't played yet. To use the standard mode instead, untick **Live video** in the session's settings.
+If it can't start, the tab says why and keeps trying; it never switches to the standard mode by itself. Without a Mac user name in the session, RustRemote asks for one. The tab shows **Live video** next to the frame rate. Sound isn't played yet. To use the standard mode instead, turn off **Live video** in the session's options.
 
 ## VNC: set up the Mac
 

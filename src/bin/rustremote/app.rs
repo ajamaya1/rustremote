@@ -15,6 +15,7 @@ use crate::transfer::Transfer;
 use crate::vault_ui::{self, VaultGate};
 use crate::store::{self, Credential, Protocol, RdpEngine, RdpNetwork, Session, Settings, Store};
 use std::path::PathBuf;
+use rustremote::hp;
 use rustremote::tuning::Quality;
 
 #[derive(Clone, PartialEq)]
@@ -197,10 +198,9 @@ fn vnc_options(ui: &mut egui::Ui, s: &mut Session) {
             }
         });
     });
-    if on_windows() {
-        theme::switch_row(ui, "Live video", "For Macs with Apple silicon. Needs your Mac user name, and an NVIDIA graphics card in this PC. Off: the standard VNC mode.", &mut o.live);
-    } else if theme::mac_skin() {
-        ui.add_enabled_ui(false, |ui| theme::switch_row(ui, "Live video", "Windows only for now. It is encrypted; this Mac uses the standard mode.", &mut false));
+    if hp::SUPPORTED {
+        let here = if on_windows() { "an NVIDIA graphics card in this PC (RTX 20 series or newer) or Microsoft's HEVC Video Extensions" } else { "Apple silicon in this Mac too" };
+        theme::switch_row(ui, "Live video", &format!("For Macs with Apple silicon. Needs your Mac user name, and {here}. Off: the standard VNC mode."), &mut o.live);
     }
     if !theme::mac_skin() {
         let mut swap = !o.no_swap;
@@ -210,7 +210,7 @@ fn vnc_options(ui: &mut egui::Ui, s: &mut Session) {
     theme::switch_row(ui, "View only", "Don't send the keyboard and mouse.", &mut o.view_only);
     theme::switch_row(ui, "Share clipboard", "Both ways.", &mut o.clipboard);
     theme::switch_row(ui, "Allow unencrypted VNC over the internet", "Not recommended.", &mut o.allow_public);
-    if !(on_windows() && o.live) {
+    if !(hp::SUPPORTED && o.live) {
         theme::switch_row(ui, "Allow the old Mac login", "It can't check that it's really your Mac. Only for a Mac that is refused without it: someone who answers in its place could get your password.", &mut o.allow_old_login);
     }
     ui.add_space(6.0);
@@ -628,7 +628,7 @@ impl App {
             None => (session.username.clone(), session.domain.clone(), saved.then(|| secrets::session_key(&session.id))),
         };
         // Live video logs in with a Mac account: ask for its name.
-        let needs_user = session.protocol == Protocol::Vnc && session.vnc.live && cfg!(windows) && username.is_empty();
+        let needs_user = session.protocol == Protocol::Vnc && session.vnc.live && hp::SUPPORTED && username.is_empty();
         if let Some(pw) = key.as_deref().filter(|_| !force_prompt && !needs_user).and_then(secrets::get) {
             self.launch(&session, ResolvedCreds { username, domain, password: pw });
             return;
@@ -2306,7 +2306,7 @@ impl App {
         let (go, cancel) = theme::dialog(ctx, &title, 340.0, |ui| {
             theme::quiet(ui, address(&p.session));
             let hint = match p.session.protocol {
-                Protocol::Vnc if p.session.vnc.live && cfg!(windows) => "Mac account (needed for live video)",
+                Protocol::Vnc if p.session.vnc.live && hp::SUPPORTED => "Mac account (needed for live video)",
                 Protocol::Vnc => "Mac account (blank = VNC password)",
                 _ => "",
             };
