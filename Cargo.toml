@@ -81,7 +81,17 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSHTTPCookie", "NSRunLoop", "NSString", "NSThread", "NSTimer", "NSURL", "NSURLRequest", "NSURLResponse", "NSUUID", "NSValue"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
+# The iPad app has no ssh program to run, so SSH is built in there (src/ssh_core).
+# Everywhere else only tests/ssh.rs compiles it, from the entries below.
+[target.'cfg(target_os = "ios")'.dependencies]
+russh = { version = "0.67.1", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros", "io-util"] }
+# Without "std" a server can't make an endless window title fill the memory.
+vt100 = { version = "0.18.1", default-features = false }
+
 [dev-dependencies]
+russh = { version = "0.67.1", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros", "io-util"] }
 # Random-input tests of the protocol parsers (tests/fuzz_*.rs).
 proptest = { version = "1", default-features = false, features = ["std"] }
 

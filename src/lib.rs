@@ -25,6 +25,8 @@ pub mod session;
 pub mod store;
 pub mod tailnet;
 pub mod tuning;
+#[cfg(target_os = "ios")] // tested by tests/ssh.rs
+pub mod ssh_core;
 pub mod pace;
 pub mod policy;
 #[cfg(not(target_os = "ios"))]
