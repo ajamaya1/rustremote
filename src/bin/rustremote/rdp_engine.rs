@@ -22,7 +22,7 @@ use ironrdp::client::output_channel::{output_channel, OutputEventReceiver};
 use ironrdp::client::rdp::{AutoReconnectDecision, RdpClient, RdpInputSender, RdpOutputEvent};
 use ironrdp::connector::{ConnectorError, ConnectorErrorKind};
 use ironrdp::pdu::gcc::ConnectionType;
-use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp::pdu::rdp::capability_sets::{InputFlags, MajorPlatformType};
 use ironrdp::pdu::rdp::client_info::PerformanceFlags;
 use ironrdp::session::GracefulDisconnectReason;
 use sha2::{Digest, Sha256};
@@ -231,6 +231,10 @@ pub struct State {
     /// Certificate accepted for this tab only.
     pub trusted_once: Option<String>,
     pub refused: bool,
+    /// Counts connections, so a login picked for one isn't typed into the next.
+    pub link: u64,
+    /// The PC takes characters as such, whatever keyboard it has.
+    pub takes_text: bool,
 }
 
 pub struct Shared {
@@ -618,6 +622,7 @@ async fn one_connection(client: RdpClient, rx: &mut OutputEventReceiver, sh: &Sh
                 sh.log("connected");
                 sh.set(TabStatus::Connected);
             }
+            RdpOutputEvent::ServerInputFlags(f) => lock(&sh.st).takes_text = f.contains(InputFlags::UNICODE),
             RdpOutputEvent::LoginComplete => sh.log("logged in"),
             RdpOutputEvent::PointerDefault => set_pointer(sh, Pointer::Arrow),
             RdpOutputEvent::PointerHidden => set_pointer(sh, Pointer::Hidden),
@@ -691,6 +696,8 @@ pub fn run_session(p: Params, sh: Arc<Shared>, clip: Option<ClipFactory>) {
             st.input = Some(client.input_sender());
             st.deadline = Instant::now() + CONNECT_LIMIT;
             st.refused = false;
+            st.link += 1;
+            st.takes_text = false;
         }
         let began = Instant::now();
         let end = rt.block_on(one_connection(client, &mut rx, &sh, &p, &failures));

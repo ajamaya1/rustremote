@@ -36,13 +36,14 @@ raw-window-handle = "0.6"
 argon2 = "0.5"
 aes-gcm = "0.10"
 x25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
-zeroize = "1"
+zeroize = { version = "1", features = ["serde"] }
 blake2 = "0.10"
 vt100 = "0.18.1"
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
 ed25519-dalek = { version = "3", default-features = false }
+keepass = "0.18.9" # reading only: writing is a feature of its own
 
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }
@@ -50,7 +51,7 @@ winresource = { version = "0.1", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.58"
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.52", features = ["Win32_UI_WindowsAndMessaging", "Win32_Networking_WinSock", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_ErrorReporting", "Win32_Security_Authorization", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_Shell"] }
+windows-sys = { version = "0.52", features = ["Win32_UI_WindowsAndMessaging", "Win32_Networking_WinSock", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_System_Com", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_ErrorReporting", "Win32_Security_Authorization", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_Shell"] }
 webview2-com = "0.33"
 rfd = { version = "0.15", default-features = false }
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_WinRT", "Win32_Networking_WindowsWebServices", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation"] }
@@ -76,6 +77,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
 [dev-dependencies]
+# Makes the KeePass files of the tests.
+keepass = { version = "0.18.9", features = ["save_kdbx4"] }
 # Random-input tests of the protocol parsers (tests/fuzz_*.rs).
 proptest = { version = "1", default-features = false, features = ["std"] }
 
@@ -92,6 +95,9 @@ overflow-checks = true
 
 # Unchanged except that its "opus" feature is off by default; see vendor/.
 [patch.crates-io]
+# With a limit on how far a file may unpack and how deep it may nest
+# (compression.rs, xml_db/protected.rs), and without its command-line tools.
+keepass = { path = "vendor/keepass" }
 ironrdp-rdpsnd-native = { path = "vendor/ironrdp-rdpsnd-native" }
 
 [target.'cfg(windows)'.dev-dependencies]

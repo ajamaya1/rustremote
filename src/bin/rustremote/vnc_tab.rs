@@ -15,13 +15,15 @@ use eframe::egui::{
     self, Align2, Color32, ColorImage, Context, CursorIcon, Event, EventFilter, FontId, Key, Modifiers,
     MouseWheelUnit, PointerButton, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2,
 };
+use rustremote::fill::{self, Fill, Press, Target, Way};
 use rustremote::net::Shared;
 use rustremote::session::{self, Event as SessEvent};
 use rustremote::{keys, rfb};
 
 use crate::launch::ResolvedCreds;
 use crate::store::Session as StoredSession;
-use crate::tabs::{TabHost, TabSession, TabStatus};
+use crate::tabs::{TabHost, TabSession, TabStatus, LINK_CHANGED, NOT_CONNECTED};
+use zeroize::Zeroizing;
 
 const MAX_LOG: usize = 200;
 /// Live video: points per notch of the wheel.
@@ -569,6 +571,20 @@ pub fn type_text_bytes(text: &str) -> (Vec<u8>, usize) {
     (out, skipped)
 }
 
+/// Keystrokes that type a login on the Mac.
+fn login_bytes(fill: &Fill) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(4 * 8 * (2 * fill::MAX + 2))); // no copies left behind
+    for p in fill.presses() {
+        match p {
+            Press::Char(c) if needs_shift(c) => out.extend(combo_bytes(&[SHIFT], c as u32)),
+            Press::Char(c) => out.extend(combo_bytes(&[], c as u32)), // plain ASCII: `Fill::check`
+            Press::Tab => out.extend(combo_bytes(&[], K_TAB)),
+            Press::Enter => out.extend(combo_bytes(&[], K_RETURN)),
+        }
+    }
+    out
+}
+
 /// Keysym for a key name typed in the custom-shortcut box.
 pub fn parse_key_name(name: &str) -> Option<u32> {
     let n = name.trim().to_lowercase();
@@ -650,6 +666,8 @@ pub struct VncTab {
     focus_requested: bool,
     last_clip: String,
     custom: CustomCombo,
+    /// Counts connections, so a login picked for one isn't typed into the next.
+    link: u64,
     /// Toolbar feedback, e.g. "Sent ⌘ Tab".
     notice: Option<(String, Instant)>,
     speed: Speed,
@@ -704,6 +722,7 @@ impl VncTab {
             focus_requested: false,
             last_clip: String::new(),
             custom: CustomCombo::default(),
+            link: 0,
             notice: None,
             speed: Speed { since: Instant::now(), pictures: 0, text: String::new(), logged: (Instant::now(), [0; 3]), note: None },
         }
@@ -841,6 +860,7 @@ impl VncTab {
                     SessEvent::Reconnecting(why) => {
                         self.push_log(format!("Connection lost ({why}); reconnecting ..."));
                         self.input.reset(); // the server forgets held keys on disconnect
+                        self.link += 1;
                         if let Some(sh) = &self.shared {
                             sh.clear_outbox();
                         }
@@ -1029,6 +1049,35 @@ impl Drop for VncTab {
 }
 
 impl TabSession for VncTab {
+    fn fill_target(&mut self) -> Result<Target, String> {
+        self.pump(); // the connection may have dropped since the last frame
+        if self.view_only {
+            return Err("This session is view only: nothing can be typed into it.".into());
+        }
+        let up = self.live_shared().is_some_and(|s| !s.is_closed());
+        if !up {
+            return Err(NOT_CONNECTED.into());
+        }
+        Ok(Target { link: self.link, way: Way::KeyNames, asks: true })
+    }
+
+    fn type_login(&mut self, fill: Fill, link: u64) -> Result<(), String> {
+        let t = self.fill_target()?;
+        if t.link != link {
+            return Err(LINK_CHANGED.into());
+        }
+        fill.check(t.way)?;
+        let Some(sh) = self.live_shared() else { return Err(NOT_CONNECTED.into()) };
+        self.input.release_all(); // a held key would turn the text into shortcuts
+        let held = self.input.take();
+        if !held.is_empty() {
+            sh.input(&held);
+        }
+        sh.input(&login_bytes(&fill));
+        self.focus_requested = false; // focus the screen again
+        Ok(())
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _host: &TabHost) {
         #[cfg(windows)]
         crate::wincursor::release(); // until it turns out to be over the screen
@@ -1584,6 +1633,70 @@ mod tests {
         tab.disconnect();
         assert_eq!(tab.status(), TabStatus::Closed(None));
         wait_for(|| matches!(tab.rx.try_recv(), Ok(Msg::Event(SessEvent::Closed(None)))));
+    }
+
+    /// Classic sessions and live video take the same key messages.
+    #[test]
+    fn a_login_is_typed_or_refused_whole() {
+        let connect = |view_only| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut s = StoredSession::default();
+            (s.vnc.live, s.vnc.view_only, s.vnc.clipboard) = (false, view_only, false);
+            (s.host, s.port) = ("127.0.0.1".into(), l.local_addr().unwrap().port());
+            let got = Arc::new(Mutex::new(Vec::new()));
+            fake_server(l, got.clone());
+            let ctx = Context::default();
+            let mut tab = VncTab::start(&s, &ResolvedCreds { username: String::new(), password: String::new(), domain: String::new() }, &ctx);
+            assert_eq!(tab.fill_target(), Err(NOT_CONNECTED.to_string()));
+            wait_for(|| {
+                frame(&ctx, &mut tab, vec![], Modifiers::NONE);
+                tab.tex.is_some()
+            });
+            (ctx, tab, got)
+        };
+        let one = |t: &str| Fill::one(t.to_string().into(), false);
+
+        let (ctx, mut tab, got) = connect(false);
+        let t = tab.fill_target().unwrap();
+        assert_eq!(t.way, Way::KeyNames);
+        // Refused: nothing at all goes out.
+        assert!(tab.type_login(one("caf\u{e9}"), t.link).is_err());
+        assert!(tab.type_login(one("a\nb"), t.link).is_err());
+        assert_eq!(tab.type_login(one("ab"), t.link + 1), Err(LINK_CHANGED.to_string()));
+        // Ctrl is held here: it goes up first.
+        frame(&ctx, &mut tab, vec![Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: mods(true, false) }], mods(true, false));
+        let both = Fill::both("me".to_string().into(), "P w!".to_string().into(), true);
+        tab.type_login(both, t.link).unwrap();
+        wait_for(|| keys_of(&got.lock().unwrap()).contains(&(false, K_RETURN)));
+        let keys = keys_of(&got.lock().unwrap());
+        let start = keys.iter().position(|k| *k == (true, 'm' as u32)).unwrap();
+        for (down, k) in &keys[..start] {
+            assert!(!down || keys[..start].contains(&(false, *k)), "still held: {k:x}");
+        }
+        let tap = |k: u32| [(true, k), (false, k)];
+        let shifted = |k: u32| [(true, SHIFT), (true, k), (false, k), (false, SHIFT)];
+        let want = [&tap('m' as u32)[..], &tap('e' as u32), &tap(K_TAB), &shifted('P' as u32), &tap(' ' as u32), &tap('w' as u32), &shifted('!' as u32), &tap(K_RETURN)].concat();
+        assert_eq!(keys[start..], want);
+        assert!(!tab.log().join("\n").contains("P w!"));
+
+        // The link drops and comes back while the person is choosing.
+        let (tx, rx) = mpsc::channel();
+        tab.rx = rx;
+        tx.send(Msg::Event(SessEvent::Reconnecting("test".into()))).unwrap();
+        let before = got.lock().unwrap().len();
+        assert_eq!(tab.type_login(one("ab"), t.link), Err(NOT_CONNECTED.to_string()));
+        tx.send(Msg::Event(SessEvent::Reconnected("test".into()))).unwrap();
+        assert_eq!(tab.type_login(one("ab"), t.link), Err(LINK_CHANGED.to_string()));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(keys_of(&got.lock().unwrap()[before..]), []);
+        tab.disconnect();
+        assert!(tab.fill_target().is_err());
+
+        let (_, mut tab, got) = connect(true);
+        assert!(tab.fill_target().unwrap_err().contains("view only"));
+        assert!(tab.type_login(one("ab"), 0).is_err());
+        assert_eq!(keys_of(&got.lock().unwrap()), []);
+        tab.disconnect();
     }
 
     #[test]
