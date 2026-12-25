@@ -39,7 +39,12 @@ public func rrEnclaveAvailable() -> Int32 { SecureEnclave.isAvailable ? 1 : 0 }
 
 @_cdecl("rr_enclave_create")
 public func rrEnclaveCreate(_ ask: Int32, _ out: UnsafeMutablePointer<UInt8>, _ cap: Int) -> Int {
+    #if targetEnvironment(simulator)
+    // A simulator can't make keys that ask; `simulatedQuestion` asks instead.
+    let flags: SecAccessControlCreateFlags = [.privateKeyUsage]
+    #else
     let flags: SecAccessControlCreateFlags = ask != 0 ? [.privateKeyUsage, .userPresence] : [.privateKeyUsage]
+    #endif
     guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, nil),
           let key = try? SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
     else { return -1 }
@@ -53,6 +58,19 @@ public func rrEnclaveCreate(_ ask: Int32, _ out: UnsafeMutablePointer<UInt8>, _ 
     id.copyBytes(to: out, count: id.count)
     return id.count
 }
+
+#if targetEnvironment(simulator)
+private func simulatedQuestion(_ context: LAContext) throws {
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var problem: (any Error)?
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: context.localizedReason) { _, e in
+        problem = e
+        done.signal()
+    }
+    done.wait()
+    if let problem { throw problem }
+}
+#endif
 
 /// 0: done, 1: cancelled, 2: not a key of this Mac, 3: other failure.
 @_cdecl("rr_enclave_open")
@@ -72,6 +90,9 @@ public func rrEnclaveOpen(_ idPtr: UnsafePointer<UInt8>, _ len: Int, _ salt: Uns
           let other = try? P256.KeyAgreement.PublicKey(rawRepresentation: Data(id[(2 + n)...]))
     else { return 2 }
     do {
+        #if targetEnvironment(simulator)
+        try simulatedQuestion(context)
+        #endif
         let shared = try key.sharedSecretFromKeyAgreement(with: other)
         let out = shared.hkdfDerivedSymmetricKey(
             using: SHA256.self, salt: Data(bytes: salt, count: 32), sharedInfo: Data("RustRemote vault".utf8), outputByteCount: 32)

@@ -4,7 +4,7 @@ import SwiftUI
 /// the other.
 struct Home: View {
     @Environment(Model.self) private var model
-    @State private var columns = NavigationSplitViewVisibility.automatic
+    @State private var columns = NavigationSplitViewVisibility.all
 
     var body: some View {
         @Bindable var model = model
@@ -18,13 +18,14 @@ struct Home: View {
                     Editor(session: s).id(s)
                 }
             } else {
-                Text(model.sessions.isEmpty ? "Add a session to get started." : "Choose a session.")
+                Text(model.sessions.isEmpty && model.found.isEmpty ? "" : "Choose a session.")
                     .foregroundStyle(Look.ink3).frame(maxWidth: .infinity, maxHeight: .infinity).background(Look.solid)
             }
         }
+        .navigationSplitViewStyle(.balanced)
         .onChange(of: model.selection.map { model.connections[$0] != nil } ?? false) { _, shown in
             // All the room for the other computer's screen.
-            withAnimation { columns = shown ? .detailOnly : .automatic }
+            withAnimation { columns = shown ? .detailOnly : .all }
         }
         .sheet(item: $model.question) { LoginSheet(question: $0) }
         .alert("LabCommander", isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
