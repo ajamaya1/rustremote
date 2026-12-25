@@ -299,10 +299,10 @@ impl Shelf {
         (hash("shelf file", &[body]) == sum).then_some(())?;
         let mut i = In(body.strip_prefix(MAGIC)?);
         let (group, me, on, lived, clock) = (i.arr()?, i.arr()?, i.flag()?, i.u64()?, i.u64()?);
-        let list = i.list(roster::MAX_STATEMENTS, Statement::read)?;
+        let list = i.list(roster::MAX_LIST, Statement::read)?;
         let mut s = Self { me, on, lived, clock, roster: Roster::from_statements(group, list).ok()?, ..Default::default() };
         let contact = |i: &mut In| Some((i.arr()?, Contact { last: i.u64()?, clock: i.u64()? as i64, at: i.list(MAX_ADDRESSES, |i| i.text(64)?.parse().ok())? }));
-        s.contacts = i.list(roster::MAX_STATEMENTS, contact)?.into_iter().collect();
+        s.contacts = i.list(roster::MAX_LIST, contact)?.into_iter().collect();
         s.gone = i.list(MAX_ITEMS, |i| Some((i.arr()?, (i.u64()?, i.flag()?))))?.into_iter().collect();
         for v in i.list(MAX_ITEMS, |i| i.list(MAX_VERSIONS, Version::read))? {
             s.items.insert(v.first()?.head.item, v);

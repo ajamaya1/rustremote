@@ -19,8 +19,8 @@ use snow::{Builder, HandshakeState, TransportState};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 use super::desk::NewDevice;
-use super::roster::{Device, Roster, Statement, MAX_STATEMENTS};
-use super::shelf::{Head, Shelf, Version, MAX_ADDRESSES, MAX_ITEMS, MAX_SEALED, MAX_VERSIONS};
+use super::roster::{Device, Roster, Statement, MAX_LIST};
+use super::shelf::{Head, Shelf, Version, MAX_ADDRESSES, MAX_ITEMS, MAX_SEALED, MAX_STAMP, MAX_VERSIONS};
 use super::{Id, In, Key, Out};
 
 const SYNC: &[u8; 4] = b"RR1s";
@@ -35,7 +35,7 @@ const WHOLE: Duration = Duration::from_secs(120);
 const OPENING: Duration = Duration::from_secs(15);
 const MAX_HANDSHAKE: usize = 2048;
 const CHUNK: usize = 65535 - 16;
-const MAX_HELLO: usize = 6 << 20;
+const MAX_HELLO: usize = 8 << 20;
 const MAX_HEADS: usize = MAX_ITEMS * MAX_VERSIONS;
 /// Versions sent in one exchange; the rest goes in the next.
 const BUDGET: usize = 32 << 20;
@@ -312,7 +312,9 @@ pub fn exchange(ch: &mut Chan, peer: Id, side: &Side) -> Result<Report> {
     let theirs = ch.swap(&hello, MAX_HELLO)?;
     let mut merged = roster.clone();
     if theirs.first() == Some(&OUT) {
-        merged.merge(read_all(&theirs[1..], |i| i.list(MAX_STATEMENTS, Statement::read))?)?;
+        let mut said = read_all(&theirs[1..], |i| i.list(MAX_LIST, Statement::read))?;
+        said.retain(Statement::is_removal);
+        merged.merge(said)?;
         let changed = merged != roster;
         if changed {
             side.change(&group, |s| s.roster.merge(merged.statements().cloned().collect()))?;
@@ -322,9 +324,15 @@ pub fn exchange(ch: &mut Chan, peer: Id, side: &Side) -> Result<Report> {
     let theirs = read_all(&theirs, |i| {
         i.u8()?;
         let others = |i: &mut In| Some((i.arr()?, read_addresses(i)?));
-        Some(Hello { now: i.u64()?, at: read_addresses(i)?, digest: i.arr()?, statements: i.list(MAX_STATEMENTS, Statement::read)?, others: i.list(256, others)?, has_network: i.flag()?, wants_network: i.flag()? })
+        Some(Hello { now: i.u64()?, at: read_addresses(i)?, digest: i.arr()?, statements: i.list(MAX_LIST, Statement::read)?, others: i.list(256, others)?, has_network: i.flag()?, wants_network: i.flag()? })
     })?;
-    let new_words = merged.merge(theirs.statements)?;
+    ensure!(now < MAX_STAMP && theirs.now < MAX_STAMP, "a clock that can't be right");
+    let mut said = theirs.statements;
+    if !roster.members().contains_key(&peer) {
+        // It is out. It can still remove others, but add nothing.
+        said.retain(Statement::is_removal);
+    }
+    let new_words = merged.merge(said)?;
     let me = side.look(|s| s.me)?;
     if !merged.members().contains_key(&peer) || !merged.members().contains_key(&me) {
         // One of the two is out: only that news is taken.
@@ -366,7 +374,7 @@ pub fn exchange(ch: &mut Chan, peer: Id, side: &Side) -> Result<Report> {
         s.tick(now);
         let words = s.roster.merge(merged.statements().cloned().collect())?;
         let at: Vec<SocketAddr> = theirs.at.iter().filter(|a| (side.allowed)(a)).copied().collect();
-        s.met(peer, &at, now, theirs.now as i64 - now as i64);
+        s.met(peer, &at, now, (theirs.now as i64).saturating_sub(now as i64));
         for (id, at) in &theirs.others {
             // Only for devices that never said it themselves.
             if *id != s.me && s.roster.members().contains_key(id) && !s.contacts.get(id).is_some_and(|c| c.last != 0) {
@@ -491,7 +499,7 @@ impl Chan {
         read_all(&b, |i| {
             Some(match i.u8()? {
                 0 => {
-                    let r = Roster::from_statements(i.arr()?, i.list(MAX_STATEMENTS, Statement::read)?).ok()?;
+                    let r = Roster::from_statements(i.arr()?, i.list(MAX_LIST, Statement::read)?).ok()?;
                     // The one who lets us in must be in it itself.
                     r.by_call_key(&host).filter(|(id, _)| r.members().contains_key(id) && r.members().contains_key(&me.id()))?;
                     Welcome::In(r)

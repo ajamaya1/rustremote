@@ -14,9 +14,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{ensure, Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
+use super::shelf::MAX_STAMP;
 use super::{hash, Id, In, Key, Out};
 
-pub const MAX_STATEMENTS: usize = 4096;
+/// Removals are counted on their own, so that there is always room for one.
+pub const MAX_STATEMENTS: usize = if cfg!(test) { 320 } else { 4096 }; // checking signatures is slow in tests
+const MAX_REMOVALS: usize = 1024;
+/// The longest list there can be.
+pub const MAX_LIST: usize = MAX_STATEMENTS + MAX_REMOVALS;
+/// ... and from one device: additions, removals, keys.
+const MAX_FROM_ONE: [usize; 3] = [128, 128, MAX_STATEMENTS / 4];
+/// Older keys are passed on to new devices up to here. The rest is for new keys.
+const OLD_KEYS: usize = MAX_STATEMENTS / 16 * 3;
 const MAX_NAME: usize = 240;
 const MAX_DEVICES: usize = 256;
 
@@ -49,8 +58,19 @@ pub enum Word {
     Found(Device),
     Add(Device),
     Remove { who: Id, keep: Vec<Id> },
-    /// A data key, encrypted for one device.
+    /// A data key, encrypted for one device. `stamp` is when it was made if the
+    /// signer made it, and 0 if it only passes it on.
     Key { key: Id, stamp: u64, to: Id, sealed: Vec<u8> },
+}
+
+impl Word {
+    fn sort(&self) -> usize {
+        match self {
+            Word::Found(_) | Word::Add(_) => 0,
+            Word::Remove { .. } => 1,
+            Word::Key { .. } => 2,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -99,7 +119,7 @@ impl Statement {
             0 => Word::Found(Device::read(&mut p)?),
             1 => Word::Add(Device::read(&mut p)?),
             2 => Word::Remove { who: p.arr()?, keep: p.list(MAX_DEVICES, |p| p.arr())? },
-            3 => Word::Key { key: p.arr()?, stamp: p.u64()?, to: p.arr()?, sealed: p.bytes(1024)?.to_vec() },
+            3 => Word::Key { key: p.arr()?, stamp: p.u64()?, to: p.arr()?, sealed: p.bytes(128)?.to_vec() },
             _ => return None,
         };
         p.end()?;
@@ -110,6 +130,10 @@ impl Statement {
 
     fn id(&self) -> Id {
         hash("statement", &[&Self::signed_part(&self.group, &self.by, &self.word)])
+    }
+
+    pub fn is_removal(&self) -> bool {
+        self.word.sort() == 1
     }
 
     fn signed_by(&self, d: &Device) -> bool {
@@ -162,8 +186,8 @@ impl Roster {
         Ok(r)
     }
 
-    /// Adds what is new. Statements that nobody known signed are left out.
-    /// True if something changed.
+    /// Adds what is new. Statements that nobody known signed are left out, and
+    /// what is too much (see `trim`). True if something changed.
     pub fn merge(&mut self, list: Vec<Statement>) -> Result<bool> {
         let mut new: Vec<Statement> = Vec::new();
         for s in list {
@@ -172,11 +196,12 @@ impl Roster {
                 new.push(s);
             }
         }
-        let before = self.all.len();
+        let before: Vec<Id> = self.all.keys().copied().collect();
         // The signer of one may be introduced by another further on.
         loop {
             let known = self.ever();
             let (good, rest): (Vec<_>, Vec<_>) = new.into_iter().partition(|s| match &s.word {
+                Word::Key { stamp, .. } if *stamp >= MAX_STAMP => false,
                 Word::Found(d) => group_of(d) == self.group && d.id() == s.by && s.signed_by(d),
                 _ => known.get(&s.by).is_some_and(|d| s.signed_by(d)),
             });
@@ -186,13 +211,62 @@ impl Roster {
             self.all.extend(good.into_iter().map(|s| (s.id(), s)));
             new = rest;
         }
-        ensure!(self.all.len() <= MAX_STATEMENTS, "too many devices");
-        self.work_out();
-        Ok(self.all.len() != before)
+        self.trim();
+        Ok(!self.all.keys().eq(before.iter()))
     }
 
     pub fn say(&mut self, by: Id, word: Word, key: &SigningKey) -> Result<()> {
-        self.merge(vec![Statement::new(self.group, by, word, key)]).map(|_| ())
+        let room = self.count(&by, word.sort()) < MAX_FROM_ONE[word.sort()];
+        let s = Statement::new(self.group, by, word, key);
+        let (id, key) = (s.id(), s.word.sort() == 2);
+        ensure!(room || self.all.contains_key(&id), "There have been too many changes to your devices. Start over on all of them.");
+        self.merge(vec![s])?;
+        ensure!(key || self.all.contains_key(&id), "There are too many devices. Start over on all of them.");
+        Ok(())
+    }
+
+    fn count(&self, by: &Id, sort: usize) -> usize {
+        self.all.values().filter(|s| s.by == *by && s.word.sort() == sort).count()
+    }
+
+    /// Works out who belongs, and keeps one device from filling the list: each
+    /// gets so much room and no more. Which of its statements stay depends on
+    /// nothing but the statements, so that all devices end up with the same.
+    fn trim(&mut self) {
+        let mut n: BTreeMap<(Id, usize), usize> = BTreeMap::new();
+        self.all.retain(|_, s| {
+            let n = n.entry((s.by, s.word.sort())).or_default();
+            *n += 1;
+            *n <= MAX_FROM_ONE[s.word.sort()]
+        });
+        self.work_out();
+        // Someone may have added many devices, only to have more room.
+        let removals = self.all.values().filter(|s| s.is_removal()).count();
+        if removals <= MAX_REMOVALS && self.all.len() - removals <= MAX_STATEMENTS {
+            return;
+        }
+        let rank = |s: &Statement| match &s.word {
+            Word::Found(_) => 0,
+            Word::Add(d) if self.known.contains_key(&d.id()) => 0,
+            _ if self.members.contains_key(&s.by) => 1,
+            _ => 2,
+        };
+        let mut all: Vec<(u8, Id, bool)> = self.all.iter().map(|(id, s)| (rank(s), *id, s.is_removal())).collect();
+        all.sort();
+        let mut room = [MAX_STATEMENTS, MAX_REMOVALS];
+        let mut keep = BTreeSet::new();
+        for (_, id, removal) in all {
+            let left = &mut room[usize::from(removal)];
+            if *left > 0 {
+                *left -= 1;
+                keep.insert(id);
+            }
+        }
+        self.all.retain(|id, _| keep.contains(id));
+        // Nothing stays from those that nobody introduces any more.
+        let ever = self.ever();
+        self.all.retain(|_, s| ever.contains_key(&s.by));
+        self.work_out();
     }
 
     /// Everyone introduced by someone known, removed or not.
@@ -276,7 +350,9 @@ impl Roster {
         [b"rustremote data key 1".as_slice(), group, key, to].concat()
     }
 
-    /// The data keys meant for `me`: (id, when it was made, key).
+    /// The data keys meant for `me`. Also those from devices that were removed
+    /// since: their earlier changes can't be read without them. `current_key`
+    /// sees to it that such a key is never used for new changes.
     pub fn my_keys(&self, me: &Id, receive: &Key, have: impl Fn(&Id) -> bool) -> Vec<(Id, Key)> {
         let mine = self.all.values().filter_map(|s| match &s.word {
             Word::Key { key, to, sealed, .. } if to == me && self.known.contains_key(&s.by) && !have(key) => {
@@ -288,24 +364,65 @@ impl Roster {
         mine.collect()
     }
 
-    /// For each data key: when it was made, and who got it.
-    pub fn keys(&self) -> BTreeMap<Id, (u64, BTreeSet<Id>)> {
-        let mut m: BTreeMap<Id, (u64, BTreeSet<Id>)> = BTreeMap::new();
-        for s in self.all.values().filter(|s| self.known.contains_key(&s.by)) {
+    /// The data keys in the list.
+    fn keys(&self) -> BTreeMap<Id, Given> {
+        let mut m: BTreeMap<Id, Given> = BTreeMap::new();
+        for s in self.all.values() {
             if let Word::Key { key, stamp, to, .. } = &s.word {
-                let e = m.entry(*key).or_default();
-                e.0 = e.0.max(*stamp);
-                e.1.insert(*to);
+                let g = m.entry(*key).or_default();
+                let member = self.members.contains_key(&s.by);
+                g.spoiled |= !member || !self.members.contains_key(to);
+                if member {
+                    g.stamp = g.stamp.max(*stamp);
+                    g.to.insert(*to);
+                }
             }
         }
         m
     }
 
-    /// The data key for new changes: the newest that no removed device got.
-    pub fn current_key(&self) -> Option<Id> {
-        let keys = self.keys().into_iter().filter(|(_, (_, to))| !to.iter().any(|d| !self.members.contains_key(d)));
-        keys.max_by_key(|(id, (stamp, _))| (*stamp, *id)).map(|(id, _)| id)
+    /// The data key for new changes: the newest one that no removed device
+    /// made, passed on or got.
+    pub fn current_key(&self, have: impl Fn(&Id) -> bool) -> Option<Id> {
+        let keys = self.keys().into_iter().filter(|(id, g)| !g.spoiled && g.stamp > 0 && have(id));
+        keys.max_by_key(|(id, g)| (g.stamp, *id)).map(|(id, _)| id)
     }
+
+    /// Later than every key that a member made.
+    pub fn next_key_stamp(&self, now: u64) -> u64 {
+        let last = self.keys().values().map(|g| g.stamp).max().unwrap_or(0);
+        last.saturating_add(1).max(now).min(MAX_STAMP - 1)
+    }
+
+    /// Passes on keys that not every member got from a member. True if there
+    /// were any.
+    pub fn pass_on<'a>(&mut self, by: Id, keys: impl Iterator<Item = (&'a Id, &'a Key)>, sign: &SigningKey) -> Result<bool> {
+        let given = self.keys();
+        let everyone: Vec<Id> = self.members.keys().copied().collect();
+        let mut room = OLD_KEYS.saturating_sub(self.count(&by, 2));
+        let before = room;
+        for (id, key) in keys {
+            let has = |d: &Id| given.get(id).is_some_and(|g| g.to.contains(d));
+            for d in everyone.iter().filter(|d| !has(d)) {
+                if room > 0 {
+                    room -= 1;
+                    self.give_key(by, key, 0, d, sign)?;
+                }
+            }
+        }
+        Ok(room != before)
+    }
+}
+
+/// What the list says about a data key.
+#[derive(Default)]
+struct Given {
+    /// When it was made. 0 if no member says so.
+    stamp: u64,
+    /// Who got it from a member.
+    to: BTreeSet<Id>,
+    /// A device that isn't a member gave or got it.
+    spoiled: bool,
 }
 
 pub(crate) fn key_id(key: &Key) -> Id {

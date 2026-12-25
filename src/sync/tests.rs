@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use super::book::{overlay, Book, Card, Forms, Kind, Secrets};
 use super::desk::{Desk, NewDevice, Outcome};
-use super::roster::{Device, Roster, Statement};
+use super::roster::{Device, Roster, Statement, Word, MAX_STATEMENTS};
 use super::service::{tailscale, Around, Attention, Host, Look, Save, Service};
 use super::shelf::{Files, Head, Shelf, Version, DAY, KEEP};
 use super::wire::{self, Caller, Report, Side};
@@ -1793,4 +1793,179 @@ fn two_computers() {
             matches!(b.s().status().attention, Some(Attention::RemovedBy(ref by)) if by == "Listener")
         });
     }
+}
+
+// ---- review: security-review ----
+
+fn removed() -> (Dev, Dev, Dev) {
+    let mut a = Dev::first("A");
+    let mut b = a.add("B", book());
+    let mut r = a.add("R", book());
+    sync(&mut a, &mut b);
+    sync(&mut a, &mut r);
+    a.desk.remove_device(r.desk.me, a.now).unwrap();
+    a.update();
+    sync_loose(&mut a, &mut b);
+    assert!(!b.desk.roster.members().contains_key(&r.desk.me));
+    (a, b, r)
+}
+
+/// R doesn't follow the rules: it keeps its own list and signs what it likes.
+fn r_says(r: &mut Dev, w: Word) {
+    let sign = r.desk.review_signer();
+    r.on_shelf(|s| s.roster.say(r.desk.me, w, &sign)).unwrap();
+}
+
+#[test]
+fn review_removed_device_cannot_choose_the_data_key() {
+    let (mut a, _b, r) = removed();
+    let evil: Key = Key::new([7; 32]);
+    let sign = r.desk.review_signer();
+    let (me, to) = (r.desk.me, a.desk.me);
+    let others: Vec<Id> = a.desk.roster.members().keys().copied().collect();
+    let _ = to;
+    r.on_shelf(|s| for t in &others { s.roster.give_key(me, &evil, NOW * 2, t, &sign).unwrap(); });
+    let got = talk(&r, &a);
+    println!("{got:?}");
+    a.set(1, json!({ "host": "secret.example" }));
+    a.update();
+    let kid = crate::sync::roster::key_id(&evil);
+    let used: Vec<bool> = a.on_shelf(|s| s.items().flat_map(|(_, v)| v.to_vec()).map(|v| v.key == kid).collect());
+    assert!(!used.contains(&true), "a removed device's key encrypts new items");
+}
+
+#[test]
+fn review_removed_device_cannot_break_the_others() {
+    let (mut a, _b, mut r) = removed();
+    let to = a.desk.me;
+    r_says(&mut r, Word::Key { key: [9; 16], stamp: u64::MAX, to, sealed: vec![0; 80] });
+    println!("{:?}", talk(&r, &a));
+    a.update();
+    let b = a.desk.roster.members().keys().copied().find(|k| *k != to).unwrap();
+    a.desk.remove_device(b, a.now).unwrap();
+}
+
+#[test]
+fn review_removed_device_cannot_fill_the_list() {
+    let (mut a, _b, r) = removed();
+    let to = a.desk.me;
+    let n = a.desk.roster.statements().len();
+    let sign = r.desk.review_signer();
+    let (g, me) = (r.desk.group(), r.desk.me);
+    let mut junk: Vec<Statement> = Vec::new();
+    for i in 0..(MAX_STATEMENTS - n) as u64 {
+        junk.push(Statement::new(g, me, Word::Key { key: [9; 16], stamp: i, to, sealed: vec![] }, &sign));
+    }
+    r.on_shelf(|s| s.roster.merge(junk)).unwrap();
+    println!("{:?}", talk(&r, &a));
+    a.update();
+    println!("statements now {}", a.desk.roster.statements().len());
+    let new = NewDevice::new("C");
+    a.desk.admit(&new.public, a.now).unwrap();
+}
+
+#[test]
+fn review_strange_clock() {
+    let mut a = Dev::first("A");
+    let mut b = a.add("B", book());
+    b.now = 0;
+    a.set(1, json!({ "host": "x" }));
+    a.update();
+    // B says: 2^63 + what A's clock says.
+    b.now = (1u64 << 63) + a.now;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| talk(&a, &b)));
+    println!("{:?}", r.is_ok());
+    let c = a.on_shelf(|s| s.contacts.get(&b.desk.me).map(|c| c.clock));
+    println!("clock {c:?}");
+    assert!(c.is_none_or(|c| c != i64::MIN));
+}
+
+#[test]
+fn review_strange_clock_overflow() {
+    let mut a = Dev::first("A");
+    let mut b = a.add("B", book());
+    a.update();
+    b.now = (1u64 << 63) + 5;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| talk(&a, &b)));
+    assert!(r.is_ok(), "one side panicked");
+}
+
+/// The same tricks by way of B, which hasn't heard yet that R is out.
+#[test]
+fn a_member_that_does_not_know_yet_passes_on_no_harm() {
+    let mut a = Dev::first("A");
+    let mut b = a.add("B", book());
+    let mut r = a.add("R", book());
+    sync(&mut a, &mut b);
+    sync(&mut a, &mut r);
+    a.desk.remove_device(r.desk.me, a.now).unwrap();
+    a.update();
+    let (evil, sign, me) = (Key::new([7; 32]), r.desk.review_signer(), r.desk.me);
+    let (ia, ib) = (a.desk.me, b.desk.me);
+    r.on_shelf(|s| {
+        for to in [ia, ib] {
+            s.roster.give_key(me, &evil, NOW * 2, &to, &sign).unwrap();
+            s.roster.merge(vec![Statement::new(s.roster.group, me, Word::Key { key: [9; 16], stamp: u64::MAX, to, sealed: vec![0; 80] }, &sign)]).unwrap();
+        }
+        // And as many devices as it can think of, each with a long list.
+        for n in 0..5 {
+            let friend = NewDevice::new(&format!("F{n}"));
+            let id = friend.public.id();
+            s.roster.say(me, Word::Add(friend.public.clone()), &sign).unwrap();
+            let sign = Desk::join_unchecked(friend, s.roster.clone()).review_signer();
+            let list = (0..100).map(|i| Statement::new(s.roster.group, id, Word::Key { key: [9; 16], stamp: i, to: ia, sealed: vec![] }, &sign)).collect();
+            s.roster.merge(list).unwrap();
+        }
+        assert_eq!(s.roster.statements().len(), MAX_STATEMENTS);
+        assert!(s.roster.statements().all(|s| !matches!(s.word, Word::Key { stamp: u64::MAX, .. })));
+    });
+    talk(&r, &b).0.unwrap();
+    b.update();
+    assert!(b.desk.roster.members().len() > 2, "B believes it");
+    sync_loose(&mut a, &mut b);
+    let kid = crate::sync::roster::key_id(&evil);
+    for d in [&mut a, &mut b] {
+        assert_eq!(d.desk.roster.members().keys().collect::<std::collections::BTreeSet<_>>(), [&ia, &ib].into(), "{}", d.name);
+        d.now += HOUR;
+        d.set(1, json!({ "host": d.name }));
+        d.update();
+        assert!(d.on_shelf(|s| s.items().flat_map(|(_, v)| v.to_vec()).all(|v| v.key != kid)));
+    }
+    sync_loose(&mut a, &mut b);
+    assert_eq!((a.host(1), b.host(1), a.digest()), ("B", "B", b.digest()));
+    // Devices still come and go.
+    let mut c = a.add("C", book());
+    sync_loose(&mut a, &mut c);
+    assert_eq!(c.host(1), "B");
+    a.desk.remove_device(c.desk.me, a.now).unwrap();
+}
+
+/// What a device wrote before it was removed stays readable, for new ones too.
+#[test]
+fn a_new_device_reads_what_a_removed_one_wrote() {
+    let (mut a, mut b) = two();
+    a.set(1, json!({ "host": "old" }));
+    sync(&mut a, &mut b);
+    b.desk.remove_device(a.desk.me, b.now).unwrap();
+    b.update();
+    let mut c = b.add("C", book());
+    sync(&mut b, &mut c);
+    assert_eq!(c.host(1), "old");
+    c.set(2, json!({ "host": "new" }));
+    sync(&mut b, &mut c);
+    assert_eq!(b.host(2), "new");
+}
+
+/// One device has room for this much, and then says so.
+#[test]
+fn too_many_changes_to_the_list_are_an_error() {
+    let mut a = Dev::first("A");
+    let r = (0..200).try_for_each(|n| {
+        let d = NewDevice::new(&format!("D{n}"));
+        a.desk.admit(&d.public, a.now)?;
+        a.desk.remove_device(d.public.id(), a.now)
+    });
+    assert!(r.unwrap_err().to_string().contains("Start over"));
+    a.set(1, json!({ "host": "still works" }));
+    a.update();
 }

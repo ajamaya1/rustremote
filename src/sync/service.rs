@@ -104,7 +104,7 @@ const MAX_FROM_ONE: usize = 3;
 const MAX_PER_MINUTE: u32 = 60;
 /// Deleting this many at once on another device is worth a word.
 const MANY: usize = 5;
-const CLOCK_OFF: i64 = 10 * 60 * 1000;
+const CLOCK_OFF: u64 = 10 * 60 * 1000;
 const QUIET: u64 = 14 * DAY;
 
 struct Invite {
@@ -377,7 +377,7 @@ impl Service {
             }
             let others = || s.roster.members().keys().filter(|id| **id != s.me).filter_map(|id| Some((id, s.contacts.get(id)?)));
             let clock = others().filter(|(_, c)| c.last != 0).max_by_key(|(_, c)| c.clock.unsigned_abs());
-            if let Some((id, c)) = clock.filter(|(_, c)| c.clock.abs() > CLOCK_OFF) {
+            if let Some((id, c)) = clock.filter(|(_, c)| c.clock.unsigned_abs() > CLOCK_OFF) {
                 return Some(Attention::Clock(name(id), c.clock.unsigned_abs() / 60_000));
             }
             if st.waiting > 0 {
@@ -628,6 +628,15 @@ impl Inner {
         }
     }
 
+    /// A mistake in here must not end sync without a word.
+    fn guard(&self, f: impl FnOnce()) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+            lock(&self.state).note = Some(Attention::Problem("Something went wrong with one of your other devices. It is tried again by itself.".into()));
+            self.host.log("sync.failed", "");
+            self.host.changed();
+        }
+    }
+
     /// Not more at once, or per minute, than devices of one person need.
     fn take_call(self: Arc<Self>, s: TcpStream, from: IpAddr) {
         {
@@ -647,7 +656,7 @@ impl Inner {
         }
         std::thread::spawn(move || {
             // An answer that fails is the caller's problem: it calls again.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.answer(s, from)));
+            self.guard(|| drop(self.answer(s, from)));
             let mut st = lock(&self.state);
             if let Some(n) = st.talking.get_mut(&from) {
                 *n -= 1;
@@ -872,7 +881,7 @@ impl Inner {
             if self.on() {
                 lock(&self.state).busy += 1;
                 self.host.changed();
-                self.round();
+                self.guard(|| self.round());
                 lock(&self.state).busy -= 1;
                 self.host.changed();
             }

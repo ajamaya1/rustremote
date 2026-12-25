@@ -14,7 +14,7 @@ use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::book::{item, Book, Card, Kind, Secrets};
-use super::roster::{key_id, Device, Roster, Statement, MAX_STATEMENTS};
+use super::roster::{key_id, Device, Roster, Statement, MAX_LIST};
 use super::shelf::{Shelf, Version, MAX_ITEMS, MAX_STAMP};
 use super::{hash, random, Id, In, Key, Out};
 
@@ -141,6 +141,14 @@ impl Desk {
     fn signer(&self) -> SigningKey {
         SigningKey::from_bytes(&self.sign)
     }
+    #[cfg(test)]
+    pub(crate) fn join_unchecked(d: NewDevice, roster: Roster) -> Self {
+        Self::with(d, roster, true)
+    }
+    #[cfg(test)]
+    pub(crate) fn review_signer(&self) -> SigningKey {
+        self.signer()
+    }
 
     // ------------------------------------------------------- devices, keys
 
@@ -153,14 +161,12 @@ impl Desk {
 
     /// The newest data key that this device has and no removed one ever got.
     fn writing_key(&self) -> Option<Id> {
-        let members = self.roster.members();
-        let keys = self.roster.keys().into_iter().filter(|(id, (_, to))| self.keys.contains_key(id) && to.iter().all(|d| members.contains_key(d)));
-        keys.max_by_key(|(id, (stamp, _))| (*stamp, *id)).map(|(id, _)| id)
+        self.roster.current_key(|id| self.keys.contains_key(id))
     }
 
     fn new_key(&mut self, now: u64) -> Result<()> {
         let key: Key = random();
-        let stamp = self.roster.keys().values().map(|k| k.0 + 1).max().unwrap_or(0).max(now);
+        let stamp = self.roster.next_key_stamp(now);
         for to in self.roster.members().keys().copied().collect::<Vec<_>>() {
             self.roster.give_key(self.me, &key, stamp, &to, &SigningKey::from_bytes(&self.sign))?;
         }
@@ -176,17 +182,8 @@ impl Desk {
             self.new_key(now)?;
             changed = true;
         }
-        let given = self.roster.keys();
         let sign = self.signer();
-        for (id, key) in &self.keys {
-            let Some((stamp, to)) = given.get(id) else { continue };
-            for d in self.roster.members().keys().copied().collect::<Vec<_>>() {
-                if !to.contains(&d) {
-                    self.roster.give_key(self.me, key, *stamp, &d, &sign)?;
-                    changed = true;
-                }
-            }
-        }
+        changed |= self.roster.pass_on(self.me, self.keys.iter(), &sign)?;
         Ok(changed)
     }
 
@@ -488,8 +485,8 @@ impl Desk {
         let (on, fresh, form, group, me) = (i.flag()?, i.flag()?, i.arr()?, i.arr()?, i.arr()?);
         let mut secret = || i.arr().map(Key::new);
         let (call, sign, receive) = (secret()?, secret()?, secret()?);
-        let keys = i.list(MAX_STATEMENTS, |i| i.arr().map(Key::new))?;
-        let roster = Roster::from_vault(group, i.list(MAX_STATEMENTS, Statement::read)?).ok()?;
+        let keys = i.list(MAX_LIST, |i| i.arr().map(Key::new))?;
+        let roster = Roster::from_vault(group, i.list(MAX_LIST, Statement::read)?).ok()?;
         let taken = i.list(MAX_ITEMS * 2, |i| {
             let it = i.arr()?;
             let kind = [Kind::Session, Kind::Login, Kind::Folder].into_iter().nth(i.u8()?.into())?;
