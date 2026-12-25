@@ -835,12 +835,14 @@ impl RdpTab {
     /// or one of its text boxes is in use.
     fn keyboard(&self, live: &mut Live, ctx: &egui::Context) {
         let clicked = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. })));
+        // Until the button is up, a text box may still be about to take over.
+        let pressing = ctx.input(|i| i.pointer.any_down());
         if clicked {
             live.give_back_keyboard();
             live.wants_keyboard = false;
         } else if live.has_keyboard() {
             live.wants_keyboard = true;
-        } else if live.wants_keyboard && ctx.memory(|m| m.focused().is_none()) {
+        } else if live.wants_keyboard && !pressing && ctx.memory(|m| m.focused().is_none()) {
             live.take_keyboard();
         }
     }
@@ -1487,6 +1489,56 @@ mod user_tests {
         let live = tab.live.as_ref().unwrap();
         assert!(live.shown && live.wants_keyboard, "back, and ready to type");
         drop(tab);
+        let _ = unsafe { DestroyWindow(parent) };
+    }
+
+    /// Clicking the app around the session takes the keyboard away from it, and
+    /// only a session that should have it gets it back.
+    #[test]
+    fn a_click_in_the_app_takes_the_keyboard_from_the_session() {
+        if std::env::var_os("SKIP_HARDWARE_TESTS").is_some() {
+            return eprintln!("skipped: SKIP_HARDWARE_TESTS");
+        }
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+        let s = Session { host: "127.0.0.1".into(), protocol: Protocol::Rdp, ..Session::default() };
+        let c = ResolvedCreds { username: String::new(), domain: String::new(), password: String::new() };
+        let mut tab = RdpTab::new(&s, &c).unwrap();
+        let parent = unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 900, 700, None, None, None, None)
+        }
+        .unwrap();
+        let mut live = tab.create(parent, (0, 0, 800, 600), 1.0).unwrap();
+        unsafe {
+            let _ = ShowWindow(parent, SW_SHOWNA);
+            SetFocus(parent.0 as isize);
+        }
+        if unsafe { GetFocus() } == parent.0 as isize {
+            let ctx = egui::Context::default();
+            let frame = |events: Vec<egui::Event>, live: &mut Live| {
+                let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| tab.keyboard(live, ctx));
+            };
+            let mouse = |pressed| {
+                let (pos, button) = (egui::pos2(5.0, 5.0), egui::PointerButton::Primary);
+                vec![egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }]
+            };
+            frame(vec![], &mut live);
+            assert!(live.has_keyboard(), "a session that was just opened");
+            frame(mouse(true), &mut live);
+            assert_eq!(unsafe { GetFocus() }, parent.0 as isize, "typing goes to the app");
+            // As after a menu closed by this same click.
+            live.wants_keyboard = true;
+            frame(vec![], &mut live);
+            assert!(!live.has_keyboard(), "not while the button is down");
+            live.wants_keyboard = false;
+            frame(mouse(false), &mut live);
+            assert!(!live.has_keyboard(), "stays with the app");
+            live.hide();
+            frame(vec![], &mut live);
+            assert!(live.has_keyboard(), "back on screen");
+         else {
+            eprintln!("skipped: this desktop gives no window the keyboard");
+        }
+        live.destroy();
         let _ = unsafe { DestroyWindow(parent) };
     }
 
