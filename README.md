@@ -303,6 +303,15 @@ for one of your own computers under its Tailscale name or address, its login is
 used. "Turn on" starts Tailscale when it is off. RustRemote only asks the
 Tailscale program on this computer and stores nothing from it.
 
+## On this network
+
+"Look for computers" in the side panel finds computers on your local network
+that announce themselves: Macs with Screen Sharing or Remote Login turned on,
+and some Linux computers. Windows PCs don't announce Remote Desktop, so add
+those yourself. It searches only when you click, for three seconds. Saved
+logins are never used for what it finds, because any device can use any name.
+A Mac asks once whether RustRemote may use the local network.
+
 ## Credits
 
 The live video mode builds on [OrchardScreen](https://github.com/shenxianovo/OrchardScreen) (MIT licence). See [THIRD-PARTY.md](THIRD-PARTY.md).

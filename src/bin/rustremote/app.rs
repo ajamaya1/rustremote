@@ -136,6 +136,7 @@ pub struct App {
     tab_menu_open: bool,
     transfer: Transfer,
     tailscale: crate::tailscale::Tailscale,
+    nearby: crate::nearby::Nearby,
     #[cfg(windows)]
     last_frame: std::time::Instant,
     ctx: egui::Context,
@@ -238,6 +239,7 @@ impl App {
             tab_menu_open: false,
             transfer: Transfer::default(),
             tailscale: Default::default(),
+            nearby: Default::default(),
             #[cfg(windows)]
             last_frame: std::time::Instant::now(),
             ctx,
@@ -1055,6 +1057,10 @@ impl App {
                 }
 
                 self.tailscale_list(ui, actions);
+                actions.extend(self.nearby.list(ui).map(|c| match c {
+                    crate::nearby::Chosen::Connect(s) => Action::Connect(s),
+                    crate::nearby::Chosen::Save(s) => Action::EditNew(s),
+                }));
 
                 ui.add_space(10.0);
                 egui::CollapsingHeader::new(RichText::new("🔑 Credentials").strong())
