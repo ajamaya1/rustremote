@@ -218,7 +218,12 @@ struct Studio {
     time: f64,
     /// Draw this session's own window instead of the main one.
     own: Option<egui::ViewportId>,
+    /// How much time passes between two frames.
+    step: f64,
 }
+
+#[path = "app/flows_tests.rs"]
+mod flows;
 
 impl Studio {
     fn new(mac: bool, dark: bool, scale: f32, size: egui::Vec2) -> Self {
@@ -232,12 +237,16 @@ impl Studio {
         app.store = vault::with(|v| v.store().clone()).unwrap();
         app.edit_settings = app.store.settings.clone();
         app.shown_tailscale = Some(devices());
-        Self { app, ctx, screen: Screen::default(), size, scale, time: 0.0, own: None }
+        Self { app, ctx, screen: Screen::default(), size, scale, time: 0.0, own: None, step: 0.5 }
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
-        self.time += 0.5;
-        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), events, focused: true, ..Default::default() };
+        self.time += self.step;
+        let modifiers = events.iter().find_map(|e| match e {
+            egui::Event::PointerButton { modifiers, .. } | egui::Event::Key { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        });
+        let mut input = egui::RawInput { modifiers: modifiers.unwrap_or_default(), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), events, focused: true, ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.scale);
         let (app, own) = (&mut self.app, self.own);
         let out = self.ctx.run(input, |ctx| match own {
@@ -381,17 +390,85 @@ const SCENES: &[Scene] = &[
         s.app.select(Selection::Settings);
         theme::set_fold(&s.ctx, "Security log", true);
     }),
-    ("welcome", 760.0, |s| s.app.error("Enter a host name or IP address first.")),
+    ("welcome", 760.0, |s| s.app.error("Not connected: that didn't work.")),
     ("new-session", 760.0, |s| s.app.apply(Action::NewSession(None))),
     ("credential", 760.0, |s| {
         let id = s.app.store.credentials[0].id.clone();
         s.app.select(Selection::Credential(id));
+    }),
+    ("forget-key", 760.0, |s| {
+        s.open("Build box", TabStatus::Closed(Some(crate::term_tab::Problem::HostKeyChanged.message().into())), None);
+        s.app.active_tab = Some(0);
+        s.app.again(0);
+    }),
+    ("unlock-choice", 860.0, |s| {
+        s.app.select(Selection::Settings);
+        (0..2).for_each(|_| drop(s.frame(vec![])));
+        let at = s.find("No lock: it is always open for me on this computer");
+        s.click(at, egui::PointerButton::Primary);
     }),
     ("create-vault", 760.0, |s| s.app.gate.pretend_new()),
     ("quick-connect", 760.0, |s| {
         s.pick("Office PC");
         s.frame(vec![]);
         s.frame(vec![egui::Event::Key { key: egui::Key::K, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }]);
+    }),
+    ("overview", 760.0, |s| {
+        s.open("Mac mini", TabStatus::Connected, None);
+        s.open("Build box", TabStatus::Connecting, None);
+        s.app.store.sessions[1].favorite = true;
+        s.app.store.recent = ["Office PC", "Media PC"].map(|n| s.id(n)).to_vec();
+    }),
+    ("first-steps", 760.0, |s| (s.app.store.sessions, s.app.store.folders) = Default::default()),
+    ("several", 760.0, |s| {
+        s.open("Build box", TabStatus::Connected, None);
+        s.app.list.marked = ["Office PC", "File server", "Build box"].map(|n| s.id(n)).into();
+    }),
+    ("rename", 760.0, |s| {
+        s.pick("Office PC");
+        let id = s.id("File server");
+        s.app.start_rename(Row::Session(id));
+    }),
+    ("folder-menu", 760.0, |s| {
+        s.pick("Office PC");
+        let login = s.app.store.credentials[0].id.clone();
+        s.app.folder_login("Office", Some(login), false);
+        let at = s.find("Office");
+        s.click(at, egui::PointerButton::Secondary);
+        let at = s.find("Login for this folder");
+        s.frame(vec![egui::Event::PointerMoved(at)]);
+        s.frame(vec![egui::Event::PointerMoved(at + vec2(1.0, 0.0))]);
+    }),
+    ("deleted", 760.0, |s| {
+        let id = s.id("File server");
+        s.app.apply(Action::Delete(vec![id]));
+    }),
+    ("states", 760.0, |s| {
+        s.open("Office PC", TabStatus::Connecting, None);
+        s.open("File server", TabStatus::Closed(Some("why".into())), None);
+        s.open("Mac mini", TabStatus::Reconnecting("attempt 2".into()), None);
+        s.open("Build box", TabStatus::Connected, None);
+        s.app.active_tab = Some(3);
+        let id = s.id("Mac mini");
+        s.app.offer("Disconnected \"Media PC\".", Undo::Connect(vec![]));
+        s.app.list.marked.remove(&id);
+    }),
+    ("end", 760.0, |s| {
+        s.open("Build box", TabStatus::Connected, None);
+        let id = s.id("Build box");
+        s.app.end(id);
+    }),
+    ("search", 760.0, |s| {
+        s.app.search = "me@files.example.com".into();
+    }),
+    ("bad-host", 760.0, |s| {
+        s.pick("Office PC");
+        s.app.edit_session.as_mut().unwrap().host = "office pc".into();
+    }),
+    ("refused", 760.0, |s| {
+        s.open("Media PC", TabStatus::Closed(Some("The PC did not accept the user name or password.".into())), None);
+        s.app.active_tab = Some(0);
+        s.app.again(0);
     }),
     ("menu", 760.0, |s| {
         s.pick("Office PC");
@@ -489,6 +566,189 @@ fn pictures() {
             }
         }
     }
+}
+
+/// Everyday use in a real window, with a made-up vault and a computer that
+/// never answers: `RUSTREMOTE_DATA_DIR=<empty folder> RR_SHOTS=<folder> cargo
+/// test --release real_flows -- --ignored`. The real mouse and keys are left
+/// out, so it can run behind other windows.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn real_flows() {
+    use egui::{Event, Key, Modifiers, PointerButton};
+    use std::sync::{Arc, Mutex};
+    let (Some(dir), Some(out)) = (std::env::var_os("RUSTREMOTE_DATA_DIR"), std::env::var_os("RR_SHOTS")) else { return };
+    assert!(std::fs::read_dir(&dir).map_or(true, |mut d| d.next().is_none()), "only in an empty folder");
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("ssh://me@127.0.0.1:{}", silent.local_addr().unwrap().port());
+    let pw = crate::store::new_id().repeat(2);
+
+    enum Do {
+        Type(String),
+        Press(Key, Modifiers),
+        /// Clicks on the row of the first session, that many.
+        Row(usize),
+        Set(fn(&mut App)),
+        Wait(&'static str, fn(&App) -> bool),
+        Shot(&'static str),
+    }
+    use Do::*;
+    let (none, ctrl) = (Modifiers::NONE, Modifiers::COMMAND);
+    let plan = vec![
+        Wait("start", |a| !a.gate.is_unlocked()),
+        Set(|a| a.gate.pretend_new()),
+        Type(pw.clone()),
+        Press(Key::Tab, none),
+        Type(pw.clone()),
+        Shot("1-create"),
+        Press(Key::Enter, none),
+        Wait("the vault is made", |a| a.gate.is_unlocked()),
+        // This computer may be locked while the test runs.
+        Set(|_| vault::guard().as_mut().unwrap().set_lock_with_windows(false).unwrap()),
+        Shot("2-first-steps"),
+        Press(Key::N, ctrl),
+        Wait("the editor", |a| a.edit_session.is_some()),
+        Type(address),
+        // With a key file no password is asked for. It is never read.
+        Set(|a| a.edit_session.as_mut().unwrap().ssh.identity_file = "no-such-key".into()),
+        Press(Key::S, ctrl),
+        Wait("saved", |a| a.store.sessions.len() == 1 && a.store.sessions[0].protocol == Protocol::Ssh),
+        Shot("3-saved"),
+        Row(2),
+        Wait("double-click connects", |a| a.active_tab == Some(0) && a.is_live(&a.store.sessions[0].id)),
+        Shot("4-connecting"),
+        Row(2),
+        Wait("double-click ends it", |a| a.tabs.is_empty() && a.list.undo.is_some()),
+        Shot("5-ended"),
+        Row(1),
+        Press(Key::F2, none),
+        Type("Renamed".into()),
+        Press(Key::Enter, none),
+        Wait("renamed", |a| a.store.sessions[0].name == "Renamed"),
+        Press(Key::Delete, none),
+        Wait("deleted", |a| a.store.sessions.is_empty()),
+        Press(Key::Z, ctrl),
+        Wait("undone", |a| a.store.sessions.len() == 1),
+        Shot("6-undone"),
+        Press(Key::Comma, ctrl),
+        Wait("settings", |a| a.selection == Selection::Settings),
+        Shot("7-settings"),
+        Press(Key::L, ctrl),
+        Wait("locked", |a| !a.gate.is_unlocked() && a.store.sessions.is_empty()),
+        Shot("8-locked"),
+        Type(pw),
+        Press(Key::Enter, none),
+        Wait("unlocked", |a| a.gate.is_unlocked() && a.store.sessions.len() == 1),
+        Shot("9-unlocked"),
+    ];
+
+    struct Real {
+        app: App,
+        plan: std::collections::VecDeque<Do>,
+        next: Vec<Vec<Event>>,
+        pause: u32,
+        since: std::time::Instant,
+        out: PathBuf,
+        shot: Option<&'static str>,
+        failed: Arc<Mutex<Option<String>>>,
+    }
+    impl eframe::App for Real {
+        fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+            raw.events.retain(|e| matches!(e, Event::Screenshot { .. }));
+            raw.focused = true;
+            if !self.next.is_empty() {
+                raw.events.extend(self.next.remove(0));
+            }
+            raw.modifiers = raw.events.iter().find_map(|e| match e {
+                Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            }).unwrap_or_default();
+        }
+
+        fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            self.app.update(ctx, frame);
+            for e in ctx.input(|i| i.raw.events.clone()) {
+                if let (Event::Screenshot { image, .. }, Some(name)) = (e, self.shot) {
+                    png(&self.out.join(format!("flow-{name}.png")), image.size, &image.pixels);
+                    self.shot = None;
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(10));
+            if !self.next.is_empty() || self.shot.is_some() {
+                return;
+            }
+            self.pause += 1;
+            if self.pause < 6 {
+                return; // what was done is on screen first
+            }
+            self.pause = 0;
+            let done = match self.plan.front() {
+                None => {
+                    quit::for_sure();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                Some(Wait(what, is)) => {
+                    let yes = is(&self.app);
+                    if !yes && self.since.elapsed() > Duration::from_secs(20) {
+                        *self.failed.lock().unwrap() = Some(format!("{what}: {}", self.app.status.0));
+                        self.plan.clear();
+                        return;
+                    }
+                    if yes {
+                        println!("{what}: yes");
+                    }
+                    yes
+                }
+                Some(Type(t)) => {
+                    self.next = vec![vec![Event::Text(t.clone())]];
+                    true
+                }
+                Some(Press(key, modifiers)) => {
+                    self.next = [true, false].map(|pressed| vec![Event::Key { key: *key, physical_key: None, pressed, repeat: false, modifiers: *modifiers }]).to_vec();
+                    true
+                }
+                // Or it goes on from the double-click before, as a triple one.
+                Some(Row(_)) if self.since.elapsed() < Duration::from_secs(1) => false,
+                Some(Row(times)) => {
+                    let id = egui::Id::new(("session", &self.app.store.sessions[0].id));
+                    let at = ctx.read_response(id).expect("the row").rect.center();
+                    self.next = vec![vec![Event::PointerMoved(at)]];
+                    for _ in 0..*times {
+                        self.next.extend([true, false].map(|pressed| vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]));
+                    }
+                    true
+                }
+                Some(Set(f)) => {
+                    f(&mut self.app);
+                    true
+                }
+                Some(Shot(name)) => {
+                    self.shot = Some(name);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                    true
+                }
+            };
+            if done {
+                self.plan.pop_front();
+                self.since = std::time::Instant::now();
+            }
+        }
+    }
+    let failed = Arc::new(Mutex::new(None));
+    let seen = failed.clone();
+    let mut options = crate::window_options();
+    options.viewport = options.viewport.with_active(false);
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        options.event_loop_builder = Some(Box::new(|b| {
+            b.with_any_thread(true);
+        }));
+    }
+    eframe::run_native("rr-flows", options, Box::new(move |cc| Ok(Box::new(Real { app: App::new(cc), plan: plan.into(), next: vec![], pause: 0, since: std::time::Instant::now(), out: out.into(), shot: None, failed }))))
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), None);
 }
 
 /// The app in a real window, which takes its own picture: normal, maximized

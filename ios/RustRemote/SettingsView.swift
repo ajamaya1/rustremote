@@ -26,8 +26,8 @@ struct SettingsView: View {
                         }
                         .swipeActions { Button("Delete") { model.delete(l) }.tint(Look.red) }
                     }
-                    Button("New credential") { editing = Login() }
-                } header: { Text("Credentials") } footer: { Text("One name and password for several sessions.") }
+                    Button("New login") { editing = Login() }
+                } header: { Text("Logins") } footer: { Text("One name and password for several sessions.") }
                 Section {
                     if model.tailnet.isLinked {
                         NavigationLink("Tailscale") { TailscaleSettings() }
@@ -90,7 +90,7 @@ private struct LoginEditor: View {
             ScrollView {
                 VStack(spacing: 12) {
                     TextField("Name", text: $login.name, prompt: Text("Name, such as Office")).softField()
-                    TextField("Username", text: $login.username).exact().softField()
+                    TextField("User name", text: $login.username).exact().softField()
                     SecureField("Password", text: $password, prompt: Text(login.hasPassword ? "Password (saved)" : "Password")).secret().softField()
                         .managed(Managed.rules.noSavedPasswords)
                     TextField("Domain", text: $login.domain, prompt: Text("Domain, optional (RDP)")).exact().softField()
@@ -98,7 +98,7 @@ private struct LoginEditor: View {
                 .padding(24)
             }
             .background(Look.solid)
-            .navigationTitle(login.id.isEmpty ? "New credential" : login.name).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(login.id.isEmpty ? "New login" : login.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -148,7 +148,7 @@ struct ImportView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let found {
-                        Text("In this file: \(count(found.sessions, "session")), \(count(found.credentials, "credential")) and \(count(found.passwords, "password")).")
+                        Text("In this file: \(count(found.sessions, "session")), \(count(found.credentials, "login")) and \(count(found.passwords, "password")).")
                         if Managed.rules.noSavedPasswords, found.passwords > 0 {
                             Text("Your organization doesn't allow saved passwords, so they are left out.")
                         }

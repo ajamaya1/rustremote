@@ -11,8 +11,14 @@ use anyhow::{ensure, Result};
 use sha1::{Digest, Sha1};
 use zeroize::Zeroize;
 
+use crate::Refused;
+
 /// Largest message that fits a record.
 pub const MAX_BODY: usize = 65520 - 22;
+
+fn damaged() -> Refused {
+    Refused("the connection was stopped: what came from the Mac was damaged or changed on the way. Connect again. If it keeps happening, try another network".into())
+}
 
 pub struct Records {
     key: Aes128,
@@ -66,8 +72,10 @@ impl Records {
     }
 
     /// Decrypts a record in place; the content is at `2..2 + length`.
-    pub fn open(&mut self, data: &mut [u8]) -> Result<usize> {
-        ensure!(data.len() >= 32 && data.len().is_multiple_of(16), "security check: the Mac sent a damaged record");
+    pub fn open(&mut self, data: &mut [u8]) -> Result<usize, Refused> {
+        if data.len() < 32 || !data.len().is_multiple_of(16) {
+            return Err(damaged());
+        }
         for block in data.as_chunks_mut::<16>().0 {
             let next = *block;
             self.key.decrypt_block(GenericArray::from_mut_slice(block));
@@ -77,7 +85,9 @@ impl Records {
         let (content, tag) = data.split_at(data.len() - 20);
         let right = Self::digest(self.received, content).iter().zip(tag).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
         let n = u16::from_be_bytes([content[0], content[1]]) as usize;
-        ensure!(right && n + 2 <= content.len(), "security check: the Mac sent a damaged record");
+        if !right || n + 2 > content.len() {
+            return Err(damaged());
+        }
         self.received = self.received.wrapping_add(1);
         Ok(n)
     }
@@ -109,7 +119,7 @@ impl<R: Read> Read for RecordReader<R> {
             self.inner.read_exact(&mut n)?;
             self.buf.resize(u16::from_be_bytes(n) as usize, 0);
             self.inner.read_exact(&mut self.buf)?;
-            let n = self.records.lock().unwrap().open(&mut self.buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+            let n = self.records.lock().unwrap().open(&mut self.buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             (self.at, self.end) = (2, 2 + n);
         }
         let n = out.len().min(self.end - self.at);

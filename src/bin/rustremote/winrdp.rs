@@ -149,7 +149,7 @@ pub fn store_credential(target: &str, user: &str, password: &str) -> Result<bool
     if let Some((name, _)) = &existing {
         if !name.eq_ignore_ascii_case(user) {
             bail!(
-                "Windows already has a saved login for this PC (\"{name}\"), and it was left alone. Open the session \
+                "Windows already has a saved login for that PC (\"{name}\"), and it was left alone. Open the session \
                  in a tab instead, or remove that entry in Windows Credential Manager."
             );
         }

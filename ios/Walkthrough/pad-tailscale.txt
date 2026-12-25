@@ -1,10 +1,10 @@
 # Needs TAILSCALE_STAND_IN: see docs/BUILDING-TAILSCALE.md
-wait|Make your vault
+wait|Create your vault
 tap|Master password
 type|walkthrough only
 tap|Same password again
 type|walkthrough only
-tap|Make vault
+tap|Create vault
 wait|Not now
 tap|Not now
 wait|Sign in to Tailscale

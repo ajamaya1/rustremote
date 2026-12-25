@@ -485,7 +485,7 @@ async fn pause(sh: &Shared, time: Duration) -> bool {
 
 pub fn run_session(o: Options, sh: Arc<Shared>) {
     if o.user.trim().is_empty() || o.password.is_empty() {
-        return sh.set(Status::Closed(Some(Failure::new(FailureKind::NeedLogin, "A username and password are needed."))));
+        return sh.set(Status::Closed(Some(Failure::new(FailureKind::NeedLogin, "A user name and password are needed."))));
     }
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,

@@ -1,9 +1,9 @@
-wait|Make your vault
+wait|Create your vault
 tap|Master password
 type|walkthrough only
 tap|Same password again
 type|walkthrough only
-tap|Make vault
+tap|Create vault
 wait|Not now
 tap|Not now
 wait|No sessions yet

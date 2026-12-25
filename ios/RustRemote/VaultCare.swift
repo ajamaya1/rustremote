@@ -69,11 +69,11 @@ struct VaultSection: View {
                         : "After this only your master password opens the vault. Enter it, to be sure that you still have it.") { change(turn.on) }
                 }
             if let why = model.vault.passkeyUnavailable, here == nil { Text(why).font(.footnote).foregroundStyle(Look.ink2) }
-            Picker("Lock when not used", selection: .init(get: { minutes }, set: pick)) {
+            Picker("Auto-lock after", selection: .init(get: { minutes }, set: pick)) {
                 ForEach(choices, id: \.self) { Text($0 == 0 ? "Never" : $0 == 1 ? "After 1 minute" : "After \($0) minutes").tag($0) }
                 Text("Other…").tag(-1)
             }
-            .alert("Lock when not used", isPresented: $isTyping) {
+            .alert("Auto-lock after", isPresented: $isTyping) {
                 TextField("Minutes", text: $typed).keyboardType(.numberPad)
                 Button("Set") { if let n = Int(typed), (1...most).contains(n) { model.setAutoLock(n) } else { model.message = "Enter a number from 1 to \(most)." } }
                 Button("Cancel", role: .cancel) {}
@@ -406,7 +406,7 @@ struct CodeInsteadOfPassword: View {
                         Page {
                             Quiet("You will unlock with \(Device.unlock). This recovery code is the way in without it, for example on another device. It is also your master password.")
                             CodeToKeep(code: code, isSaved: $isSaved)
-                            Button("Make vault", action: go).buttonStyle(MainButton()).disabled(!isSaved || isBusy)
+                            Button("Create vault", action: go).buttonStyle(MainButton()).disabled(!isSaved || isBusy)
                             Outcome(isBusy: isBusy, error: error)
                         }
                         .navigationTitle("Your recovery code").navigationBarTitleDisplayMode(.inline)
@@ -512,7 +512,7 @@ private struct ExportView: View {
                     Quiet("On the other device: open \(Device.appName), make a vault, then choose Import in Settings.")
                     if withPasswords { Quiet("The file holds your passwords, encrypted. Delete it once you no longer need it.") }
                 } else {
-                    Quiet("Your sessions and shared logins in one encrypted file. It opens on a Windows PC, a Mac or another iPad.")
+                    Quiet("Your sessions and saved logins in one encrypted file. It opens on a Windows PC, a Mac or another iPad.")
                     Toggle(isOn: $withPasswords) {
                         Text("Include passwords and SSH keys")
                     }

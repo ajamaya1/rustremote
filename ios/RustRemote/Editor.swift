@@ -139,20 +139,20 @@ struct Fields: View {
             if session.protocol == .cloud {
                 CloudFields(session: $session)
             } else {
-                line("Host") { TextField("Host", text: $session.host, prompt: Text("Name or address")).keyboardType(.URL).exact().softField() }
+                line("Host") { TextField("Host", text: $session.host, prompt: Text("name or IP address")).keyboardType(.URL).exact().softField() }
                 if isPublic {
                     note("That looks like an address on the open internet. VNC is not encrypted, so use Tailscale or another VPN.")
                 }
-                line("Credential") {
-                    choice("Credential", model.logins.first { $0.id == session.credentialId }?.name ?? "Enter below (this session only)") {
-                        Picker("Credential", selection: $session.credentialId) {
+                line("Login") {
+                    choice("Login", model.logins.first { $0.id == session.credentialId }?.name ?? "Enter below (this session only)") {
+                        Picker("Login", selection: $session.credentialId) {
                             Text("Enter below (this session only)").tag(String?.none)
                             ForEach(model.logins) { Text($0.name).tag(Optional($0.id)) }
                         }
                     }
                 }
                 if session.credentialId == nil {
-                    line("Username") { TextField("Username", text: $session.username, prompt: Text("Ask when connecting")).exact().softField().accessibilityLabel("Username") }
+                    line("User name") { TextField("User name", text: $session.username, prompt: Text("Ask when connecting")).exact().softField().accessibilityLabel("User name") }
                     line("Password") {
                         HStack {
                             SecureField("Password", text: $password, prompt: Text(session.hasPassword && !rules.noSavedPasswords ? "Saved" : "Ask when connecting")).secret().accessibilityLabel("Password")

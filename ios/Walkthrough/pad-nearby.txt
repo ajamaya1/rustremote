@@ -1,9 +1,9 @@
-wait|Make your vault
+wait|Create your vault
 tap|Master password
 type|walkthrough only
 tap|Same password again
 type|walkthrough only
-tap|Make vault
+tap|Create vault
 wait|Not now
 tap|Not now
 wait|Den Mac
@@ -11,7 +11,7 @@ sleep|1
 tap|Den Mac
 wait|Save in my list
 sleep|1
-tap|Username
+tap|User name
 type|tester
 tap|Password
 type|test-only

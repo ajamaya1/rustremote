@@ -1,7 +1,7 @@
 //! Where two features meet: sessions in windows of their own, and deleting,
 //! folders, the lock and settings while they run.
 
-use super::super::super::{found_by, host_port, is_tailscale, Action, FolderDialog, Selection};
+use super::super::super::{found_by, host_port, is_tailscale, list::{Rename, Row}, Action, Selection};
 use super::*;
 use crate::secrets;
 
@@ -57,7 +57,9 @@ scenario!(deleting_a_session_closes_its_own_window_and_no_other, d, {
     d.main();
     assert_eq!(d.windows.len(), 2);
 
-    d.app.apply(Action::DeleteSession(goes.clone()));
+    d.app.apply(Action::Delete(vec![goes.clone()]));
+    assert_eq!(d.app.tabs.len(), 2, "it is connected, so it is asked");
+    d.app.delete_sessions(vec![goes.clone()], true);
     d.main();
     assert!(take(&gone).ends_with(&["disconnected".into(), "gone".into()]));
     assert!(!ended(&keep));
@@ -79,21 +81,15 @@ scenario!(renaming_a_folder_keeps_its_sessions_running, d, {
     d.main();
     let id = d.only_window();
 
-    d.app.folder_dialog = Some(FolderDialog { session: None, old: "work".into(), name: " مشاريع 2 ".into(), focus_requested: false });
-    d.main();
-    d.main();
-    let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-    let raw = d.input(ViewportId::ROOT, Default::default(), vec![enter]);
-    let app = &mut d.app;
-    let _ = d.ctx.clone().run(raw, |ctx| eframe::App::update(app, ctx, &mut eframe::Frame::_new_kittest()));
-    assert!(d.app.folder_dialog.is_none(), "Enter says OK");
+    d.app.apply(Action::Renamed(Rename { row: Row::Folder("work".into()), old: "work".into(), text: " مشاريع 2 ".into(), ready: true, by_key: true }));
     let groups: Vec<_> = d.app.store.sessions.iter().map(|s| s.group.clone()).collect();
     assert_eq!(groups, ["مشاريع 2", "مشاريع 2", "home"]);
     d.main();
     assert_eq!(d.only_window(), id, "the same window");
     assert!(!ended(&tab) && !ended(&window));
 
-    d.app.apply(Action::DisconnectAll("مشاريع 2".into()));
+    let there = d.app.store.sessions.iter().filter(|s| s.group == "مشاريع 2").map(|s| s.id.clone()).collect();
+    d.app.apply(Action::Disconnect(there));
     d.main();
     assert!(ended(&tab) && ended(&window) && !ended(&other));
     assert!(d.windows.is_empty() && d.app.tabs.len() == 1);
@@ -108,8 +104,9 @@ scenario!(connect_all_opens_nothing_twice, d, {
     assert!(d.app.save_store());
     d.app.change_place(0);
     d.main();
-    d.app.apply(Action::ConnectAll("g".into()));
-    d.app.apply(Action::ConnectAll("g".into()));
+    let g: Vec<String> = d.app.store.sessions.iter().filter(|s| s.group == "g").map(|s| s.id.clone()).collect();
+    d.app.apply(Action::ConnectMany(g.clone()));
+    d.app.apply(Action::ConnectMany(g));
     assert!(d.app.queue.is_empty());
     d.main();
     assert!(d.app.prompt.is_none() && d.app.tabs.len() == 2 && d.windows.len() == 1);

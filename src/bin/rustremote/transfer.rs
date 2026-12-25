@@ -1,4 +1,4 @@
-//! Export and import dialogs: sessions, credentials and passwords in one
+//! Export and import dialogs: sessions, logins and passwords in one
 //! encrypted file, to back up or to move to another computer.
 
 use std::io::Read as _;
@@ -149,7 +149,7 @@ impl Transfer {
     pub fn buttons(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Back up or move to another computer");
         let blocked = rustremote::policy::get().no_export;
-        theme::row(ui, "Export", "Saves your sessions, credentials and passwords to one encrypted file that also opens on a Mac or another PC.", 110.0, |ui| {
+        theme::row(ui, "Export", "Saves your sessions, logins and passwords to one encrypted file that also opens on another computer.", 110.0, |ui| {
             if ui.add_enabled(!blocked, Button::new(Kind::Normal, "Export…")).on_disabled_hover_text(rustremote::policy::MANAGED).clicked() {
                 self.ask_export();
             }
@@ -247,7 +247,7 @@ impl Transfer {
                         close = true;
                         return;
                     };
-                    ui.label(format!("This file contains {}, {} and {}.", count(c.sessions, "session"), count(c.credentials, "credential"), count(c.passwords, "password")));
+                    ui.label(format!("This file contains {}, {} and {}.", count(c.sessions, "session"), count(c.credentials, "login"), count(c.passwords, "password")));
                     if rustremote::policy::get().no_saved_passwords && c.passwords > 0 {
                         ui.label("Your organization doesn't allow saved passwords, so they are left out.");
                     }
@@ -268,7 +268,7 @@ impl Transfer {
                         match vault::with(|v| v.merge(import, *replace)) {
                             Some(Ok(m)) => {
                                 audit::log("vault.imported", &format!("sessions={} credentials={} passwords={}", m.sessions, m.credentials, m.passwords));
-                                done = Some(format!("Imported {}, {} and {}.", count(m.sessions, "session"), count(m.credentials, "credential"), count(m.passwords, "password")));
+                                done = Some(format!("Imported {}, {} and {}.", count(m.sessions, "session"), count(m.credentials, "login"), count(m.passwords, "password")));
                                 close = true;
                             }
                             Some(Err(e)) => self.error = Some(format!("{e:#}")),

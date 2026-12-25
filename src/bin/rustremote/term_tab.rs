@@ -180,9 +180,9 @@ pub enum Problem {
 impl Problem {
     pub fn message(self) -> &'static str {
         match self {
-            Problem::Auth => "authentication failed (permission denied): check the username, password or key",
-            Problem::HostKeyChanged => "the server's host key has changed. That happens after a reinstall, but it can also mean someone is in between. If you know why it changed, remove the old key from known_hosts (ssh-keygen -R <host>)",
-            Problem::HostKeyRejected => "the server's host key wasn't accepted",
+            Problem::Auth => "authentication failed (permission denied): check the user name, password or key",
+            Problem::HostKeyChanged => "this computer's key has changed. That is normal after a reinstall, but it can also mean that someone answers in its place. If you know why it changed, click \"Reconnect\" to forget the old key",
+            Problem::HostKeyRejected => "this computer's key wasn't accepted, so nothing was sent. Reconnect to be asked again",
             Problem::Refused => "connection refused: check the port, and that SSH is turned on at the server",
             Problem::Timeout => "no answer from the server (timed out): check the address, that it is on, and any firewall or VPN",
             Problem::Dns => "the host name couldn't be found (DNS): check the spelling and your network or VPN",
@@ -191,6 +191,11 @@ impl Problem {
             Problem::Settings => "ssh didn't accept the session's settings: check the port forwards and extra ssh args",
             Problem::Lost => "the connection was lost",
         }
+    }
+
+    /// Is this why a session ended?
+    pub fn is(self, why: &str) -> bool {
+        why.contains(self.message())
     }
 
     /// Trying again can't help: it needs the user.

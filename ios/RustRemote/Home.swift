@@ -291,7 +291,7 @@ struct LoginSheet: View {
 
     private var hint: String {
         question.session.protocol == .rdp
-            ? "Use a name and password from that PC. A work account looks like name@company.com or COMPANY\\name."
+            ? "Use a name and password from that computer. A work account looks like name@company.com or COMPANY\\name."
             : "Use a name and password from that Mac."
     }
 
@@ -300,7 +300,7 @@ struct LoginSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(hint).foregroundStyle(Look.ink2)
-                    TextField("Username", text: $username).exact().softField()
+                    TextField("User name", text: $username).exact().softField()
                         .focused($focus, equals: 0).submitLabel(.next).onSubmit { focus = 1 }
                     SecureField("Password", text: $password).secret().softField()
                         .focused($focus, equals: 1).submitLabel(.go).onSubmit(connect)

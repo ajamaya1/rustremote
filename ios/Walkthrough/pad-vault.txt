@@ -2,7 +2,7 @@
 # pad-vault-move.txt.
 enroll
 sleep|1
-wait|Make your vault
+wait|Create your vault
 tap|Use Face ID and no password
 wait|I have saved this code
 shot|vault-01-code
@@ -15,7 +15,7 @@ tap|Master password
 type|walkthrough only
 tap|Same password again
 type|walkthrough only
-tap|Make vault
+tap|Create vault
 wait|Not now
 tap|Not now
 wait|No sessions yet

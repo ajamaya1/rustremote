@@ -118,13 +118,13 @@ private struct Questions: ViewModifier {
     func body(content: Content) -> some View {
         content
             .alert(title, isPresented: .init(get: { yesOrNo != nil }, set: { _ in }), presenting: yesOrNo) { q in
-                if q.type == .hostKey {
-                    Button("Yes, connect") { connection.answer(q, .always) }
-                } else if q.changed == true {
-                    Button("Trust the new certificate", role: .destructive) { connection.answer(q, .always) }
+                if q.changed == true {
+                    Button("Trust the new key", role: .destructive) { connection.answer(q, .always) }
+                    Button("Connect once") { connection.answer(q, .yes) }
                 } else {
                     Button("Connect and remember") { connection.answer(q, .always) }
-                    Button("Connect once") { connection.answer(q, .yes) }
+                    // SSH always remembers.
+                    if q.type != .hostKey { Button("Connect once") { connection.answer(q, .yes) } }
                 }
                 Button("Cancel", role: .cancel) { connection.answer(q, .no) }
             } message: { q in Text(message(q)) }
@@ -133,21 +133,17 @@ private struct Questions: ViewModifier {
 
     private var title: String {
         switch yesOrNo {
-        case let q? where q.changed == true: "The PC's certificate has changed"
-        case let q? where q.type == .hostKey: "Is this your server?"
-        default: "Do you trust this Windows PC?"
+        case let q? where q.changed == true: "This computer's key has changed"
+        default: "Do you trust this computer?"
         }
     }
 
     private func message(_ q: Connection.Question) -> String {
-        let server = q.server ?? "", fingerprint = q.fingerprint ?? ""
-        if q.type == .hostKey {
-            return "You haven't connected to \(server) before. If you can, compare its key:\n\n\(fingerprint)"
-        }
+        let name = q.server ?? "", fingerprint = q.fingerprint ?? ""
         if q.changed == true {
-            return "\(server) showed another certificate than last time. That happens after a reinstall, or when someone is in between. Go on only if you know why.\n\n\(fingerprint)"
+            return "\(name) showed another key than the one you trusted. That is normal after a reinstall, and Windows renews its key now and then. It can also mean that someone answers in its place. If you don't know why, cancel and check on that computer.\n\n\(fingerprint)"
         }
-        return "\(server) can't prove who it is. That is normal for most PCs. Your password has not been sent yet. If you can, compare its certificate:\n\n\(fingerprint)"
+        return "You haven't connected to \(name) before, so it can't be checked that it is the right one. Your password has not been sent yet. If you can, compare this fingerprint with the one on that computer:\n\n\(fingerprint)"
     }
 }
 
@@ -159,7 +155,7 @@ private struct TextQuestion: View {
 
     private var prompt: String {
         switch question.type {
-        case .username: "Username for \(question.server ?? "")"
+        case .username: "User name for \(question.server ?? "")"
         case .passphrase: "Password of your private key"
         default: question.prompt.flatMap { $0.trimmed.isEmpty ? nil : $0.trimmed } ?? "Password"
         }

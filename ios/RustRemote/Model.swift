@@ -379,7 +379,7 @@ final class Model {
     func forgetServer(_ s: Session) {
         attempt {
             let known = try Core.decode(Bool.self, Core.take(Core.with(s.id) { rr_session_forget_server($0) }))
-            message = known ? "Forgotten. The next time you connect, the app asks about the server's key again." : "There was no key for this server."
+            message = known ? "Forgotten. The next time you connect, the app asks about this computer's key again." : "There was no key for this computer."
         }
     }
 

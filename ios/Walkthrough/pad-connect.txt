@@ -1,9 +1,9 @@
-wait|Make your vault
+wait|Create your vault
 tap|Master password
 type|walkthrough only
 tap|Same password again
 type|walkthrough only
-tap|Make vault
+tap|Create vault
 wait|Not now
 tap|Not now
 wait|No sessions yet
@@ -31,7 +31,7 @@ tap|Save
 sleep|1.5
 tap|Connect
 wait|Remember
-tap|Username
+tap|User name
 type|tester
 tap|Password
 type|not the right one
@@ -94,10 +94,10 @@ shot|connect-06-new-ssh
 tap|Save
 sleep|1.5
 tap|Connect
-wait|Yes, connect
+wait|Connect and remember
 sleep|1
 shot|connect-07-server-key
-tap|Yes, connect
+tap|Connect and remember
 wait|Go on
 sleep|1
 type|test-login

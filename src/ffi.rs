@@ -1011,10 +1011,7 @@ impl Input {
 fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> Result<Login, Fail> {
     // Live video logs in with a Mac account: ask for its name.
     let needs_user = |name: &str| s.protocol == Protocol::Vnc && s.vnc.live && name.is_empty();
-    let shared = match s.credential_id.as_deref() {
-        Some(id) => vault::with(|v| v.store().credential(id).cloned()).flatten(),
-        None => None,
-    };
+    let shared = vault::with(|v| v.store().login_of(s).cloned()).flatten();
     let key = match &shared {
         Some(c) => Some(secrets::credential_key(&c.id)),
         None => saved.then(|| secrets::session_key(&s.id)),
@@ -1080,7 +1077,7 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
         let mut s = match saved {
             Some(s) => s,
             // Never with a saved login: it isn't known whose computer this is.
-            None => Session { credential_id: None, ..patched(&Session::default(), fields)? },
+            None => Session { credential_id: None, folder_login: false, ..patched(&Session::default(), fields)? },
         };
         if with.is_some() {
             s.credential_id = with;
@@ -1097,11 +1094,7 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
         }
         // Someone who types "name@company" or "DOMAIN\name" means just that.
         let own_domain = typed.as_ref().is_some_and(|l| l.username.contains(['\\', '@']));
-        let domain = match s.credential_id.as_deref() {
-            _ if own_domain => String::new(),
-            Some(id) => vault::with(|v| v.store().credential(id).map(|c| c.domain.clone())).flatten().unwrap_or_default(),
-            None => s.domain.clone(),
-        };
+        let domain = if own_domain { String::new() } else { vault::with(|v| v.store().login_of(&s).map(|c| c.domain.clone())).flatten().unwrap_or_else(|| s.domain.clone()) };
         let login = login_for(&s, is_saved, typed, remember)?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let what = format!("session={} protocol={}", if good_id(&s.id) { &s.id } else { "other" }, s.protocol.label());

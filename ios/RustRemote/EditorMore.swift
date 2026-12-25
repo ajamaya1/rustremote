@@ -75,7 +75,7 @@ extension Fields {
         option("Allow old, weak algorithms (SHA-1)", "For old routers and switches.", $session.ssh.legacyAlgorithms.held(rules.noLegacySsh, at: false))
             .managed(rules.noLegacySsh)
         if session.isSaved {
-            Button("Forget the server's key") { model.forgetServer(session) }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            Button("Forget this computer's key") { model.forgetServer(session) }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             Text("Only if you know why it changed, for example after a reinstall.").font(.footnote).foregroundStyle(Look.ink2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

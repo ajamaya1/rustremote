@@ -8,6 +8,6 @@ final class FirstRun: XCTestCase {
     func testStarts() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.staticTexts["Make your vault"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Create your vault"].waitForExistence(timeout: 20))
     }
 }

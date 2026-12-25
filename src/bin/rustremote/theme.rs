@@ -1362,32 +1362,48 @@ pub fn set_fold(ctx: &egui::Context, name: &str, open: bool) {
 
 /// The name of a folder in the session list. Returns whether it is open.
 pub fn folder_row(ui: &mut Ui, key: &str, name: &str, force: Option<bool>, start_open: bool) -> (Response, bool) {
-    let t = of(ui.ctx());
     let id = Id::new(("folder", key));
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(start_open);
-    ui.add_space(if t.mac { 8.0 } else { 4.0 });
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if t.mac { 27.0 } else { 30.0 }), Sense::hover());
-    let r = ui.interact(rect, id, Sense::click());
+    let r = folder_head(ui, id, name, force.unwrap_or(open), "", false);
     if r.clicked() {
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
-    let open = force.unwrap_or(open);
-    r.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, ui.is_enabled(), name));
+    (r, force.unwrap_or(open))
+}
+
+/// Only draws it: whoever calls keeps track of whether it is open. `note` goes
+/// at the right. `calm`: don't mark that it has the keyboard.
+pub fn folder_head(ui: &mut Ui, id: Id, name: &str, open: bool, note: &str, calm: bool) -> Response {
+    let t = of(ui.ctx());
+    ui.add_space(if t.mac { 8.0 } else { 4.0 });
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if t.mac { 27.0 } else { 30.0 }), Sense::hover());
+    let r = ui.interact(rect, id, Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, ui.is_enabled(), if note.is_empty() { name.to_string() } else { format!("{name}, {note}") }));
     r.ctx.accesskit_node_builder(r.id, |n| n.set_expanded(open));
-    if r.hovered() || r.has_focus() {
+    if r.hovered() || (r.has_focus() && !calm) || r.context_menu_opened() {
         ui.painter().rect_filled(rect, t.corner(), t.hover);
     }
-    focus_ring(ui, &r, rect.shrink(2.0), t.corner());
+    if !calm {
+        focus_ring(ui, &r, rect.shrink(2.0), t.corner());
+    }
     let x = rect.left() + if t.mac { 8.0 } else { 12.0 };
     let y = rect.center().y;
     if open { Icon::Down } else { Icon::Right }.paint(ui.painter(), pos2(x + 6.0, y), 12.0, t.text2);
     let font = if t.mac { strong_font(ui.ctx(), 12.0) } else { FontId::proportional(12.0) };
-    line_at(ui, x + if t.mac { 17.0 } else { 20.0 }, y, name, font, t.text2, rect.right() - x - 28.0);
-    (r, open)
+    let mut right = rect.right() - 8.0;
+    if !note.is_empty() {
+        let w = galley(ui, note, FontId::proportional(12.0), t.text2, 120.0).size().x;
+        right -= w + 4.0;
+        line_at(ui, right, y, note, FontId::proportional(12.0), t.text2, w + 1.0);
+        right -= 8.0;
+    }
+    line_at(ui, x + if t.mac { 17.0 } else { 20.0 }, y, name, font, t.text2, right - x - 20.0);
+    r
 }
 
 /// One line of the session list.
+#[derive(Default)]
 pub struct Entry<'a> {
     pub name: &'a str,
     pub light: Option<Light>,
@@ -1397,6 +1413,13 @@ pub struct Entry<'a> {
     pub state: &'a str,
     pub chosen: bool,
     pub faint: bool,
+    /// Always shown at the right, such as "Connecting…". `bad`: in red.
+    pub note: &'a str,
+    pub bad: bool,
+    /// It can be dragged somewhere else.
+    pub drags: bool,
+    /// Don't mark that it has the keyboard (the mouse is in use).
+    pub calm: bool,
 }
 
 pub fn entry(ui: &mut Ui, id: Id, e: &Entry) -> Response {
@@ -1405,7 +1428,7 @@ pub fn entry(ui: &mut Ui, id: Id, e: &Entry) -> Response {
     let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let rect = if t.mac { space } else { space.shrink2(vec2(0.0, 1.0)) };
     // By session, not by place in the list, so a click counts while it moves.
-    let r = ui.interact(rect, id, Sense::click());
+    let r = ui.interact(rect, id, if e.drags { Sense::click_and_drag() } else { Sense::click() });
     r.widget_info(|| {
         let parts: Vec<&str> = [e.name, e.kind, e.state].into_iter().filter(|p| !p.is_empty()).collect();
         WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), e.chosen, parts.join(", "))
@@ -1413,15 +1436,27 @@ pub fn entry(ui: &mut Ui, id: Id, e: &Entry) -> Response {
     if !ui.is_rect_visible(rect) {
         return r;
     }
-    let lit = r.hovered() || r.has_focus() || r.context_menu_opened();
+    let lit = r.hovered() || (r.has_focus() && !e.calm) || r.context_menu_opened();
     if e.chosen || lit {
         ui.painter().rect_filled(rect, if t.mac { CornerRadius::same(8) } else { t.corner() }, if e.chosen { t.selected } else { t.hover });
     }
-    focus_ring(ui, &r, rect.shrink(2.0), t.corner());
+    if !e.calm {
+        focus_ring(ui, &r, rect.shrink(2.0), t.corner());
+    }
     let (y, color) = (rect.center().y, if e.faint { t.text2 } else { t.text });
+    let note = |right: f32| {
+        if e.note.is_empty() {
+            return 0.0;
+        }
+        let c = if e.bad { t.bad } else { t.text2 };
+        let w = galley(ui, e.note, FontId::proportional(12.0), c, rect.width() * 0.45).size().x;
+        line_at(ui, right - w, y, e.note, FontId::proportional(12.0), c, w + 1.0);
+        w + 8.0
+    };
     if t.mac {
         let font = if e.chosen { strong_font(ui.ctx(), 14.0) } else { FontId::proportional(14.0) };
-        line_at(ui, rect.left() + 10.0, y, e.name, font, color, rect.width() - 38.0);
+        let taken = note(rect.right() - 28.0);
+        line_at(ui, rect.left() + 10.0, y, e.name, font, color, rect.width() - 38.0 - taken);
         if let Some(l) = e.light {
             dot(ui.painter(), pos2(rect.right() - 14.0, y), l);
         }
@@ -1431,7 +1466,8 @@ pub fn entry(ui: &mut Ui, id: Id, e: &Entry) -> Response {
         dot(ui.painter(), pos2(rect.left() + 19.5, y), l);
     }
     let mut right = rect.right() - 12.0;
-    if (e.chosen || lit) && !e.kind.is_empty() {
+    right -= note(right);
+    if (e.chosen || lit) && !e.kind.is_empty() && e.note.is_empty() {
         let w = galley(ui, e.kind, FontId::proportional(12.0), t.text2, 80.0).size().x;
         right -= w;
         line_at(ui, right, y, e.kind, FontId::proportional(12.0), t.text2, w + 1.0);
@@ -1439,6 +1475,30 @@ pub fn entry(ui: &mut Ui, id: Id, e: &Entry) -> Response {
     }
     line_at(ui, rect.left() + 33.0, y, e.name, FontId::proportional(14.0), color, right - rect.left() - 33.0);
     r
+}
+
+/// A line of the session list turned into a box, to type a new name in.
+pub fn rename_box(ui: &mut Ui, id: Id, text: &mut String) -> Response {
+    ui.horizontal(|ui| {
+        ui.set_height(38.0);
+        ui.add_space(if mac_skin() { 0.0 } else { 22.0 });
+        Field::new(text, "New name").id(id).width(ui.available_width() - 4.0).show(ui)
+    })
+    .inner
+}
+
+/// An outline around where something dragged would land.
+pub fn drop_mark(ui: &Ui, rect: Rect) {
+    let t = of(ui.ctx());
+    ui.painter().rect_stroke(rect.shrink(1.0), t.corner(), Stroke::new(2.0_f32, t.accent), StrokeKind::Inside);
+}
+
+/// What is being dragged, beside the pointer.
+pub fn drag_label(ctx: &egui::Context, at: Pos2, text: &str) {
+    let t = of(ctx);
+    egui::Area::new(Id::new("dragged")).order(egui::Order::Tooltip).fixed_pos(at + vec2(14.0, 10.0)).interactable(false).show(ctx, |ui| {
+        egui::Frame::new().fill(t.sheet).stroke(Stroke::new(1.0_f32, t.line)).corner_radius(t.corner()).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| ui.label(text));
+    });
 }
 
 /// Text among the rows of the session list.
@@ -1502,6 +1562,16 @@ pub fn menu_item(ui: &mut Ui, text: &str) -> bool {
         ui.close_menu();
     }
     r.clicked()
+}
+
+/// Like `menu_item`, with the key that does the same at the right.
+pub fn menu_item_key(ui: &mut Ui, text: &str, key: &str) -> bool {
+    let (right, y) = (ui.max_rect().right(), ui.cursor().top() + 15.0);
+    let picked = menu_item(ui, text);
+    let (font, c) = (FontId::proportional(12.0), of(ui.ctx()).text2);
+    let w = galley(ui, key, font.clone(), c, 90.0).size().x;
+    line_at(ui, right - w - 10.0, y, key, font, c, w + 1.0);
+    picked
 }
 
 /// A line that opens another menu beside it.
@@ -1814,6 +1884,16 @@ pub fn unsaved(ui: &mut Ui) -> Response {
     ui.label(RichText::new("Not saved yet").font(f).color(t.warn))
 }
 
+/// What is wrong with the field above it, or what goes in it.
+pub fn field_note(ui: &mut Ui, text: &str, bad: bool) {
+    let t = of(ui.ctx());
+    wrap(ui);
+    let r = ui.label(RichText::new(text).size(12.0).color(if bad { t.bad } else { t.text2 }));
+    if bad {
+        announce(&r);
+    }
+}
+
 /// Paints over the corners of `rect` so that they look round.
 pub fn round_off(p: &egui::Painter, rect: Rect, r: f32, color: Color32) {
     for (corner, x, y) in [(rect.left_top(), 1.0, 1.0), (rect.right_top(), -1.0, 1.0), (rect.right_bottom(), -1.0, -1.0), (rect.left_bottom(), 1.0, -1.0)] {
@@ -1899,6 +1979,8 @@ mod tests {
     fn colours_are_named_only_here() {
         for (file, text) in [
             ("app.rs", include_str!("app.rs")),
+            ("list.rs", include_str!("app/list.rs")),
+            ("overview.rs", include_str!("app/overview.rs")),
             ("own_windows.rs", include_str!("app/own_windows.rs")),
             ("vault_ui.rs", include_str!("vault_ui.rs")),
             ("transfer.rs", include_str!("transfer.rs")),
@@ -1910,7 +1992,8 @@ mod tests {
             ("rdp_iron.rs", include_str!("rdp_iron.rs")),
             ("vnc_tab.rs", include_str!("vnc_tab.rs")),
         ] {
-            let code = text.split("#[cfg(test)]").next().unwrap();
+            let text = text.replace("\r\n", "\n");
+            let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
             for (n, l) in code.lines().enumerate() {
                 let own = ["Color32::WHITE", "Color32::BLACK", "Color32::GRAY", "Color32::LIGHT", "Color32::from_gray", "from_black_alpha", "from_white_alpha", "strong_text_color()"];
                 assert!(!own.iter().any(|w| l.contains(w)), "{file}:{}: {l}", n + 1);

@@ -108,7 +108,7 @@ impl App {
 
     /// A question is on screen that has to be answered first.
     fn mac_busy(&self) -> bool {
-        self.prompt.is_some() || self.folder_dialog.is_some() || self.transfer.is_open()
+        self.asking()
     }
 
     pub(super) fn mac_menu_state(&self, ctx: &egui::Context) {

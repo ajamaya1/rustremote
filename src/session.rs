@@ -48,7 +48,7 @@ pub struct Session {
 }
 
 /// Live video logs in with a Mac account.
-pub const NEEDS_USER: &str = "live video needs your Mac user name: add it to the session (Edit), or untick Live video";
+pub const NEEDS_USER: &str = "live video needs your Mac user name: add it to the session (Edit), or turn off Live video";
 
 /// Trying again won't change that.
 const CANT_RUN: &str = if cfg!(target_os = "ios") { "can't run on this iPad" } else { "can't run on this computer" };
@@ -204,7 +204,7 @@ fn retry(conn: &Connector, shared: &Shared) -> Result<(Link, ServerInfo)> {
             Err(e) => {
                 let msg = format!("{e:#}");
                 // A rejected password won't fix itself.
-                if msg.contains("authentication") || msg.contains("security check") || msg.contains(hp::REJECTED) || msg.contains(NEEDS_USER) || msg.contains(CANT_RUN) || start.elapsed() > RETRY_FOR {
+                if msg.contains("authentication") || crate::refused(&e) || msg.contains(hp::REJECTED) || msg.contains(NEEDS_USER) || msg.contains(CANT_RUN) || start.elapsed() > RETRY_FOR {
                     return Err(e);
                 }
                 eprintln!("Reconnect attempt failed: {msg}");
