@@ -453,6 +453,8 @@ struct Real {
     focus: Option<ViewportId>,
     ids: Vec<ViewportId>,
     place: Option<ViewportInfo>,
+    /// Drawing this window takes long.
+    heavy: Option<ViewportId>,
 }
 
 impl Real {
@@ -489,6 +491,13 @@ impl eframe::App for Real {
     /// Called for every window.
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
         let id = raw.viewport_id;
+        if self.since.elapsed() > Duration::from_secs(35) {
+            self.rates("only these are still drawn");
+            std::process::exit(1);
+        }
+        if self.heavy == Some(id) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let d = self.drawn.entry(id).or_insert((0, Instant::now(), Duration::ZERO));
         *d = (d.0 + 1, Instant::now(), d.2.max(d.1.elapsed()));
         for e in &raw.events {
@@ -652,6 +661,32 @@ impl eframe::App for Real {
                 true
             },
             21 => t > 1.0 && {
+                for i in 0..2 {
+                    ctx.send_viewport_cmd_to(self.id(i), ViewportCommand::Minimized(true));
+                }
+                self.ids = vec![self.id(0), self.id(1)];
+                true
+            },
+            22 => t > 1.0 && {
+                self.drawn.clear();
+                true
+            },
+            // Busy windows don't keep the others from being drawn.
+            23 => t > 3.0 && {
+                self.rates("sessions minimised");
+                assert!(!cfg!(windows) || (self.drawn.len() == 3 && self.drawn.values().all(|d| d.0 >= 4)));
+                ctx.send_viewport_cmd_to(self.id(0), ViewportCommand::Minimized(false));
+                self.heavy = Some(self.id(0));
+                true
+            },
+            24 => t > 1.0 && {
+                self.drawn.clear();
+                true
+            },
+            25 => t > 3.0 && {
+                self.rates("slow to draw");
+                assert!(!cfg!(windows) || (self.drawn.len() == 3 && self.drawn.values().all(|d| d.0 >= 3)));
+                self.heavy = None;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 true
             },
@@ -663,7 +698,7 @@ impl eframe::App for Real {
             println!("step {}", self.step);
         }
         // Its own pace is what is measured while it is minimised.
-        if self.step != 11 || t > 3.0 {
+        if ![11, 23, 25].contains(&self.step) || t > 3.0 {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
@@ -727,7 +762,7 @@ fn with_real_windows() {
         let session = Session { name: "Terminal".into(), protocol: Protocol::Ssh, ..Session::default() };
         app.tabs.push(OpenTab { session, inner: Box::new(crate::term_tab::SshTab::start_command(shell, &cc.egui_ctx)), logged: "", saved_host: String::new() });
         let now = Instant::now();
-        Ok(Box::new(Real { app, out: out.into(), fast: f, slow: s, step: 0, since: now, drawn: HashMap::new(), pictures: HashMap::new(), inject: None, focus: None, ids: Vec::new(), place: None }))
+        Ok(Box::new(Real { app, out: out.into(), fast: f, slow: s, step: 0, since: now, drawn: HashMap::new(), pictures: HashMap::new(), inject: None, focus: None, ids: Vec::new(), place: None, heavy: None }))
     }))
     .unwrap();
     std::thread::sleep(Duration::from_millis(500));

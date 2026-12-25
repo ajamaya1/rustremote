@@ -2,7 +2,8 @@
 //! RDP (embedded Microsoft Remote Desktop ActiveX control), VNC (in-app
 //! renderer) and SSH (built-in terminal) all implement `TabSession`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{Context, ViewportId};
 
@@ -31,12 +32,67 @@ impl Wake {
     }
     pub fn request_repaint(&self) {
         let id = *self.window.lock().unwrap_or_else(|e| e.into_inner());
-        self.ctx.request_repaint_of(id);
+        let wait = turns().iter_mut().find(|t| t.window == id).map_or(Duration::ZERO, |t| {
+            let now = Instant::now();
+            t.asked.get_or_insert(now);
+            t.rest.saturating_duration_since(now)
+        });
+        self.ctx.request_repaint_after_for(wait, id);
     }
     pub fn move_to(&self, window: ViewportId) {
         *self.window.lock().unwrap_or_else(|e| e.into_inner()) = window;
         self.ctx.request_repaint_of(window);
     }
+}
+
+/// How often every window is drawn at least while a session has its own, to
+/// notice that the vault locked.
+pub const BEAT: Duration = Duration::from_millis(500);
+
+/// Windows redraws one window at a time and may always pick the same one while
+/// it has something new. So one that keeps others waiting pauses for a moment.
+struct Turn {
+    window: ViewportId,
+    drawn: Instant,
+    /// The first redraw a session asked for since then.
+    asked: Option<Instant>,
+    /// Its session doesn't redraw it before this.
+    rest: Instant,
+}
+
+static TURNS: Mutex<Vec<Turn>> = Mutex::new(Vec::new());
+
+fn turns() -> MutexGuard<'static, Vec<Turn>> {
+    TURNS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// This window is being drawn now. A minimised one doesn't need to be quick.
+pub fn take_turn(window: ViewportId, minimised: bool) {
+    let now = Instant::now();
+    let mut all = turns();
+    let waiting = cfg!(windows)
+        && all.iter().any(|t| {
+            t.window != window
+                && (now > t.drawn + BEAT * 3 / 2 || t.asked.is_some_and(|a| now > a.max(t.rest) + Duration::from_millis(40)))
+        });
+    if !all.iter().any(|t| t.window == window) {
+        all.push(Turn { window, drawn: now, asked: None, rest: now });
+    }
+    let Some(t) = all.iter_mut().find(|t| t.window == window) else { return };
+    let pause = if minimised {
+        BEAT
+    } else if waiting {
+        // Longer than this window takes, or there would be no pause at all.
+        ((now - t.drawn) * 2).clamp(Duration::from_millis(20), Duration::from_millis(250))
+    } else {
+        Duration::ZERO
+    };
+    (t.drawn, t.asked, t.rest) = (now, None, now + pause);
+}
+
+/// This window is gone, or is the only one left.
+pub fn no_more_turns(window: ViewportId) {
+    turns().retain(|t| t.window != window);
 }
 
 /// What the container hands each tab every frame.
@@ -68,5 +124,35 @@ pub trait TabSession {
     /// Recent log lines for the log window.
     fn log(&self) -> Vec<String> {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_take_turns() {
+        let id = |n: &str| ViewportId::from_hash_of(("turns", n));
+        let rest = |w| turns().iter().find(|t| t.window == w).map(|t| t.rest.saturating_duration_since(Instant::now()));
+        let (busy, other) = (id("busy"), id("other"));
+        take_turn(busy, true);
+        assert!(rest(busy).unwrap() > BEAT / 2, "minimised: now and then is enough");
+        take_turn(busy, false);
+        take_turn(other, false);
+        assert_eq!(rest(busy), Some(Duration::ZERO));
+
+        // The other one has something to show, but this one is drawn again.
+        let wake = Wake { ctx: Context::default(), window: Arc::new(Mutex::new(other)) };
+        wake.request_repaint();
+        std::thread::sleep(Duration::from_millis(60));
+        take_turn(busy, false);
+        assert_eq!(rest(busy).unwrap() > Duration::ZERO, cfg!(windows));
+        take_turn(other, false);
+        take_turn(busy, false);
+        assert_eq!(rest(busy), Some(Duration::ZERO));
+        no_more_turns(busy);
+        no_more_turns(other);
+        assert_eq!(rest(busy), None);
     }
 }

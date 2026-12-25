@@ -16,10 +16,8 @@ use eframe::egui::{self, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportI
 
 use super::{dot, App, OpenTab};
 use crate::store::{Protocol, Session};
-use crate::tabs::{TabHost, TabSession, TabStatus};
+use crate::tabs::{no_more_turns, take_turn, TabHost, TabSession, TabStatus, BEAT};
 
-/// How often every window is drawn at least, to notice that the vault locked.
-const BEAT: Duration = Duration::from_millis(500);
 /// A window not drawn for this long is minimised or fully covered.
 const UNSEEN: Duration = Duration::from_millis(1500);
 /// Frames in which a new window is put where it was before.
@@ -211,6 +209,12 @@ fn on_a_screen(_: &Place) -> bool {
     true // macOS brings windows back onto a screen by itself
 }
 
+impl Drop for Own {
+    fn drop(&mut self) {
+        no_more_turns(self.id);
+    }
+}
+
 impl Own {
     fn title(&self, locked: bool) -> String {
         if locked { "Locked - RustRemote".into() } else { format!("{} - RustRemote", self.name) }
@@ -320,6 +324,7 @@ fn draw(ctx: &egui::Context, id: ViewportId) {
     if used {
         WINDOWS.with_borrow_mut(|w| w.used = Some(Instant::now()));
     }
+    take_turn(id, info.minimized == Some(true));
     own.follow(ctx, &info);
     let Some(mut inner) = own.inner.take() else { return };
     if crate::vault::is_unlocked() {
@@ -351,8 +356,10 @@ impl App {
     /// does what was asked for in them.
     pub(super) fn own_windows(&mut self, ctx: &egui::Context) {
         if WINDOWS.with_borrow(|w| w.open.is_empty()) {
+            no_more_turns(ViewportId::ROOT);
             return;
         }
+        take_turn(ViewportId::ROOT, ctx.input(|i| i.viewport().minimized == Some(true)));
         for id in self.tabs.iter().filter_map(|t| t.inner.window()).collect::<Vec<_>>() {
             let ask = find(id).and_then(|o| o.borrow_mut().ask.take());
             let Some(i) = self.tabs.iter().position(|t| t.inner.window() == Some(id)) else { continue };
