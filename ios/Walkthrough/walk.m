@@ -388,6 +388,30 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         }
         return touch(a, b, num(1), 1, next);
     }
+    if ([what isEqualToString:@"memory"]) { // the system is short of it
+        [UIApplication.sharedApplication performSelector:NSSelectorFromString(@"_performMemoryWarning")];
+        return next();
+    }
+    if ([what isEqualToString:@"battery"]) { // battery|low: Low Power Mode, which a simulator doesn't have
+        BOOL low = [arg isEqualToString:@"low"];
+        method_setImplementation(class_getInstanceMethod(object_getClass(NSProcessInfo.processInfo), @selector(isLowPowerModeEnabled)),
+                                 imp_implementationWithBlock(^BOOL(id x) { return low; }));
+        [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
+        return next();
+    }
+    if ([what isEqualToString:@"heat"]) { // heat|0 to heat|3
+        NSInteger heat = arg.integerValue;
+        method_setImplementation(class_getInstanceMethod(object_getClass(NSProcessInfo.processInfo), @selector(thermalState)),
+                                 imp_implementationWithBlock(^NSInteger(id x) { return heat; }));
+        [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoThermalStateDidChangeNotification object:nil];
+        return next();
+    }
+    if ([what isEqualToString:@"note"]) { // into the figures, see LiveMeasure
+        NSFileHandle *f = [NSFileHandle fileHandleForWritingAtPath:@(getenv("RR_FIGURES") ?: "")];
+        [f seekToEndOfFile];
+        [f writeData:[[NSString stringWithFormat:@"-- %@\n", arg] dataUsingEncoding:NSUTF8StringEncoding]];
+        return next();
+    }
     if ([what isEqualToString:@"sleep"]) return after(num(1), next);
     if ([what isEqualToString:@"names"]) {
         for (NSObject *x in everything()) say([NSString stringWithFormat:@"  %@ %@", nameOf(x), NSStringFromCGRect(x.accessibilityFrame)]);

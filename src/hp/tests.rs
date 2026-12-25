@@ -170,7 +170,7 @@ fn serve(mut s: TcpStream, host: &str, video: bool, tx: Tx<Seen>, losses: [Arc<A
                 ports[14..16].copy_from_slice(&picture.to_be_bytes());
                 // Also an old-style picture, which must be passed over.
                 let old = [&900u32.to_be_bytes()[..], &[7; 900]].concat();
-                send(&update(&[rect(0, 0, sw, sh, 0x451, &blob(&layout)), rect(0, 0, 64, 64, 6, &old), rect(0, 0, 0, 0, 0x3f2, &blob(&ports))]));
+                send(&update(&[rect(0, 0, sw, sh, 0x451, &blob(&layout)), rect(7, 7, 24, 24, 0x450, &pointer_shape()), rect(0, 0, 64, 64, 6, &old), rect(0, 0, 0, 0, 0x3f2, &blob(&ports))]));
             }
             0x1c => {
                 let (theirs, ours) = media::server::read_offer(&m);
@@ -186,6 +186,17 @@ fn serve(mut s: TcpStream, host: &str, video: bool, tx: Tx<Seen>, losses: [Arc<A
             }
         }
     }
+}
+
+/// An orange ring with the number 1, as a Mac sends its pointer: colours,
+/// then opacity, packed.
+fn pointer_shape() -> Vec<u8> {
+    let inside = |i: usize| (36..=121).contains(&((i % 24) as i32 - 12).pow(2).wrapping_add((i as i32 / 24 - 12).pow(2)));
+    let mut d: Vec<u8> = (0..24 * 24).flat_map(|_| [0x20, 0x80, 0xf0, 0]).collect();
+    d.extend((0..24 * 24).map(|i| if inside(i) { 255 } else { 0 }));
+    let mut packed = Vec::new();
+    flate2::read::ZlibEncoder::new(&d[..], flate2::Compression::default()).read_to_end(&mut packed).unwrap();
+    [&1u32.to_be_bytes()[..], &(packed.len() as u32).to_be_bytes(), &packed].concat()
 }
 
 /// The video thread of the stand-in: 60 pictures a second of four strips.

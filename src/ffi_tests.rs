@@ -621,6 +621,14 @@ fn live_video_is_handed_over_uncopied() {
     let mut all: Vec<usize> = v.strips.iter().map(|s| s.2).collect();
     all.dedup();
     assert_eq!(all.len(), 4, "each strip is a picture of its own");
+    // The Mac's own pointer.
+    extern "C" fn on_cursor(c: *mut c_void, w: usize, h: usize, x: usize, y: usize, px: *const u32) {
+        let px = unsafe { std::slice::from_raw_parts(px, w * h) };
+        unsafe { *c.cast::<[usize; 6]>() = [w, h, x, y, px[0] as usize, px[12 * 24 + 4] as usize] };
+    }
+    let mut c = [0usize; 6];
+    until("the pointer", || rr_screen_cursor(n, (&raw mut c).cast(), on_cursor));
+    assert_eq!(c, [24, 24, 7, 7, 0, 0xfff0_8020]);
     // Nothing is copied for the other way of drawing.
     let mut old = View::default();
     assert!(!rr_screen_frame(n, (&raw mut old).cast(), on_size, on_rect));
