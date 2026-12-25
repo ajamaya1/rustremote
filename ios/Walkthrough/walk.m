@@ -222,6 +222,10 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         for (NSUInteger i = 0; i < arg.length; i++) [(id<UIKeyInput>)r insertText:[arg substringWithRange:NSMakeRange(i, 1)]];
         return next();
     }
+    if ([what isEqualToString:@"hide"]) {
+        for (UIWindow *x in windows()) [x endEditing:YES];
+        return next();
+    }
     // touch|seconds|x|y|x2|y2[|x|y|x2|y2]: parts of the screen from 0 to 1
     if ([what isEqualToString:@"touch"]) {
         NSMutableArray *a = [NSMutableArray array], *b = [NSMutableArray array];

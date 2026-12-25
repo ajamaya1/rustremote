@@ -145,6 +145,8 @@ final class Model {
     var offersPasskey = false
     /// The lock screen asks by itself, but only once each time it appears.
     var asksByItself = true
+    /// On the screen, and not behind the app switcher.
+    var isActive = false
 
     @ObservationIgnored var lastTouch = Date()
 
@@ -220,15 +222,20 @@ final class Model {
         rr_vault_lock()
         (question, message, offersPasskey) = (nil, nil, false)
         asksByItself = true
+        isActive = false
         refresh()
+    }
+
+    /// While the app stays on the screen: it only asks when told to.
+    func lockNow() {
+        lock()
+        (asksByItself, isActive) = (false, true)
     }
 
     private func lockWhenIdle() {
         guard let minutes = vault.open?.autoLockMinutes, minutes > 0 else { return }
         if Date().timeIntervalSince(lastTouch) > Double(minutes) * 60 {
-            asksByItself = false
-            lock()
-            asksByItself = false
+            lockNow()
         }
     }
 

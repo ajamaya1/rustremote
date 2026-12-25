@@ -24,8 +24,7 @@ struct SettingsView: View {
                     }
                     Button("Lock now") {
                         dismiss()
-                        model.lock()
-                        model.asksByItself = false
+                        model.lockNow()
                     }
                 }
                 Section {

@@ -1,13 +1,48 @@
+import SessionView
 import SwiftUI
 
 @main
-struct RustRemoteApp: App {
-    @UIApplicationDelegateAdaptor private var guardian: Guardian
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ app: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let c = UISceneConfiguration(name: nil, sessionRole: session.role)
+        c.delegateClass = Scene.self
+        return c
+    }
+}
 
-    var body: some Scene {
-        WindowGroup {
-            Root().environment(guardian.model).tint(Look.accentInk)
-        }
+/// The app's one window. Locks when it leaves the screen, and is covered in the
+/// app switcher.
+final class Scene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    private let model = Model()
+    private var cover: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        let w = UIWindow(windowScene: scene)
+        // Not SwiftUI's own root: only this one lets a session capture the mouse.
+        w.rootViewController = SessionHostingController(rootView: Root().environment(model).tint(Look.accentInk))
+        w.addGestureRecognizer(TouchWatch { [model] in model.lastTouch = Date() })
+        w.makeKeyAndVisible()
+        window = w
+    }
+
+    /// A window of its own, so that it also covers sheets.
+    func sceneWillResignActive(_ scene: UIScene) {
+        guard model.isOpen, cover == nil, let scene = scene as? UIWindowScene else { return }
+        let w = UIWindow(windowScene: scene)
+        w.windowLevel = .alert + 1
+        w.rootViewController = UIHostingController(rootView: Cover())
+        w.isHidden = false
+        cover = w
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) { model.lock() }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        cover?.isHidden = true
+        cover = nil
+        model.isActive = true
     }
 }
 
@@ -17,44 +52,6 @@ struct Root: View {
     var body: some View {
         // Leaving this branch also closes every sheet in it.
         if model.isOpen { Home() } else { LockView() }
-    }
-}
-
-/// Locks when the app leaves the screen, and covers it in the app switcher.
-@MainActor
-final class Guardian: NSObject, UIApplicationDelegate {
-    let model = Model()
-    private var cover: UIWindow?
-
-    func application(_ app: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(leaves), name: UIScene.willDeactivateNotification, object: nil)
-        center.addObserver(self, selector: #selector(hidden), name: UIScene.didEnterBackgroundNotification, object: nil)
-        center.addObserver(self, selector: #selector(returns), name: UIScene.didActivateNotification, object: nil)
-        center.addObserver(self, selector: #selector(windowAppears), name: UIWindow.didBecomeKeyNotification, object: nil)
-        return true
-    }
-
-    /// A window of its own, so that it also covers sheets.
-    @objc private func leaves(_ n: Notification) {
-        guard model.isOpen, cover == nil, let scene = n.object as? UIWindowScene else { return }
-        let w = UIWindow(windowScene: scene)
-        w.windowLevel = .alert + 1
-        w.rootViewController = UIHostingController(rootView: Cover())
-        w.isHidden = false
-        cover = w
-    }
-
-    @objc private func hidden() { model.lock() }
-
-    @objc private func returns() {
-        cover?.isHidden = true
-        cover = nil
-    }
-
-    @objc private func windowAppears(_ n: Notification) {
-        guard let w = n.object as? UIWindow, !(w.gestureRecognizers ?? []).contains(where: { $0 is TouchWatch }) else { return }
-        w.addGestureRecognizer(TouchWatch { [model] in model.lastTouch = Date() })
     }
 }
 

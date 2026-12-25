@@ -33,7 +33,7 @@ struct Home: View {
         .alert("Unlock with \(Device.unlock)?", isPresented: $model.offersPasskey) {
             Button("Use \(Device.unlock)") { Task { await model.addPasskey() } }
             Button("Not now", role: .cancel) {}
-        } message: { Text("Then you only need the master password now and then. You can change this in Settings.") }
+        } message: { Text("Your master password keeps working too. You can change this in Settings.") }
     }
 }
 

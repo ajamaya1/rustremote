@@ -3,7 +3,6 @@ import SwiftUI
 /// Makes the vault the first time, and opens it after that.
 struct LockView: View {
     @Environment(Model.self) private var model
-    @Environment(\.scenePhase) private var phase
     @State private var password = ""
     @State private var again = ""
     @State private var code = ""
@@ -53,7 +52,7 @@ struct LockView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(Look.solid)
-        .onChange(of: phase, initial: true) { if phase == .active, hasPasskey, model.asksByItself { askPasskey() } }
+        .onChange(of: model.isActive, initial: true) { if model.isActive, hasPasskey, model.asksByItself { askPasskey() } }
         .onDisappear { (password, again, code) = ("", "", "") }
     }
 

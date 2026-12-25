@@ -16,10 +16,12 @@ tap|Mac mini
 type|Test Mac
 tap|Name or address
 type|127.0.0.1
+shot|phone-04-new-session
+hide
+sleep|0.6
 tap|More
 sleep|0.6
-shot|phone-04-new-session
-tap|5900
+tap|Port
 sleep|0.4
 delete|4
 type|5999
