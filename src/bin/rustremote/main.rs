@@ -19,6 +19,8 @@ mod passkey;
 mod rdp_embed;
 mod secrets;
 mod store;
+mod sync_ui;
+mod sync_vault;
 mod tabs;
 mod tailscale;
 mod transfer;

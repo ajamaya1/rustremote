@@ -140,6 +140,7 @@ pub struct App {
     transfer: Transfer,
     tailscale: crate::tailscale::Tailscale,
     nearby: crate::nearby::Nearby,
+    sync: crate::sync_ui::Sync,
     #[cfg(windows)]
     last_frame: std::time::Instant,
     ctx: egui::Context,
@@ -247,6 +248,7 @@ impl App {
             transfer: Transfer::default(),
             tailscale: Default::default(),
             nearby: Default::default(),
+            sync: Default::default(),
             #[cfg(windows)]
             last_frame: std::time::Instant::now(),
             ctx,
@@ -400,6 +402,20 @@ impl App {
         }
         self.store = store;
         self.pw_cache.clear();
+    }
+
+    /// Another device changed something. An open editor whose session or
+    /// credential was deleted there closes, unless there are changes in it.
+    fn take_synced(&mut self, store: Store) {
+        let gone = |id: &str| self.store.sessions.iter().any(|s| s.id == id) && !store.sessions.iter().any(|s| s.id == id);
+        if self.edit_session.as_ref().is_some_and(|s| gone(&s.id)) && self.unsaved_session().is_none() {
+            (self.edit_session, self.selection, self.confirm_delete) = (None, Selection::None, false);
+        }
+        let gone = |id: &str| self.store.credential(id).is_some() && store.credential(id).is_none();
+        if self.edit_cred.as_ref().is_some_and(|c| gone(&c.id)) && self.unsaved_credential().is_none() {
+            (self.edit_cred, self.selection, self.confirm_delete) = (None, Selection::None, false);
+        }
+        self.reload(store);
     }
 
     /// Everything decrypted goes; open tabs keep running.
@@ -858,6 +874,10 @@ impl App {
                 ui.heading("RustRemote");
                 ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
                 self.update_button(ui, ctx);
+                if self.sync.badge(ui) {
+                    self.active_tab = None;
+                    actions.push(Action::Select(Selection::Settings));
+                }
                 ui.separator();
                 if ui.button("➕ New session").clicked() {
                     self.active_tab = None;
@@ -1794,6 +1814,7 @@ impl App {
         ui.separator();
         vault_ui::settings_section(ui);
         self.transfer.buttons(ui);
+        self.sync.section(ui, &self.store, &self.tailscale);
 
         ui.add_space(12.0);
         if ui.add(egui::Button::new(RichText::new("💾 Save settings").strong())).clicked() {
@@ -2123,6 +2144,10 @@ impl eframe::App for App {
             if let Some(n) = crate::vault_ui::take_notice() {
                 self.error(n);
             }
+        }
+        // Also when locked: this computer may pass on changes for others.
+        if let Some(s) = self.sync.tick(ctx, self.gate.is_unlocked()) {
+            self.take_synced(s);
         }
         // Every frame, also when locked or the list isn't on screen.
         self.poll_connections();
