@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use crate::conpty::{self, Pty};
 use crate::launch::{self, ResolvedCreds};
 use crate::store::Session;
-use crate::tabs::{TabHost, TabSession, TabStatus};
+use crate::tabs::{TabHost, TabSession, TabStatus, Wake};
 
 const SCROLLBACK: usize = 5000;
 const MAX_ATTEMPTS: u32 = 30;
@@ -348,7 +348,7 @@ impl Shared {
         l.drain(..excess);
     }
     /// Writes text straight into the terminal (not to ssh).
-    fn print(&self, ctx: &egui::Context, text: &str) {
+    fn print(&self, ctx: &Wake, text: &str) {
         lock(&self.parser).process(text.as_bytes());
         ctx.request_repaint();
     }
@@ -381,7 +381,7 @@ const PASSWORD_WINDOW: Duration = Duration::from_secs(120);
 /// Reads the pseudo console until it closes; types the saved password once.
 /// Returns what went wrong, going by what ssh said last, and whether the login
 /// succeeded (only known with `reports_login`).
-fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -> (Option<Problem>, bool) {
+fn pump(sh: &Shared, ctx: &Wake, pty: &Pty, cfg: &Launch, host: &str) -> (Option<Problem>, bool) {
     let started = Instant::now();
     let mut rd = pty.reader();
     let mut buf = [0u8; 8192];
@@ -447,7 +447,7 @@ fn pump(sh: &Shared, ctx: &egui::Context, pty: &Pty, cfg: &Launch, host: &str) -
     (diagnose(&text), logged_in)
 }
 
-fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
+fn supervise(sh: Arc<Shared>, ctx: Wake, mut cfg: Launch) {
     let mut attempt = 0u32;
     let mut was_connected = false;
     let mut host = String::new();
@@ -541,6 +541,7 @@ fn supervise(sh: Arc<Shared>, ctx: egui::Context, mut cfg: Launch) {
 
 pub struct SshTab {
     sh: Arc<Shared>,
+    wake: Wake,
     tx: Sender<Vec<u8>>,
     id: egui::Id,
     sel: Option<((u16, u16), (u16, u16))>,
@@ -584,6 +585,7 @@ impl SshTab {
     }
 
     fn launch(cfg: Launch, ctx: &egui::Context) -> Self {
+        let wake = Wake::new(ctx);
         let (cols, rows) = INITIAL_SIZE;
         let sh = Arc::new(Shared {
             parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
@@ -595,8 +597,8 @@ impl SshTab {
             notice: Mutex::new(None),
         });
         {
-            let (sh, ctx) = (sh.clone(), ctx.clone());
-            std::thread::spawn(move || supervise(sh, ctx, cfg));
+            let (sh, wake) = (sh.clone(), wake.clone());
+            std::thread::spawn(move || supervise(sh, wake, cfg));
         }
         // Input goes through a thread so the UI never blocks on a full pipe.
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -614,6 +616,7 @@ impl SshTab {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         SshTab {
             sh,
+            wake,
             tx,
             id: egui::Id::new(("rustremote-term", NEXT.fetch_add(1, Ordering::Relaxed))),
             sel: None,
@@ -962,6 +965,11 @@ impl TabSession for SshTab {
             self.handle_events(ui);
         }
         self.paint(ui, rect, origin, cw, ch, focused);
+    }
+
+    fn moved(&mut self, to: egui::ViewportId) {
+        self.wake.move_to(to);
+        self.focused_once = false; // each window has a keyboard focus of its own
     }
 
     fn status(&self) -> TabStatus {

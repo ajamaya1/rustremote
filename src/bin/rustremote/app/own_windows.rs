@@ -1,0 +1,510 @@
+//! Sessions in windows of their own.
+//!
+//! The session itself moves between the main window and its own, so nothing is
+//! disconnected. Its `OpenTab` stays where it is and holds an `InWindow` that
+//! passes everything on. Each window is an egui viewport that redraws by
+//! itself: a busy or slow session doesn't make the others wait. All windows
+//! are drawn on the main thread.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo};
+
+use super::{dot, App, OpenTab};
+use crate::store::{Protocol, Session};
+use crate::tabs::{TabHost, TabSession, TabStatus};
+
+/// How often every window looks whether the vault is locked.
+const BEAT: Duration = Duration::from_millis(500);
+/// A window not drawn for this long is minimised or fully covered.
+const UNSEEN: Duration = Duration::from_millis(1500);
+/// Frames in which a new window is put where it was before.
+const PLACING: u8 = 10;
+
+/// Windows' own RDP and Windows 365 draw into child windows of the main one.
+pub(super) fn can_move(s: &Session) -> bool {
+    !cfg!(windows) || !matches!(s.protocol, Protocol::Rdp | Protocol::CloudPc)
+}
+
+/// What the user asked for in a session's window; done by the main one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ask {
+    End,
+    BackToTab,
+    Reconnect,
+    ReconnectAs,
+    MainWindow,
+}
+
+/// Where a window is, to put it there again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    /// Top left corner in physical pixels: points differ from screen to screen.
+    px: Pos2,
+    size: Vec2,
+    pixels_per_point: f32,
+    maximized: bool,
+}
+
+struct Own {
+    id: ViewportId,
+    /// None only for a moment, while the session moves.
+    inner: Option<Box<dyn TabSession>>,
+    name: String,
+    /// The saved session it belongs to.
+    session: String,
+    /// Fixed when the window is made: a change would move the window.
+    builder: ViewportBuilder,
+    ask: Option<Ask>,
+    place: Option<Place>,
+    placing: u8,
+    drawn: Instant,
+    #[cfg(windows)]
+    hwnd: isize,
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        COUNT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct Windows {
+    open: Vec<(ViewportId, Weak<RefCell<Own>>)>,
+    /// Size and place by session, for as long as the app runs.
+    places: HashMap<String, Place>,
+    made: u64,
+    /// Last input in any of them.
+    used: Option<Instant>,
+    main_hwnd: isize,
+    icon: Option<Arc<egui::IconData>>,
+}
+
+thread_local! {
+    static WINDOWS: RefCell<Windows> = RefCell::default();
+}
+static COUNT: AtomicUsize = AtomicUsize::new(0);
+static BEATING: AtomicBool = AtomicBool::new(false);
+
+fn find(id: ViewportId) -> Option<Rc<RefCell<Own>>> {
+    WINDOWS.with_borrow(|w| w.open.iter().find(|(i, _)| *i == id).and_then(|(_, o)| o.upgrade()))
+}
+
+/// Input in a session's window since the last call, and how long ago.
+pub(super) fn last_used() -> Option<Duration> {
+    WINDOWS.with_borrow_mut(|w| w.used.take()).map(|t| t.elapsed())
+}
+
+/// Stands in for a session that is in its own window.
+struct InWindow(ViewportId, Rc<RefCell<Own>>);
+
+impl InWindow {
+    fn with<R>(&self, f: impl FnOnce(&dyn TabSession) -> R) -> Option<R> {
+        self.1.borrow().inner.as_deref().map(f)
+    }
+}
+
+impl TabSession for InWindow {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &TabHost) {
+        ui.centered_and_justified(|ui| ui.weak("This session is in its own window."));
+    }
+    /// Its window draws it, unless that is minimised.
+    fn hidden(&mut self) {
+        let mut own = self.1.borrow_mut();
+        if own.drawn.elapsed() > UNSEEN {
+            if let Some(t) = &mut own.inner {
+                t.hidden();
+            }
+        }
+    }
+    fn window(&self) -> Option<ViewportId> {
+        Some(self.0)
+    }
+    fn status(&self) -> TabStatus {
+        self.with(|t| t.status()).unwrap_or(TabStatus::Closed(None))
+    }
+    fn disconnect(&mut self) {
+        if let Some(t) = &mut self.1.borrow_mut().inner {
+            t.disconnect();
+        }
+    }
+    fn log(&self) -> Vec<String> {
+        self.with(|t| t.log()).unwrap_or_default()
+    }
+}
+
+/// A new connection of a session shows up where the old one was.
+pub(super) fn keep(old: Option<&OpenTab>, s: &Session, mut inner: Box<dyn TabSession>) -> Box<dyn TabSession> {
+    let Some(own) = old.filter(|_| can_move(s)).and_then(|t| t.inner.window()).and_then(find) else { return inner };
+    let id = own.borrow().id;
+    inner.moved(id);
+    {
+        let mut o = own.borrow_mut();
+        o.inner = Some(inner);
+        o.name.clone_from(&s.name);
+    }
+    Box::new(InWindow(id, own))
+}
+
+/// The menu of a tab: true if the session should change places.
+pub(super) fn menu(ui: &mut egui::Ui, t: &OpenTab) -> bool {
+    let clicked = if t.inner.window().is_some() {
+        ui.button("Back to a tab").clicked()
+    } else {
+        let can = can_move(&t.session);
+        let r = ui.add_enabled(can, egui::Button::new("Move to its own window"));
+        if !can {
+            ui.weak("On Windows, RDP and Windows 365\nsessions stay in tabs.");
+        }
+        r.clicked()
+    };
+    if clicked {
+        ui.close_menu();
+    }
+    clicked
+}
+
+/// Wakes the main window now and then while sessions are in windows of their
+/// own: it locks the vault when nobody is there. Windows never redraws a
+/// minimised window, so that one is told directly.
+fn start_beating(ctx: &egui::Context, main_hwnd: isize) {
+    if BEATING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(BEAT);
+        if COUNT.load(Ordering::SeqCst) == 0 {
+            BEATING.store(false, Ordering::SeqCst);
+            // One may have opened just now.
+            if COUNT.load(Ordering::SeqCst) == 0 || BEATING.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
+        wake_main(&ctx, main_hwnd);
+    });
+}
+
+fn wake_main(ctx: &egui::Context, _main_hwnd: isize) {
+    ctx.request_repaint_of(ViewportId::ROOT);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, PostMessageW, WM_PAINT};
+        // SAFETY: a query and a message without pointers, to our own window.
+        unsafe {
+            if _main_hwnd != 0 && IsIconic(_main_hwnd) != 0 {
+                PostMessageW(_main_hwnd, WM_PAINT, 0, 0);
+            }
+        }
+    }
+}
+
+/// Is any part of a window's title bar on a screen?
+#[cfg(windows)]
+fn on_a_screen(p: &Place) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+    let (x, y, w) = (p.px.x as i32, p.px.y as i32, (p.size.x * p.pixels_per_point) as i32);
+    let bar = RECT { left: x + 40, top: y + 10, right: x + (w - 40).max(41), bottom: y + 30 };
+    // SAFETY: reads a plain struct.
+    unsafe { MonitorFromRect(&bar, MONITOR_DEFAULTTONULL) != 0 }
+}
+#[cfg(not(windows))]
+fn on_a_screen(_: &Place) -> bool {
+    true // macOS brings windows back onto a screen by itself
+}
+
+impl Own {
+    fn title(&self, locked: bool) -> String {
+        if locked { "Locked - RustRemote".into() } else { format!("{} - RustRemote", self.name) }
+    }
+
+    /// At most 250 redraws a second, like the main window.
+    fn pace(&mut self) {
+        #[cfg(windows)]
+        std::thread::sleep(Duration::from_millis(4).saturating_sub(self.drawn.elapsed()));
+        self.drawn = Instant::now();
+    }
+
+    /// Remembers where the window is, or puts a new one where it was before.
+    fn follow(&mut self, ctx: &egui::Context, i: &ViewportInfo) {
+        let ppp = ctx.pixels_per_point();
+        let (Some(outer), Some(inner)) = (i.outer_rect, i.inner_rect) else { return };
+        if i.fullscreen == Some(true) || i.minimized == Some(true) {
+            return;
+        }
+        let px = (outer.min.to_vec2() * ppp).to_pos2();
+        let maximized = cfg!(windows) && i.maximized == Some(true);
+        if let Some(want) = self.place.filter(|p| self.placing > 0 && !p.maximized && cfg!(windows)) {
+            // The first try goes by the scale of the main screen, not of the
+            // one the window belongs on.
+            self.placing -= 1;
+            if (want.px - px).length() > 2.0 {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition((want.px.to_vec2() / ppp).to_pos2()));
+                ctx.request_repaint();
+                return;
+            }
+            if (want.size - inner.size()).length() > 2.0 {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(want.size));
+                ctx.request_repaint();
+                return;
+            }
+        }
+        self.placing = 0;
+        let place = match self.place {
+            // Keep the size it has when it isn't maximised.
+            Some(p) if maximized => Place { maximized, ..p },
+            _ => Place { px, size: inner.size(), pixels_per_point: ppp, maximized },
+        };
+        if self.place != Some(place) {
+            self.place = Some(place);
+            WINDOWS.with_borrow_mut(|w| w.places.insert(self.session.clone(), place));
+        }
+    }
+
+    /// Its Win32 handle, for the pointer shape. egui doesn't tell, but it is
+    /// the one in front while it has the keyboard.
+    #[cfg(windows)]
+    fn handle(&mut self, i: &ViewportInfo, ppp: f32) -> isize {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId};
+        if let (0, Some(true), Some(inner)) = (self.hwnd, i.focused, i.inner_rect) {
+            // SAFETY: queries with valid out-pointers.
+            unsafe {
+                let w = GetForegroundWindow();
+                let mut r: RECT = std::mem::zeroed();
+                let size = inner.size() * ppp;
+                if w != 0
+                    && GetWindowThreadProcessId(w, std::ptr::null_mut()) == GetCurrentThreadId()
+                    && w != WINDOWS.with_borrow(|w| w.main_hwnd)
+                    && GetClientRect(w, &mut r) != 0
+                    && (Vec2::new(r.right as f32, r.bottom as f32) - size).length() < 2.0
+                {
+                    self.hwnd = w;
+                }
+            }
+        }
+        self.hwnd
+    }
+    #[cfg(not(windows))]
+    fn handle(&mut self, _: &ViewportInfo, _: f32) -> isize {
+        0
+    }
+
+    /// The line above the session.
+    fn bar(&mut self, ui: &mut egui::Ui, status: &TabStatus, full: bool) {
+        ui.horizontal(|ui| {
+            dot(ui, Some(App::status_color(status)));
+            let text = App::status_text(status);
+            let short: String = if text.chars().count() > 60 { text.chars().take(57).chain("…".chars()).collect() } else { text.clone() };
+            ui.colored_label(App::status_color(status), short).on_hover_text(text);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Back to a tab").on_hover_text("Show this session in the main window again").clicked() {
+                    self.ask = Some(Ask::BackToTab);
+                }
+                if ui.small_button(if full { "🗗 Exit full screen" } else { "⛶ Full screen" }).clicked() {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+                }
+                if matches!(status, TabStatus::Closed(_)) {
+                    if ui.small_button("Reconnect as…").on_hover_text("Type the username/password again").clicked() {
+                        self.ask = Some(Ask::ReconnectAs);
+                    }
+                    if ui.small_button("⟳ Reconnect").clicked() {
+                        self.ask = Some(Ask::Reconnect);
+                    }
+                }
+            });
+        });
+    }
+
+    fn locked(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.35).max(20.0));
+            ui.heading("RustRemote is locked");
+            ui.add_space(8.0);
+            if ui.button("Unlock in the main window").clicked() {
+                self.ask = Some(Ask::MainWindow);
+            }
+        });
+    }
+}
+
+/// Draws one session's window.
+fn draw(ctx: &egui::Context, id: ViewportId) {
+    let Some(own) = find(id) else { return }; // it is about to close
+    let Ok(mut own) = own.try_borrow_mut() else { return };
+    let own = &mut *own;
+    own.pace();
+    let (used, info) = ctx.input(|i| (!i.events.is_empty() || i.pointer.any_down(), i.viewport().clone()));
+    if used {
+        WINDOWS.with_borrow_mut(|w| w.used = Some(Instant::now()));
+    }
+    own.follow(ctx, &info);
+    let Some(mut inner) = own.inner.take() else { return };
+    if crate::vault::is_unlocked() {
+        let host = TabHost { parent_hwnd: own.handle(&info, ctx.pixels_per_point()), pixels_per_point: ctx.pixels_per_point() };
+        egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).inner_margin(0)).show(ctx, |ui| {
+            let margin = egui::Margin { left: 6, right: 6, top: 4, bottom: 4 };
+            egui::Frame::new().inner_margin(margin).show(ui, |ui| own.bar(ui, &inner.status(), info.fullscreen == Some(true)));
+            ui.add(egui::Separator::default().spacing(0.0));
+            inner.ui(ui, &host);
+        });
+    } else {
+        // No picture, and no key or click reaches the computer.
+        inner.hidden();
+        egui::CentralPanel::default().show(ctx, |ui| own.locked(ui));
+    }
+    own.inner = Some(inner);
+    if info.close_requested() {
+        own.ask = Some(Ask::End);
+    }
+    if own.ask.is_some() {
+        wake_main(ctx, WINDOWS.with_borrow(|w| w.main_hwnd));
+    }
+    // Locking must show soon, also when nothing else happens.
+    ctx.request_repaint_after(BEAT);
+}
+
+impl App {
+    /// Every frame, also when locked: keeps the sessions' windows open and
+    /// does what was asked for in them.
+    pub(super) fn own_windows(&mut self, ctx: &egui::Context) {
+        if WINDOWS.with_borrow(|w| w.open.is_empty()) {
+            return;
+        }
+        for id in self.tabs.iter().filter_map(|t| t.inner.window()).collect::<Vec<_>>() {
+            let ask = find(id).and_then(|o| o.borrow_mut().ask.take());
+            let Some(i) = self.tabs.iter().position(|t| t.inner.window() == Some(id)) else { continue };
+            match ask {
+                None => {}
+                Some(Ask::End) => self.close_tab(i),
+                Some(Ask::MainWindow) => self.raise_main(),
+                // The rest needs what is in the vault.
+                Some(_) if !self.gate.is_unlocked() => {}
+                Some(Ask::BackToTab) => self.back_to_tab(i),
+                Some(a) => {
+                    self.reconnect_tab(i, a == Ask::ReconnectAs);
+                    if self.prompt.is_some() {
+                        self.raise_main(); // that is where it asks
+                    }
+                }
+            }
+        }
+        let locked = !crate::vault::is_unlocked();
+        for id in self.tabs.iter().filter_map(|t| t.inner.window()) {
+            let Some(own) = find(id) else { continue };
+            let builder = own.borrow().builder.clone().with_title(own.borrow().title(locked));
+            ctx.show_viewport_deferred(id, builder, move |ctx, _| draw(ctx, id));
+        }
+        WINDOWS.with_borrow_mut(|w| w.open.retain(|(_, o)| o.strong_count() > 0));
+        self.leave_windows();
+    }
+
+    /// The main window never shows a tab that is in a window of its own.
+    fn leave_windows(&mut self) {
+        let Some(a) = self.active_tab else { return };
+        if self.tabs.get(a).is_none_or(|t| t.inner.window().is_none()) {
+            return;
+        }
+        let near = (0..self.tabs.len()).filter(|&i| self.tabs[i].inner.window().is_none()).min_by_key(|i| i.abs_diff(a));
+        self.active_tab = near;
+        if near.is_none() && self.focus_mode {
+            self.set_focus_mode(false);
+        }
+    }
+
+    /// Brings a session to the front, wherever it is.
+    pub(super) fn front(&mut self, i: usize) {
+        match self.tabs.get(i).and_then(|t| t.inner.window()) {
+            Some(id) => self.raise(id),
+            None => self.active_tab = Some(i),
+        }
+    }
+
+    fn raise(&self, id: ViewportId) {
+        self.ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
+    }
+
+    fn raise_main(&self) {
+        self.raise(ViewportId::ROOT);
+    }
+
+    /// "Move to its own window" or "Back to a tab".
+    pub(super) fn change_place(&mut self, i: usize) {
+        match self.tabs.get(i).map(|t| t.inner.window()) {
+            Some(Some(_)) => self.back_to_tab(i),
+            Some(None) => self.to_own_window(i),
+            None => {}
+        }
+    }
+
+    fn to_own_window(&mut self, i: usize) {
+        let main_hwnd = self.parent_hwnd;
+        let Some(t) = self.tabs.get_mut(i).filter(|t| can_move(&t.session)) else { return };
+        t.inner.hidden(); // lets go of keys and mouse buttons
+        let own = WINDOWS.with_borrow_mut(|w| {
+            w.made += 1;
+            w.main_hwnd = main_hwnd;
+            let id = ViewportId::from_hash_of(("session-window", w.made));
+            let place = w.places.get(&t.session.id).copied().filter(on_a_screen);
+            let mut builder = ViewportBuilder::default().with_min_inner_size([420.0, 260.0]).with_inner_size(place.map_or(Vec2::new(1024.0, 700.0), |p| p.size));
+            if let Some(p) = place {
+                builder = builder.with_position((p.px.to_vec2() / p.pixels_per_point).to_pos2());
+                if p.maximized {
+                    builder = builder.with_maximized(true);
+                }
+            }
+            if cfg!(windows) {
+                let icon = w.icon.get_or_insert_with(|| Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../../../../assets/icon-256.png")).unwrap_or_default()));
+                builder = builder.with_icon(icon.clone());
+            }
+            COUNT.fetch_add(1, Ordering::SeqCst);
+            let own = Rc::new(RefCell::new(Own {
+                id,
+                inner: None,
+                name: t.session.name.clone(),
+                session: t.session.id.clone(),
+                builder,
+                ask: None,
+                place,
+                placing: PLACING,
+                drawn: Instant::now(),
+                #[cfg(windows)]
+                hwnd: 0,
+            }));
+            w.open.push((id, Rc::downgrade(&own)));
+            own
+        });
+        let id = own.borrow().id;
+        let mut inner = std::mem::replace(&mut t.inner, Box::new(InWindow(id, own.clone())));
+        inner.moved(id);
+        own.borrow_mut().inner = Some(inner);
+        start_beating(&self.ctx, main_hwnd);
+        self.leave_windows();
+        self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    fn back_to_tab(&mut self, i: usize) {
+        let Some(own) = self.tabs.get(i).and_then(|t| t.inner.window()).and_then(find) else { return };
+        let Some(mut inner) = own.borrow_mut().inner.take() else { return };
+        inner.hidden();
+        inner.moved(ViewportId::ROOT);
+        self.tabs[i].inner = inner;
+        self.autosave();
+        self.active_tab = Some(i);
+        self.raise_main();
+        self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+}
+
+#[cfg(test)]
+#[path = "own_windows_tests.rs"]
+mod tests;

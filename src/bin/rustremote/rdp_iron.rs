@@ -7,7 +7,7 @@
 use crate::audit;
 use crate::launch::{split_user, ResolvedCreds};
 use crate::store::{RdpNetwork, RdpOptions, Session};
-use crate::tabs::{TabHost, TabSession, TabStatus};
+use crate::tabs::{TabHost, TabSession, TabStatus, Wake};
 use crate::vnc_tab::{fit_rect, map_pointer, rect_image, shrunk_image, texture_step};
 use anyhow::{anyhow, Result};
 use eframe::egui::{
@@ -168,7 +168,7 @@ struct Shared {
     st: Mutex<State>,
     screen: Mutex<Screen>,
     stop: AtomicBool,
-    ctx: Context,
+    ctx: Wake,
 }
 
 impl Shared {
@@ -970,7 +970,7 @@ impl RdpTab {
             }),
             screen: Mutex::new(Screen::default()),
             stop: AtomicBool::new(false),
-            ctx: ctx.clone(),
+            ctx: Wake::new(ctx),
         });
         self.sh = Some(sh.clone());
         if p.user.is_empty() || p.password.is_empty() {
@@ -1353,13 +1353,20 @@ impl TabSession for RdpTab {
     }
 
     fn hidden(&mut self) {
-        let Some(ctx) = self.sh.as_ref().map(|s| s.ctx.clone()) else { return };
+        let Some(ctx) = self.sh.as_ref().map(|s| s.ctx.ctx.clone()) else { return };
         self.poll(&ctx);
         if self.was_focused {
             self.was_focused = false;
             self.keys.release_all();
         }
         self.flush();
+    }
+
+    fn moved(&mut self, to: egui::ViewportId) {
+        if let Some(sh) = &self.sh {
+            sh.ctx.move_to(to);
+        }
+        self.focus_requested = false; // each window has a keyboard focus of its own
     }
 
     fn status(&self) -> TabStatus {
