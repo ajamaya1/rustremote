@@ -1,33 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
-  <displayName>RustRemote</displayName>
-  <description>Policies for RustRemote</description>
+  <displayName>LabCommander</displayName>
+  <description>Policies for LabCommander</description>
   <resources>
     <stringTable>
-      <string id="RustRemote">RustRemote</string>
-      <string id="SUPPORTED_RustRemote">RustRemote 0.4.1 or later</string>
+      <string id="RustRemote">LabCommander</string>
+      <string id="SUPPORTED_RustRemote">LabCommander, or RustRemote 0.4.1 or later</string>
       <string id="MaxAutoLockMinutes">Longest time before the vault locks</string>
       <string id="MaxAutoLockMinutes_Help">If you enable this policy, the vault locks itself after at most this many idle minutes. Users can choose a shorter time, not a longer one.</string>
       <string id="DisableWindowsUnlock">Turn off "Unlock with Windows"</string>
-      <string id="DisableWindowsUnlock_Help">If you enable this policy, unlocking with only the Windows sign-in is off: the vault needs the master password or, if the user added one, a passkey such as Windows Hello. An "Unlock with Windows" key that was saved earlier is no longer used. Changes apply the next time RustRemote starts.</string>
+      <string id="DisableWindowsUnlock_Help">If you enable this policy, unlocking with only the Windows sign-in is off: the vault needs the master password or, if the user added one, a passkey such as Windows Hello. An "Unlock with Windows" key that was saved earlier is no longer used. Changes apply the next time LabCommander starts.</string>
       <string id="RequireLockWithWindows">Lock the vault when Windows is locked</string>
-      <string id="RequireLockWithWindows_Help">If you enable this policy, the vault locks together with Windows and users cannot turn that off. Open sessions keep running. Changes apply the next time RustRemote starts.</string>
+      <string id="RequireLockWithWindows_Help">If you enable this policy, the vault locks together with Windows and users cannot turn that off. Open sessions keep running. Changes apply the next time LabCommander starts.</string>
       <string id="DisablePasswordSaving">Do not save passwords</string>
-      <string id="DisablePasswordSaving_Help">If you enable this policy, users cannot save new passwords in the vault, and Windows 365 tabs ask for the sign-in every time. Passwords saved earlier are no longer used either: RustRemote asks for them at every connection. They stay in the encrypted vault until they are removed, and work again if the policy is turned off. Changes apply the next time RustRemote starts.</string>
+      <string id="DisablePasswordSaving_Help">If you enable this policy, users cannot save new passwords in the vault, and Windows 365 tabs ask for the sign-in every time. Passwords saved earlier are no longer used either: LabCommander asks for them at every connection. They stay in the encrypted vault until they are removed, and work again if the policy is turned off. Changes apply the next time LabCommander starts.</string>
       <string id="DisablePasswordManagers">Turn off password managers and Fill login</string>
       <string id="DisablePasswordManagers_Help">If you enable this policy, the app does not use 1Password or KeePass, and users cannot have a saved login typed into a session ("Fill login"). Saved credentials that are linked to a password manager ask for the password at every connection. Changes apply the next time the app starts.</string>
       <string id="RequireValidRdpCertificate">Require a valid certificate for RDP</string>
-      <string id="RequireValidRdpCertificate_Help">If you enable this policy, RDP connects only to computers whose certificate can be verified. Computers with a self-signed certificate are refused. Extra FreeRDP arguments are refused too, because they could turn this off. Changes apply the next time RustRemote starts.</string>
+      <string id="RequireValidRdpCertificate_Help">If you enable this policy, RDP connects only to computers whose certificate can be verified. Computers with a self-signed certificate are refused. Extra FreeRDP arguments are refused too, because they could turn this off. Changes apply the next time LabCommander starts.</string>
       <string id="DisableClipboard">Turn off clipboard sharing</string>
-      <string id="DisableClipboard_Help">If you enable this policy, the clipboard is not shared with RDP and VNC sessions. Copying text in an SSH terminal still works. For Windows 365, set this in the Cloud PC policies instead. Changes apply the next time RustRemote starts.</string>
+      <string id="DisableClipboard_Help">If you enable this policy, the clipboard is not shared with RDP and VNC sessions. Copying text in an SSH terminal still works. For Windows 365, set this in the Cloud PC policies instead. Changes apply the next time LabCommander starts.</string>
       <string id="BlockPublicVnc">Block VNC to public internet addresses</string>
-      <string id="BlockPublicVnc_Help">VNC does not encrypt the screen or keystrokes. If you enable this policy, VNC to public internet addresses is always refused. Changes apply the next time RustRemote starts.</string>
+      <string id="BlockPublicVnc_Help">VNC does not encrypt the screen or keystrokes. If you enable this policy, VNC to public internet addresses is always refused. Changes apply the next time LabCommander starts.</string>
       <string id="DisableExport">Block exporting sessions and passwords</string>
-      <string id="DisableExport_Help">If you enable this policy, users cannot export their sessions and passwords to a file in RustRemote. They can still copy the encrypted vault file itself. Changes apply the next time RustRemote starts.</string>
+      <string id="DisableExport_Help">If you enable this policy, users cannot export their sessions and passwords to a file in LabCommander. They can still copy the encrypted vault file itself. Changes apply the next time LabCommander starts.</string>
       <string id="DisableUpdateCheck">Turn off update checks</string>
-      <string id="DisableUpdateCheck_Help">If you enable this policy, "Check for updates" is gone and RustRemote does not look for, download or install new versions. Install them yourself, for example with Intune, or users stay on an old version without security fixes. RustRemote 0.6.9 and earlier ignore this policy. Changes apply the next time RustRemote starts.</string>
+      <string id="DisableUpdateCheck_Help">If you enable this policy, "Check for updates" is gone and LabCommander does not look for, download or install new versions. Install them yourself, for example with Intune, or users stay on an old version without security fixes. RustRemote 0.6.9 and earlier ignore this policy. Changes apply the next time LabCommander starts.</string>
       <string id="BlockLegacySsh">Block old SSH algorithms</string>
-      <string id="BlockLegacySsh_Help">If you enable this policy, SSH sessions cannot use old SHA-1 based algorithms. Extra ssh arguments and jump hosts are refused too, because they could turn them back on. Changes apply the next time RustRemote starts.</string>
+      <string id="BlockLegacySsh_Help">If you enable this policy, SSH sessions cannot use old SHA-1 based algorithms. Extra ssh arguments and jump hosts are refused too, because they could turn them back on. Changes apply the next time LabCommander starts.</string>
     </stringTable>
     <presentationTable>
       <presentation id="MaxAutoLockMinutes"><decimalTextBox refId="Minutes" defaultValue="15">Minutes:</decimalTextBox></presentation>

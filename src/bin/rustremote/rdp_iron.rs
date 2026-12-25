@@ -11,7 +11,7 @@ use self::engine::*;
 use crate::theme;
 use crate::launch::{split_user, ResolvedCreds};
 use crate::store::{RdpNetwork, Session};
-use crate::tabs::{TabHost, TabSession, TabStatus, Wake, LINK_CHANGED, NOT_CONNECTED};
+use crate::tabs::{behind_dialog, TabHost, TabSession, TabStatus, Wake, LINK_CHANGED, NOT_CONNECTED};
 use crate::vnc_tab::{fit_rect, map_pointer, texture_step};
 use anyhow::Result;
 use eframe::egui::{
@@ -803,7 +803,10 @@ impl TabSession for RdpTab {
         }
         self.follow_size(&ctx, &sh, want);
 
-        if !self.focus_requested || resp.clicked() || resp.drag_started() || resp.is_pointer_button_down_on() {
+        if behind_dialog(ui) {
+            resp.surrender_focus();
+            self.focus_requested = false; // taken when the dialog has gone
+        } else if !self.focus_requested || resp.clicked() || resp.drag_started() || resp.is_pointer_button_down_on() {
             resp.request_focus();
             self.focus_requested = true;
         }

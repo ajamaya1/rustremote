@@ -15,7 +15,7 @@ use crate::theme;
 use crate::conpty::{self, Pty};
 use crate::launch::{self, ResolvedCreds};
 use crate::store::Session;
-use crate::tabs::{TabHost, TabSession, TabStatus, Wake, LINK_CHANGED, NOT_CONNECTED};
+use crate::tabs::{behind_dialog, TabHost, TabSession, TabStatus, Wake, LINK_CHANGED, NOT_CONNECTED};
 use rustremote::fill::{Fill, Press, Target, Way};
 use rustremote::{osc_cap::OscCap, NAME};
 
@@ -1027,7 +1027,9 @@ impl TabSession for SshTab {
         let origin = rect.min + vec2(PAD, PAD);
 
         // Keep the terminal focused and stop egui using Tab/arrows/Esc for navigation.
-        if !self.focused_once || resp.clicked() || resp.secondary_clicked() || ui.memory(|m| m.focused().is_none()) {
+        if behind_dialog(ui) {
+            resp.surrender_focus();
+        } else if !self.focused_once || resp.clicked() || resp.secondary_clicked() || ui.memory(|m| m.focused().is_none()) {
             resp.request_focus();
             self.focused_once = true;
         }
@@ -1083,6 +1085,34 @@ mod tests {
     const NONE: Modifiers = Modifiers::NONE;
     fn ctrl() -> Modifiers {
         Modifiers { ctrl: true, command: true, ..Modifiers::NONE }
+    }
+
+    #[test]
+    fn a_dialog_keeps_the_keyboard() {
+        let ctx = egui::Context::default();
+        let (mut t, typed) = term_speed::tab(80, 24);
+        let mut field = String::new();
+        let mut frame = |dialog: bool, events: Vec<Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: 1.0 }));
+                if dialog {
+                    egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| ui.text_edit_singleline(&mut field));
+                }
+            });
+            typed.try_iter().flatten().collect::<Vec<u8>>()
+        };
+        let text = |s: &str| vec![Event::Text(s.into())];
+        frame(false, vec![]);
+        assert_eq!(frame(false, text("a")), b"a");
+        // Nobody clicked a field: still nothing for the session.
+        frame(true, vec![]);
+        frame(true, vec![]);
+        assert_eq!(frame(true, text("secret")), b"");
+        assert_eq!(frame(true, vec![Event::Paste("secret".into())]), b"");
+        frame(false, vec![]);
+        frame(false, vec![]);
+        assert_eq!(frame(false, text("b")), b"b", "and it gets the keyboard back");
     }
 
     #[test]
@@ -1517,11 +1547,12 @@ pub mod term_speed {
     use super::*;
 
     /// A tab without a program behind it.
-    fn tab(cols: u16, rows: u16) -> SshTab {
+    pub fn tab(cols: u16, rows: u16) -> (SshTab, mpsc::Receiver<Vec<u8>>) {
         let sh = shared(cols, rows);
         sh.set_status(TabStatus::Connected);
         let wake = Wake::new(&egui::Context::default());
-        SshTab { sh, wake, tx: mpsc::channel().0, id: egui::Id::new("speed"), sel: None, scroll_acc: 0.0, applied: (cols, rows), pending: None, laid_out: false, focused_once: false }
+        let (tx, typed) = mpsc::channel();
+        (SshTab { sh, wake, tx, id: egui::Id::new("speed"), sel: None, scroll_acc: 0.0, applied: (cols, rows), pending: None, laid_out: false, focused_once: false }, typed)
     }
 
     /// Like a build log or `ls --color`: many short coloured pieces.
@@ -1603,7 +1634,7 @@ pub mod term_speed {
             std::hint::black_box(ctx.tessellate(out.shapes, 1.0));
         };
         let text = output(12_000);
-        let mut t = tab(200, 50);
+        let (mut t, _typed) = tab(200, 50);
         draw(&mut t);
         draw(&mut t);
         times("terminal: read 1.4 MB of output", 9, |_| {

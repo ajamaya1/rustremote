@@ -8,7 +8,7 @@
 2. Open LabCommander. **Tailscale** appears in the list on the left.
 3. Double-click a computer.
 
-Macs open with Screen Sharing, Windows PCs with Remote Desktop, Linux with SSH. That feature must be on, on the other computer. Phones and TVs aren't listed.
+Macs open with Screen Sharing, Windows PCs with Remote Desktop, Linux with SSH. That feature must be on, on the other computer. Phones and TVs aren't listed. Computers that are online come first, then by name.
 
 - A saved session for **your own** computer lends its login.
 - Right-click → **Save as session** to keep one.

@@ -1,0 +1,4 @@
+- Tailscale computers with the same name no longer change places when the list refreshes.
+- A computer whose name is made of invisible characters now shows another name instead of looking blank.
+- A short Cyrillic or Greek word repeated is now refused as a master password, like an English one.
+- A vault made by a newer version now says to update the app, instead of saying the vault is damaged.

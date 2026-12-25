@@ -1,4 +1,4 @@
-// The shared Rust core, for the iPhone and iPad app. Written by hand to match
+// The shared Rust core, for the iPad app. Written by hand to match
 // src/ffi.rs, which explains each call; a test there compares the two.
 //
 // - RrStr is borrowed: it only has to stay valid during the call.
@@ -73,6 +73,7 @@ RrReply rr_nearby(RrStr heard, RrStr known);
 
 // Connections that show a screen
 enum { RR_WAKE_STATE = 0, RR_WAKE_PICTURE = 1 };
+enum { RR_CLIP_NOT_ALLOWED = 0, RR_CLIP_SENT = 1, RR_CLIP_TYPE = 2 };  // type it: the clipboard can't be reached
 // The callbacks must not call back into the core. RrWake comes from any thread.
 typedef void (*RrWake)(void *context, int32_t what);
 typedef void (*RrSize)(void *context, size_t width, size_t height);
@@ -93,7 +94,7 @@ bool rr_screen_answer(uint64_t screen, uint64_t question, int32_t answer, RrStr 
 RrReply rr_screen_terminal(uint64_t screen, uint64_t since);
 void rr_screen_text(uint64_t screen, RrStr typed);
 void rr_screen_release_all(uint64_t screen);
-bool rr_screen_send_clipboard(uint64_t screen, RrStr clip);
+int32_t rr_screen_send_clipboard(uint64_t screen, RrStr clip);  // RR_CLIP_...
 RrBytes rr_screen_take_clipboard(uint64_t screen);
 void rr_screen_set_visible(uint64_t screen, bool visible);
 void rr_screen_close(uint64_t screen);

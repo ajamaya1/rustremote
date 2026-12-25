@@ -23,7 +23,7 @@ use rustremote::{keys, rfb};
 use crate::theme;
 use crate::launch::ResolvedCreds;
 use crate::store::Session as StoredSession;
-use crate::tabs::{TabHost, TabSession, TabStatus, Wake, LINK_CHANGED, NOT_CONNECTED};
+use crate::tabs::{behind_dialog, TabHost, TabSession, TabStatus, Wake, LINK_CHANGED, NOT_CONNECTED};
 use zeroize::Zeroizing;
 
 const MAX_LOG: usize = 200;
@@ -1156,7 +1156,10 @@ impl TabSession for VncTab {
         let live = !self.view_only && !reconnecting;
 
         // ---- focus ----
-        if !self.focus_requested {
+        if behind_dialog(ui) {
+            resp.surrender_focus();
+            self.focus_requested = false; // taken when the dialog has gone
+        } else if !self.focus_requested {
             resp.request_focus();
             self.focus_requested = true;
         }
@@ -1719,6 +1722,55 @@ mod tests {
         assert!(tab.fill_target().unwrap_err().contains("view only"));
         assert!(tab.type_login(one("ab"), 0).is_err());
         assert_eq!(keys_of(&got.lock().unwrap()), []);
+    }
+
+    /// "Log in" is open for another session while this one connects: its first
+    /// picture must not take the keyboard from a half typed password.
+    #[test]
+    fn a_first_picture_leaves_the_keyboard_to_a_dialog() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        fake_server(l, got.clone());
+        let mut s = StoredSession { host: "127.0.0.1".into(), port, ..Default::default() };
+        s.vnc.live = false;
+        s.vnc.quality = rustremote::tuning::Quality::Lan;
+        let creds = ResolvedCreds { username: String::new(), password: String::new(), domain: String::new() };
+        let ctx = Context::default();
+        let mut tab = VncTab::start(&s, &creds, &ctx);
+        let (mut password, mut asked) = (String::new(), false);
+        let mut both = |tab: &mut VncTab, typed: &str| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(808.0, 640.0))),
+                events: if typed.is_empty() { vec![] } else { vec![Event::Text(typed.into())] },
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| tab.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: 1.0 }));
+                egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
+                    let r = ui.text_edit_singleline(&mut password);
+                    if !std::mem::replace(&mut asked, true) {
+                        r.request_focus();
+                    }
+                });
+            });
+            password.clone()
+        };
+        both(&mut tab, "");
+        assert_eq!(both(&mut tab, "s"), "s");
+        wait_for(|| {
+            both(&mut tab, "");
+            tab.tex.is_some() && tab.shared.as_ref().is_some_and(|s| s.fb.lock().unwrap().pixels[0] != 0)
+        });
+        both(&mut tab, "");
+        assert_eq!(both(&mut tab, "ecret"), "secret");
+        // The dialog has gone: now the session gets it.
+        frame(&ctx, &mut tab, vec![], Modifiers::NONE);
+        frame(&ctx, &mut tab, vec![], Modifiers::NONE);
+        frame(&ctx, &mut tab, vec![Event::Text("x".into())], Modifiers::NONE);
+        frame(&ctx, &mut tab, vec![], Modifiers::NONE);
+        wait_for(|| keys_of(&got.lock().unwrap()).len() >= 2);
+        assert_eq!(keys_of(&got.lock().unwrap()), vec![(true, 'x' as u32), (false, 'x' as u32)]);
         tab.disconnect();
     }
 
