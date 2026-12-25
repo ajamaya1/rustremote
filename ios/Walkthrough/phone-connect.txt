@@ -110,11 +110,9 @@ turn|side
 sleep|2
 tap|Show keyboard
 sleep|1.5
-type|sideways
+type|big 3
 sleep|1
 shot|connect-phone-09-side
-delete|8
-type|big 3
 type
 sleep|4
 shot|connect-phone-10-flood
