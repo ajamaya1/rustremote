@@ -6,6 +6,8 @@ pub mod hp;
 pub mod keys;
 pub mod net;
 pub mod prompt;
+#[cfg(not(windows))]
+pub mod rdp_core;
 pub mod rfb;
 pub mod session;
 pub mod tuning;
