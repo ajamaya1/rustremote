@@ -55,15 +55,8 @@ js|$('shot').click(); 1
 wait|Files can't be sent
 sleep|9
 js|tries.share()|undefined,undefined
-# Camera, microphone, place
-js|tries.camera(); 1
-wait|The microphone and camera can't
-js|r.camera|no: NotAllowedError
-sleep|9
-js|tries.sound(); 1
-wait|The microphone and camera can't
-js|r.sound|no: NotAllowedError
-sleep|9
+# Camera and microphone: not even offered, as the app has no reason for them in its Info.plist. Place
+js|isSecureContext + ' ' + typeof navigator.mediaDevices|true undefined
 js|tries.place(); 1
 wait|Your location can't
 js|r.place|no: 1
