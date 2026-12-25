@@ -364,7 +364,7 @@ fn mac(at: &str) -> (u16, Receiver<Vec<u8>>) {
 fn an_export_to_try() {
     let _home = home();
     create(MASTER, FAST).unwrap();
-    for (name, kind, folder) in [("Office PC", "rdp", "Work"), ("Web server", "ssh", "Work"), ("Studio Mac", "vnc", "")] {
+    for (name, kind, folder) in [("Office PC", "Rdp", "Work"), ("Web server", "Ssh", "Work"), ("Studio Mac", "Vnc", "")] {
         let j = json!({ "name": name, "protocol": kind, "host": "192.0.2.7", "group": folder, "username": "someone" }).to_string();
         ok(unsafe { rr_session_save(s(&j), s("not a real password")) });
     }
