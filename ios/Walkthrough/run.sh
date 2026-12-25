@@ -4,6 +4,7 @@
 # Commands in the script: see walk.m; and here: shot|name, dark, light, away,
 # pick|name (that file, given in $FILE), turn|side or turn|up,
 # finger (a match on the simulated Touch ID), enroll (turn that on).
+# Windows 365 sessions show cloud.html, unless NET=1 asks for the real page.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 device=$1 app=$2 script=$3 pictures=$4
@@ -11,14 +12,15 @@ id=com.ajamaya.rustremote
 sim() { xcrun simctl "$@" 2>&1 | grep -v "^Install " || true; }
 export WALK_DIR=${TMPDIR:-/tmp}/rustremote-walk-$device
 rm -rf "$WALK_DIR"; mkdir -p "$WALK_DIR" "$pictures"
-cp "$script" "$WALK_DIR/script"; cp "$here/devices.json" "$WALK_DIR/"; [ -z "${FILE:-}" ] || cp "$FILE" "$WALK_DIR/";  : > "$WALK_DIR/walk.log"
+cp "$script" "$WALK_DIR/script"; cp "$here/devices.json" "$here/cloud.html" "$WALK_DIR/"; [ -z "${FILE:-}" ] || cp "$FILE" "$WALK_DIR/";  : > "$WALK_DIR/walk.log"
 xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.5 -fobjc-arc -dynamiclib -w \
-    -framework UIKit -framework Foundation -framework CoreGraphics -o "$WALK_DIR/walk.dylib" "$here/walk.m"
+    -framework UIKit -framework Foundation -framework CoreGraphics -framework WebKit -o "$WALK_DIR/walk.dylib" "$here/walk.m"
 sim terminate "$device" $id >/dev/null
 [ -n "${KEEP:-}" ] || sim uninstall "$device" $id
 sim install "$device" "$app"
 # In brackets, so that no other app gets the helper too.
 (
+    [ "${NET:-}" = 1 ] || export SIMCTL_CHILD_WALK_PAGE=cloud.html
     export SIMCTL_CHILD_WALK_DIR="$WALK_DIR" SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$WALK_DIR/walk.dylib"
     sim launch "$device" $id
 )

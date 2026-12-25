@@ -53,7 +53,7 @@ struct SettingsView: View {
                 } footer: { Text("In the app on your computer, choose Export. Then save the file to iCloud Drive, or send it here with AirDrop.") }
                 Section {
                     LabeledContent("Version", value: "\(info("CFBundleShortVersionString")) (\(info("CFBundleVersion")))")
-                } footer: { Text("Not on iPad yet: Windows 365.") }
+                }
             }
             .scrollContentBackground(.hidden).background(Look.side)
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)

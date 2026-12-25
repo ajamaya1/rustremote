@@ -281,6 +281,8 @@ static UIView *kindOf(UIView *v, NSString *name) {
     return nil;
 }
 
+#import "web.m"
+
 // ---- the script: one command per line, words split by "|"
 
 static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
@@ -400,6 +402,7 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         for (NSObject *x in everything()) say([NSString stringWithFormat:@"  %@ %@", nameOf(x), NSStringFromCGRect(x.accessibilityFrame)]);
         return next();
     }
+    if (web(w, tries, next, ^{ run(lines, at, tries + 1); })) return;
     // Anything else is for run.sh, which answers by removing the file.
     NSString *ask = [folder stringByAppendingPathComponent:@"ask"];
     if (!tries) [lines[at] writeToFile:ask atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -411,6 +414,7 @@ __attribute__((constructor)) static void start(void) {
     fakeWeb();
     folder = @(getenv("WALK_DIR") ?: "");
     if (!folder.length) return;
+    prepareWeb();
     void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW);
     void (*automate)(int) = dlsym(ax, "_AXSSetAutomationEnabled");
     if (automate) automate(1);

@@ -475,7 +475,7 @@ fn save_password(key: &str, password: &str) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Deletes a session with its password.
+/// Deletes a session with its password. Look at `rr_cloud_to_wipe` afterwards.
 ///
 /// # Safety
 /// The text is readable during the call.
@@ -487,6 +487,7 @@ pub unsafe extern "C" fn rr_session_delete(id: RrStr) -> RrReply {
             st.sessions.retain(|s| s.id != *id);
             Ok(())
         })?;
+        web::forget(&id); // its Windows 365 sign-in
         secrets::delete(&key_name(&id))?;
         secrets::delete(&secrets::session_key(&id))?;
         Ok(Value::Null)
@@ -1581,6 +1582,9 @@ pub extern "C" fn rr_screen_close(screen_id: u64) {
 pub unsafe extern "C" fn rr_host_is_private(host: RrStr) -> bool {
     quiet(|| text(host).ok().and_then(|h| h.trim().parse().ok()).is_none_or(connect::is_private))
 }
+
+#[path = "ffi_cloud.rs"]
+mod web; // Windows 365
 
 #[cfg(test)]
 #[path = "ffi_tests.rs"]

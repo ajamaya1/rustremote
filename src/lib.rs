@@ -9,6 +9,7 @@ extern crate self as rustremote;
 pub const NAME: &str = "RustRemote";
 
 pub mod audit;
+pub mod cloud;
 pub mod connect;
 pub mod decode;
 pub mod ffi;

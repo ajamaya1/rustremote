@@ -1,0 +1,217 @@
+wait|Make your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Make vault
+wait|Not now
+tap|Not now
+wait|No sessions yet
+tap|New session
+wait|Cancel
+tap|Mac mini
+type|Work
+hide
+sleep|0.6
+tap|Type
+sleep|1
+tap|Windows 365
+sleep|1
+gone|Host
+shot|365-01-new
+tap|Save
+sleep|1.5
+shot|365-02-session
+tap|Connect
+wait|The site you are on: windows.cloud.microsoft
+js|document.querySelector('h1').textContent|Your Cloud PCs
+sleep|1
+shot|365-03-page
+# A Mac's page, and what a Cloud PC's picture needs
+js|navigator.userAgent|Mozilla/5.0 (Macintosh; Intel Mac OS X
+js|navigator.platform + ' ' + innerWidth
+js|tries.has()|function,object,function,function,true
+# Not encrypted, other programs
+js|$('plain').click(); 1
+wait|Blocked a page that isn't encrypted
+shot|365-04-blocked
+js|location.href = 'msauth://x'; 1
+sleep|9
+js|location.href = 'msauth://x'; 1
+wait|Blocked a page that isn't encrypted
+sleep|9
+js|tries.frame('ms-settings:'); 1
+# Files, in and out
+js|$('save').click(); 1
+wait|A download was blocked
+sleep|9
+js|tries.frame('data:application/zip,x'); 1
+wait|A download was blocked
+sleep|9
+js|$('file').click(); 1
+wait|Files can't be sent
+sleep|9
+js|$('shot').click(); 1
+wait|Files can't be sent
+sleep|9
+js|tries.share(); 1
+wait|Files can't be sent
+js|r.share|no: 
+sleep|9
+# Camera, microphone, place
+js|tries.camera(); 1
+wait|The microphone and camera can't
+js|r.camera|no: NotAllowedError
+sleep|9
+js|tries.sound(); 1
+wait|The microphone and camera can't
+js|r.sound|no: NotAllowedError
+sleep|9
+js|tries.place(); 1
+wait|Your location can't
+js|r.place|no: 1
+# Passkeys: iPadOS leaves them to browsers
+js|tries.hasPasskeys(); 1
+js|r.hasPasskeys
+js|tries.passkey(); 1
+js|r.passkey|no: 
+# Still the same page
+js|$('say').textContent + ' ' + location.href|hello https://windows.cloud.microsoft/
+sleep|9
+# Windows: refused, in the same page, or a small one
+js|tries.popup('http://plain.rustremote.test/'); r.popup|null
+wait|Blocked a window that isn't encrypted
+windows|1
+sleep|9
+js|tries.popup('about:blank'); r.popup|true
+wait|Close
+windows|2
+js|p.document.body.innerHTML = '<h2>Sign in</h2><input autofocus>'; 1
+popjs|document.querySelector('h2').textContent|Sign in
+sleep|1
+shot|365-05-small-window
+js|p.close(); 1
+windows|1
+js|tries.popup('about:blank'); 1
+wait|Close
+tap|Close
+windows|1
+js|$('tab').click(); 1
+wait|The site you are on: two.rustremote.test
+tap|Back
+sleep|1
+tap|Session
+sleep|1
+shot|365-06-menu
+tap|My Cloud PCs
+wait|The site you are on: windows.cloud.microsoft
+asked|https://windows.cloud.microsoft/
+# A long touch shows no menu to save or share with
+touch|1.5|0.09|0.55|0.09|0.55
+sleep|1
+shot|365-07-long-touch
+# Turned, and narrow
+js|innerWidth
+turn|side
+sleep|2
+js|innerWidth
+shot|365-08-side
+turn|up
+sleep|2
+narrow
+sleep|2
+js|innerWidth|375
+shot|365-09-narrow
+narrow|off
+sleep|2
+# A real keyboard: C with Ctrl, Tab with Alt, F3 with Alt, Escape, N and W with Command
+js|keys.length = 0; document.body.focus(); 1
+key|4|
+key|6|224
+key|43|226
+key|60|226
+key|41|
+key|6|227
+key|17|227
+key|26|227
+sleep|1
+js|keys.join(' ')
+shot|365-10-keys
+# The on-screen keyboard pushes the page up instead of covering it
+js|window.tall = innerHeight; $('text').focus(); 1
+sleep|2
+js|innerHeight + ' of ' + tall
+js|String(document.activeElement === $('text'))|true
+shot|365-11-keyboard
+hide
+sleep|1
+# Away and back, and behind the lock: still the same page
+js|window.mark = 'still here'; 1
+away
+sleep|2
+shot|365-12-locked
+tap|Master password
+type|walkthrough only
+tap|Unlock
+wait|The site you are on: windows.cloud.microsoft
+js|mark|still here
+# iPadOS took the page's memory: it loads again by itself
+crash
+js|$('say').textContent|hello
+js|typeof window.mark|undefined
+# Private: nothing is kept
+js|document.cookie = 'login=1; max-age=9999; secure'; document.cookie|login=1
+tap|Session
+sleep|1
+tap|Disconnect
+sleep|1.5
+stores|0
+tap|Connect
+wait|The site you are on
+js|document.cookie + '.'|.
+tap|Session
+sleep|1
+tap|Disconnect
+sleep|1.5
+# Kept, then forgotten
+tap|Stay signed in on this iPad
+sleep|1
+shot|365-13-kept
+tap|Connect
+wait|The site you are on
+js|document.cookie = 'login=1; max-age=9999; secure'; document.cookie|login=1
+sleep|2
+tap|Session
+sleep|1
+tap|Disconnect
+sleep|1.5
+tap|Connect
+wait|The site you are on
+js|document.cookie|login=1
+stores|1
+sleep|1
+tap|Session
+sleep|1
+tap|Disconnect
+sleep|1.5
+tap|Forget the sign-in
+wait|The saved sign-in is being removed
+tap|OK
+stores|0
+tap|Connect
+wait|The site you are on
+js|document.cookie + '.'|.
+js|document.cookie = 'login=1; max-age=9999; secure'; document.cookie|login=1
+sleep|2
+stores|1
+tap|Session
+sleep|1
+tap|Disconnect
+sleep|1.5
+# Deleted with its session
+tap|Delete
+sleep|1
+shot|365-14-delete
+tap|Delete
+wait|No sessions yet
+stores|0

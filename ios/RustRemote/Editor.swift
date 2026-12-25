@@ -31,7 +31,7 @@ struct Editor: View {
                     Button("Save") { if let s = save() { model.selection = s.id } }
                         .foregroundStyle(Look.ink2).disabled(!canSave).opacity(canSave ? 1 : 0.45)
                     Button("Connect") { connect() }.buttonStyle(MainButton()).layoutPriority(1)
-                        .disabled(session.host.trimmed.isEmpty)
+                        .disabled(!session.isComplete)
                 }
                 .lineLimit(1).fixedSize(horizontal: false, vertical: true).minimumScaleFactor(0.8).frame(minHeight: 44).padding(.top, 28)
             }
@@ -92,7 +92,7 @@ struct NewSession: View {
                             model.selection = id
                         }
                     }
-                    .disabled(session.host.trimmed.isEmpty)
+                    .disabled(!session.isComplete)
                 }
             }
         }
@@ -118,14 +118,13 @@ struct Fields: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            line("Name") { TextField("Name", text: $session.name, prompt: Text(session.host.isEmpty ? "Mac mini" : session.host)).softField() }
+            line("Name") { TextField("Name", text: $session.name, prompt: Text(session.protocol == .cloud ? session.protocol.name : session.host.isEmpty ? "Mac mini" : session.host)).softField() }
             line("Type") {
                 choice("Type", session.protocol.name) {
                     Picker("Type", selection: $session.protocol) { ForEach(Kind.allCases, id: \.self) { Text($0.name).tag($0) } }
                 }
                 .onChange(of: session.protocol) { old, new in if session.port == old.port { session.port = new.port } }
             }
-            if !session.protocol.works { note("\(session.protocol.missing) You can save it, and use it on your computer.") }
             line("Folder") {
                 choice("Folder", session.group.isEmpty ? "None" : session.group) {
                     Picker("Folder", selection: $session.group) {
@@ -135,37 +134,41 @@ struct Fields: View {
                     Button("New folder", systemImage: "folder.badge.plus") { (folder, isNaming) = ("", true) }
                 }
             }
-            line("Host") { TextField("Host", text: $session.host, prompt: Text("Name or address")).keyboardType(.URL).exact().softField() }
-            if isPublic {
-                note("That looks like an address on the open internet. VNC is not encrypted, so use Tailscale or another VPN.")
-            }
-            line("Login") {
-                choice("Login", model.logins.first { $0.id == session.credentialId }?.name ?? "Its own") {
-                    Picker("Login", selection: $session.credentialId) {
-                        Text("Its own").tag(String?.none)
-                        ForEach(model.logins) { Text($0.name).tag(Optional($0.id)) }
-                    }
+            if session.protocol == .cloud {
+                CloudFields(session: $session)
+            } else {
+                line("Host") { TextField("Host", text: $session.host, prompt: Text("Name or address")).keyboardType(.URL).exact().softField() }
+                if isPublic {
+                    note("That looks like an address on the open internet. VNC is not encrypted, so use Tailscale or another VPN.")
                 }
-            }
-            if session.credentialId == nil {
-                line("User name") { TextField("User name", text: $session.username, prompt: Text("Ask when connecting")).exact().softField().accessibilityLabel("User name") }
-                line("Password") {
-                    HStack {
-                        SecureField("Password", text: $password, prompt: Text(session.hasPassword ? "Saved" : "Ask when connecting")).secret().accessibilityLabel("Password")
-                        if session.hasPassword {
-                            Button("Forget") {
-                                model.forgetPassword(session)
-                                session.hasPassword = false
-                            }
-                            .font(.callout)
+                line("Login") {
+                    choice("Login", model.logins.first { $0.id == session.credentialId }?.name ?? "Its own") {
+                        Picker("Login", selection: $session.credentialId) {
+                            Text("Its own").tag(String?.none)
+                            ForEach(model.logins) { Text($0.name).tag(Optional($0.id)) }
                         }
                     }
-                    .softField()
                 }
+                if session.credentialId == nil {
+                    line("User name") { TextField("User name", text: $session.username, prompt: Text("Ask when connecting")).exact().softField().accessibilityLabel("User name") }
+                    line("Password") {
+                        HStack {
+                            SecureField("Password", text: $password, prompt: Text(session.hasPassword ? "Saved" : "Ask when connecting")).secret().accessibilityLabel("Password")
+                            if session.hasPassword {
+                                Button("Forget") {
+                                    model.forgetPassword(session)
+                                    session.hasPassword = false
+                                }
+                                .font(.callout)
+                            }
+                        }
+                        .softField()
+                    }
+                }
+                if session.protocol == .ssh { keyLine }
+                Divider().overlay(Look.line).padding(.vertical, 6)
+                DisclosureGroup("More", isExpanded: $showsMore) { more.padding(.top, 12) }.foregroundStyle(Look.ink2).tint(Look.ink3)
             }
-            if session.protocol == .ssh { keyLine }
-            Divider().overlay(Look.line).padding(.vertical, 6)
-            DisclosureGroup("More", isExpanded: $showsMore) { more.padding(.top, 12) }.foregroundStyle(Look.ink2).tint(Look.ink3)
             TextField("Notes", text: $session.notes, prompt: Text("Notes"), axis: .vertical).lineLimit(2...8).padding(.vertical, 10).softField().padding(.top, 6)
         }
         .fileImporter(isPresented: $isPickingKey, allowedContentTypes: [.data]) { picked in

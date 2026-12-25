@@ -12,7 +12,9 @@ struct Home: View {
             SessionList()
         } detail: {
             if let id = model.selection, let s = model.session(id) {
-                if let c = model.connections[id] {
+                if let page = model.cloud[id] {
+                    CloudView(page: page, session: s).id(ObjectIdentifier(page))
+                } else if let c = model.connections[id] {
                     ConnectionView(connection: c, session: s).id(ObjectIdentifier(c))
                 } else {
                     Editor(session: s).id(s)
@@ -23,7 +25,7 @@ struct Home: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .onChange(of: model.selection.map { model.connections[$0] != nil } ?? false, initial: true) { _, shown in
+        .onChange(of: model.selection.map { model.status($0) != nil } ?? false, initial: true) { _, shown in
             // All the room for the other computer's screen.
             withAnimation { columns = shown ? .detailOnly : .all }
         }
@@ -202,13 +204,13 @@ struct SessionList: View {
     }
 
     private func label(_ s: Session, isOnline: Bool = true) -> some View {
-        let connection = model.connections[s.id]
+        let status = model.status(s.id)
         let isChosen = model.selection == s.id && width == .regular
-        let state = connection == nil && !isOnline ? "Offline" : (connection?.state.status).words
+        let state = status == nil && !isOnline ? "Offline" : status.words
         return HStack {
-            Text(s.title).fontWeight(isChosen ? .semibold : .regular).foregroundStyle(s.protocol.works && isOnline ? Look.ink : Look.ink2).lineLimit(1)
+            Text(s.title).fontWeight(isChosen ? .semibold : .regular).foregroundStyle(isOnline ? Look.ink : Look.ink2).lineLimit(1)
             Spacer(minLength: 8)
-            if connection == nil, !isOnline { Text("Offline").font(.footnote).foregroundStyle(Look.ink3) } else { Dot(status: connection?.state.status) }
+            if status == nil, !isOnline { Text("Offline").font(.footnote).foregroundStyle(Look.ink3) } else { Dot(status: status) }
         }
         .frame(minHeight: 28)
         .contentShape(.rect)
@@ -233,14 +235,14 @@ struct SessionList: View {
     }
 
     private func row(_ s: Session) -> some View {
-        let connection = model.connections[s.id]
+        let isOpen = model.status(s.id) != nil
         return label(s)
         .tag(s.id)
         // Beside the list there is room to choose first. In a narrow
         // window a tap opens the session at once: nothing to tap twice.
         .modifier(DoubleTap(isOn: width == .regular) { model.toggle(s) })
         .contextMenu {
-            Button(connection == nil ? "Connect" : "Disconnect", systemImage: connection == nil ? "play" : "stop") { model.toggle(s) }
+            Button(isOpen ? "Disconnect" : "Connect", systemImage: isOpen ? "stop" : "play") { model.toggle(s) }
             if s.isSaved {
                 Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(s) }
                 Button("Delete", systemImage: "trash", role: .destructive) { deleting = s }
@@ -250,7 +252,7 @@ struct SessionList: View {
             if s.isSaved { Button("Delete") { deleting = s }.tint(Look.red) }
         }
         .swipeActions(edge: .leading) {
-            Button(connection == nil ? "Connect" : "Disconnect") { model.toggle(s) }.tint(Look.accent)
+            Button(isOpen ? "Disconnect" : "Connect") { model.toggle(s) }.tint(Look.accent)
         }
     }
 }
@@ -275,7 +277,7 @@ private struct DeleteQuestion: ViewModifier {
         content.alert("Delete \"\(session?.title ?? "")\"?", isPresented: .init(get: { session != nil }, set: { if !$0 { session = nil } }), presenting: session) { s in
             Button("Delete", role: .destructive) { model.delete(s) }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("Its saved password goes too.") }
+        } message: { _ in Text(session?.protocol == .cloud ? "Its saved sign-in goes too." : "Its saved password goes too.") }
     }
 }
 

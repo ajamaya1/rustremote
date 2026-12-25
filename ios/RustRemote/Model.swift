@@ -38,8 +38,6 @@ enum Kind: String, Codable, CaseIterable {
         case .cloud: 443
         }
     }
-    var works: Bool { self != .cloud }
-    @MainActor var missing: String { "\(name) is not on iPad yet." }
 }
 
 /// The parts of a saved session the app shows. The core keeps the rest.
@@ -68,6 +66,9 @@ struct Session: Decodable, Identifiable, Hashable {
         var autoReconnect = true
         var legacyAlgorithms = false
     }
+    struct Cloud: Decodable, Hashable {
+        var staySignedIn = false
+    }
     var id = ""
     var name = ""
     var group = ""
@@ -80,10 +81,13 @@ struct Session: Decodable, Identifiable, Hashable {
     var vnc = Vnc()
     var rdp = Rdp()
     var ssh = Ssh()
+    var cloud = Cloud()
     var hasPassword = false
     var hasKey = false
 
-    var title: String { name.isEmpty ? host : name }
+    var title: String { !name.isEmpty ? name : `protocol` == .cloud ? `protocol`.name : host }
+    /// Is there enough to connect with?
+    var isComplete: Bool { `protocol` == .cloud || !host.trimmed.isEmpty }
     /// How the ids of computers start that Tailscale found and nobody saved.
     static let found = "tailscale:"
     /// And of those on the same Wi-Fi.
@@ -94,7 +98,7 @@ struct Session: Decodable, Identifiable, Hashable {
 
     var fields: [String: Any] {
         var f: [String: Any] = [
-            "name": name.trimmed.isEmpty ? host.trimmed : name.trimmed, "group": group.trimmed, "protocol": `protocol`.rawValue,
+            "name": name.trimmed.isEmpty ? (`protocol` == .cloud ? `protocol`.name : host.trimmed) : name.trimmed, "group": group.trimmed, "protocol": `protocol`.rawValue,
             "host": host.trimmed, "port": port, "credential_id": credentialId ?? NSNull(), "username": username.trimmed, "notes": notes,
             "vnc": [
                 "view_only": vnc.viewOnly, "clipboard": vnc.clipboard, "allow_public": vnc.allowPublic,
@@ -108,6 +112,7 @@ struct Session: Decodable, Identifiable, Hashable {
                 "jump_host": ssh.jumpHost.trimmed, "tmux_session": ssh.tmuxSession.trimmed,
                 "auto_reconnect": ssh.autoReconnect, "legacy_algorithms": ssh.legacyAlgorithms,
             ] as [String: Any],
+            "cloud": ["stay_signed_in": cloud.staySignedIn],
         ]
         if isSaved { f["id"] = id }
         return f
@@ -205,6 +210,8 @@ final class Model {
     private(set) var notice: String?
     /// Open connections, by session.
     private(set) var connections: [String: Connection] = [:]
+    /// The same for Windows 365.
+    let cloud = CloudPages()
     var selection: String?
     var message: String?
     var question: LoginQuestion?
@@ -221,6 +228,7 @@ final class Model {
         Self.protectFiles()
         rr_start()
         vault = Self.readState()
+        cloud.wipe()
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.lockWhenIdle() }
         }
@@ -345,6 +353,7 @@ final class Model {
         disconnect(s.id)
         if selection == s.id { selection = nil }
         attempt { try Core.take(Core.with(s.id) { rr_session_delete($0) }) }
+        cloud.wipe()
     }
 
     func duplicate(_ s: Session) {
@@ -436,10 +445,7 @@ final class Model {
     // MARK: Connections
 
     func connect(_ s: Session, username: String? = nil, password: String? = nil, remember: Bool = false) {
-        guard s.protocol.works else {
-            message = s.protocol.missing
-            return
-        }
+        if s.protocol == .cloud { return openCloud(s) }
         connections.removeValue(forKey: s.id)?.close()
         do {
             connections[s.id] = try Connection(s, username: username, password: password, remember: remember)
@@ -461,14 +467,17 @@ final class Model {
         question = LoginQuestion(session: s, username: shared?.username ?? s.username, canRemember: s.isSaved)
     }
 
-    func disconnect(_ id: String) { connections.removeValue(forKey: id)?.close() }
+    func disconnect(_ id: String) {
+        connections.removeValue(forKey: id)?.close()
+        cloud.disconnect(id)
+    }
 
     /// One tap on a computer nobody saved: to its screen, connected or not yet.
     func open(_ s: Session) {
-        if connections[s.id] == nil { connect(s) } else { selection = s.id }
+        if status(s.id) == nil { connect(s) } else { selection = s.id }
     }
 
     func toggle(_ s: Session) {
-        if connections[s.id] == nil { connect(s) } else { disconnect(s.id) }
+        if status(s.id) == nil { connect(s) } else { disconnect(s.id) }
     }
 }
