@@ -16,10 +16,10 @@ public struct KeyBar: View {
     }
 
     public var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 5) {
             // Scrolls when large text or a narrow window leaves too little room.
             ScrollView(.horizontal) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if showsMore { moreKeys } else { mainKeys }
                 }
                 .padding(.horizontal, 1)
@@ -63,7 +63,7 @@ public struct KeyBar: View {
     }
 
     @ViewBuilder private var fixedKeys: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             Button { showsMore.toggle() } label: { Text("Fn").keyCap(on: showsMore) }
                 .buttonStyle(PlainKeyStyle())
                 .accessibilityLabel("Function keys")
@@ -171,7 +171,7 @@ private struct KeyCap: ViewModifier {
             .lineLimit(1)
             .fixedSize()
             .foregroundStyle(on ? Color.white : Color(SessionStyle.ink))
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
             .frame(minWidth: width, minHeight: height)
             .background(Color(on ? SessionStyle.accent : SessionStyle.box), in: shape)
             .overlay { shape.strokeBorder(Color(SessionStyle.line)) }

@@ -227,6 +227,14 @@ public final class PictureView: KeyInputView, CAMetalDisplayLinkDelegate, UIPoin
         viewportChanged()
     }
 
+    /// Touching the screen skips to the end of a zoom, so taps land where they should.
+    private func finishZoom() {
+        guard let to = zooming?.to else { return }
+        zooming = nil
+        viewport = to
+        viewportChanged()
+    }
+
     private func animate(_ now: CFTimeInterval) {
         if var z = zooming {
             if z.start == 0 { z.start = now }
@@ -264,7 +272,7 @@ public final class PictureView: KeyInputView, CAMetalDisplayLinkDelegate, UIPoin
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         glide = nil
-        zooming = nil
+        finishZoom()
         if !isFirstResponder { becomeFirstResponder() }
         guard !controller.isSuspended else { return }
         engine.mode = controller.pointerMode
@@ -518,7 +526,7 @@ public final class PictureView: KeyInputView, CAMetalDisplayLinkDelegate, UIPoin
     }
 
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {
-        zooming = nil
+        finishZoom()
         viewport.zoom(by: g.scale, around: g.location(in: self))
         g.scale = 1
         viewportChanged()
