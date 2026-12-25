@@ -91,8 +91,13 @@ private struct LoginEditor: View {
                 VStack(spacing: 12) {
                     TextField("Name", text: $login.name, prompt: Text("Name, such as Office")).softField()
                     TextField("User name", text: $login.username).exact().softField()
-                    SecureField("Password", text: $password, prompt: Text(login.hasPassword ? "Password (saved)" : "Password")).secret().softField()
-                        .managed(Managed.rules.noSavedPasswords)
+                    if let link = login.link {
+                        Text("The password stays in \(link.shown) on your computer. On this iPad you type it each time.")
+                            .font(.footnote).foregroundStyle(Look.ink2).frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        SecureField("Password", text: $password, prompt: Text(login.hasPassword ? "Password (saved)" : "Password")).secret().softField()
+                            .managed(Managed.rules.noSavedPasswords)
+                    }
                     TextField("Domain", text: $login.domain, prompt: Text("Domain, optional (RDP)")).exact().softField()
                 }
                 .padding(24)
@@ -111,7 +116,7 @@ private struct LoginEditor: View {
                             dismiss()
                         }
                     }
-                    .disabled(login.username.trimmed.isEmpty)
+                    .disabled(login.username.trimmed.isEmpty && login.link == nil)
                 }
             }
         }

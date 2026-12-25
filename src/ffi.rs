@@ -488,21 +488,23 @@ pub unsafe extern "C" fn rr_credential_save(json: RrStr, password: RrStr) -> RrR
     reply(|| {
         let (patch, id) = parse(&text(json)?)?;
         let password = text(password)?;
-        let id = change(|st| {
+        let (id, linked) = change(|st| {
             let old = st.credentials.iter().position(|c| c.id == id);
             let new = old.map_or_else(Credential::default, |i| st.credentials[i].clone());
             let mut c = patched(&new, patch)?;
             if old.is_none() && !good_id(&c.id) {
                 c.id = store::new_id();
             }
-            let id = c.id.clone();
+            let (id, linked) = (c.id.clone(), c.link.is_some());
             match old {
                 Some(i) => st.credentials[i] = c,
                 None => st.credentials.push(c),
             }
-            Ok(id)
+            Ok((id, linked))
         })?;
-        save_password(&secrets::credential_key(&id), &password)?;
+        if !linked {
+            save_password(&secrets::credential_key(&id), &password)?;
+        }
         Ok(json!({ "id": id }))
     })
 }
@@ -1013,6 +1015,8 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
     let needs_user = |name: &str| s.protocol == Protocol::Vnc && s.vnc.live && name.is_empty();
     let shared = vault::with(|v| v.store().login_of(s).cloned()).flatten();
     let key = match &shared {
+        // Its password stays in 1Password or KeePass, which an iPad can't ask.
+        Some(c) if c.link.is_some() => None,
         Some(c) => Some(secrets::credential_key(&c.id)),
         None => saved.then(|| secrets::session_key(&s.id)),
     };

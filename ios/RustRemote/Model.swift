@@ -142,6 +142,13 @@ struct Login: Decodable, Identifiable, Hashable {
     var username = ""
     var domain = ""
     var hasPassword = false
+    /// Its password is in a password manager on the user's computer: asked for each time here.
+    var link: Link?
+
+    struct Link: Decodable, Hashable {
+        var manager = ""
+        var shown: String { ["1password": "1Password", "keepass": "KeePass"][manager] ?? "a password manager" }
+    }
 
     var json: String {
         var f: [String: Any] = ["name": name.trimmed, "username": username.trimmed, "domain": domain.trimmed]
@@ -484,7 +491,7 @@ final class Model {
     func connectAgain(_ s: Session) {
         guard connections[s.id]?.state.loginRefused == true else { return connect(s) }
         let shared = logins.first { $0.id == s.credentialId }
-        question = LoginQuestion(session: s, username: shared?.username ?? s.username, canRemember: s.isSaved)
+        question = LoginQuestion(session: s, username: shared?.username ?? s.username, canRemember: s.isSaved && shared?.link == nil)
     }
 
     func disconnect(_ id: String) {

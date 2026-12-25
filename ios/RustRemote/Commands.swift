@@ -56,7 +56,7 @@ extension Model {
     func connectAs(_ s: Session) {
         with[s.id] = nil
         let shared = logins.first { $0.id == s.credentialId }
-        question = LoginQuestion(session: s, username: shared?.username ?? s.username, canRemember: s.isSaved)
+        question = LoginQuestion(session: s, username: shared?.username ?? s.username, canRemember: s.isSaved && shared?.link == nil)
     }
 
     /// With another shared login than its own, until it is closed.

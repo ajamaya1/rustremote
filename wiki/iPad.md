@@ -3,11 +3,11 @@
 
 LabCommander on your iPad connects to your computers with VNC, RDP and SSH, and opens your [Windows 365](Windows-365) Cloud PC.
 
-**It is in TestFlight testing**, so there is no public download yet. It needs iPadOS 17.5 or newer, and is for iPad only.
+**It is in TestFlight testing**, so there is no public download yet. It needs iPadOS 17.5 or newer, and is for iPad only. It is always in landscape, and fills the screen.
 
 ## Start
 
-1. Open the app and **Make your vault** with a master password. Nobody can reset it.
+1. Open the app and **create your vault** with a master password. Nobody can reset it.
 2. If asked, you can unlock with Face ID or Touch ID. Your password keeps working too.
 3. Add a computer with **New session** (**+**), or bring yours over.
 4. To connect without saving, use **Quick connect** (the bolt) and type a name or address.

@@ -628,6 +628,22 @@ fn a_shared_login_only_takes_a_password_for_its_own_name() {
     }
 }
 
+#[test]
+fn the_password_of_a_linked_login_is_never_kept() {
+    let _h = home();
+    create(MASTER, FAST).unwrap();
+    let link = json!({ "manager": "1password", "item": "x", "title": "Lab" });
+    let id = ok(unsafe { rr_credential_save(s(&json!({ "name": "Lab", "username": "dan", "link": link }).to_string()), s("typed")) })["id"].as_str().unwrap().to_string();
+    let key = secrets::credential_key(&id);
+    assert_eq!(secrets::get(&key), None);
+    let session = Session { credential_id: Some(id), ..Session::default() };
+    let typed = Login { username: "dan".into(), password: zeroize::Zeroizing::new("typed".into()) };
+    assert_eq!(login_for(&session, true, Some(typed), true).ok().unwrap().username, "dan");
+    assert_eq!(secrets::get(&key), None);
+    let Err(Fail(RR_NEEDS_LOGIN, ask)) = login_for(&session, true, None, false) else { panic!("asks each time") };
+    assert!(ask.contains("\"can_remember\":false") && ask.contains("dan"), "{ask}");
+}
+
 #[derive(Default)]
 struct Video {
     size: (usize, usize),

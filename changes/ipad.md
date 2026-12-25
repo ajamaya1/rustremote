@@ -1,6 +1,7 @@
 - **LabCommander for iPad** (being tested, not in the App Store yet): connect to Macs (VNC), Windows PCs (RDP) and servers (SSH) from an iPad with iPadOS 17.5 or newer. It has its own encrypted vault, which Face ID or Touch ID can open.
-- iPad: computers on your Wi-Fi that announce themselves show by themselves under **Nearby**. One tap connects; a saved password is never used for them.
+- iPad: computers on your Wi-Fi that announce themselves show by themselves under **On this network**. One tap connects; a saved password is never used for them.
 - iPad: a **Tailscale** section is always in the list, with who is online.
 - iPad: a new PC's certificate and a new server's key are shown before your password is sent. A changed server key stops the connection until you say otherwise.
 - iPad: bring your sessions over with Export on your computer and **Settings > Import from your computer**.
 - iPad: Settings > **Licences** lists the software of others in the app.
+- iPad: always in landscape, over the whole screen.

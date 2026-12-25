@@ -178,11 +178,12 @@ static NSObject *find(NSString *name) {
         NSMutableArray *found = [NSMutableArray array];
         visit(place, [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality], found);
         NSObject *part = nil;
+        BOOL keys = [NSStringFromClass((place.window ?: place).class) containsString:@"TextEffects"]; // its "Passwords" isn't "Password"
         for (NSObject *o in found) {
             CGRect f = o.accessibilityFrame;
             if (CGRectIsEmpty(f) || !CGRectContainsPoint(screen, CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)))) continue;
             if ([nameOf(o) isEqualToString:name]) return o;
-            if (!part && [nameOf(o) hasPrefix:name]) part = o;
+            if (!part && !keys && [nameOf(o) hasPrefix:name]) part = o;
         }
         if (part) return part;
     }
