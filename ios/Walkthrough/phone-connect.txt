@@ -82,8 +82,6 @@ tap|SSH
 sleep|1
 tap|Ask when connecting
 type|someone
-tap|Ask when connecting
-type|test-login
 hide
 sleep|0.6
 tap|More
@@ -102,6 +100,10 @@ wait|Yes, connect
 sleep|1
 shot|connect-phone-07-server-key
 tap|Yes, connect
+wait|Go on
+sleep|1
+type|test-login
+tap|Go on
 sleep|3
 shot|connect-phone-08-terminal
 turn|side
