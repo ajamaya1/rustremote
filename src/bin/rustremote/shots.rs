@@ -595,7 +595,7 @@ fn pictures() {
                     // Fresh each time: a scene may change it.
                     let _ = std::fs::remove_dir_all(&dir);
                     std::fs::create_dir_all(&dir).unwrap();
-                    let mut v = Vault::create(&dir, &store::new_id().repeat(2), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap();
+                    let mut v = Vault::create(&dir, &format!("{}-uncommon-walrus", store::new_id()), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap();
                     *v.store_mut() = sample();
                     v.save().unwrap();
                     vault::install(v);
@@ -626,7 +626,7 @@ fn real_flows() {
     assert!(std::fs::read_dir(&dir).map_or(true, |mut d| d.next().is_none()), "only in an empty folder");
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("ssh://me@127.0.0.1:{}", silent.local_addr().unwrap().port());
-    let pw = crate::store::new_id().repeat(2);
+    let pw = format!("{}-uncommon-walrus", crate::store::new_id());
 
     enum Do {
         Type(String),
