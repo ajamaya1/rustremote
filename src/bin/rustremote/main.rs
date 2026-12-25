@@ -4,7 +4,10 @@
 
 mod app;
 mod audit;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+mod cloud_rules;
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", path = "cloudpc_mac.rs")]
 mod cloudpc;
 #[cfg_attr(not(windows), path = "pty_unix.rs")]
 mod conpty;

@@ -42,7 +42,7 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 | Exploit protection | ASLR, DEP, Control Flow Guard, shadow stack; DLLs only from System32; no remote DLLs or legacy injection points | SI-16, CM-7 | 10.5 | Yes |
 | Security log | Unlocks, failures, locks, setting changes and session starts/ends, in UTC, chained so edits show; no hosts, user names or passwords | AU-2, AU-3, AU-8, AU-9 | 8.2, 8.5 | Partly: the chain has no secret key, removed last lines or a removed file don't show, and the log isn't sent anywhere |
 | Administrator policies | Group Policy / Intune can enforce locking, password saving, certificate, clipboard, VNC, SSH and update rules; users can't override them in the app | CM-6, CM-7 | 4.1 | Option (Windows) |
-| Windows 365 | Microsoft's web client in Edge WebView2, https only, site name always shown, private by default; RustRemote never handles the password | IA-2, SC-8 | 6.3, 12.6 | Yes. A kept sign-in is stored by Edge, outside the vault |
+| Windows 365 | Microsoft's web client in Edge WebView2 (on a Mac: Apple's WebKit), https only, site name always shown, private by default; RustRemote never handles the password | IA-2, SC-8 | 6.3, 12.6 | Yes. A kept sign-in is stored by Edge (on a Mac: by macOS), outside the vault |
 | Dependencies | Exact versions locked; `release.ps1` checks them against known vulnerabilities and writes a parts list and hashes | CM-8, SI-2, SR-4 | 16.4, 16.5, 16.11 | Yes, whenever you run it |
 | Testing | Automated tests for every item marked Yes that can be tested without a real server | SA-11 | 16.12 | Partly: no outside penetration test |
 
@@ -55,6 +55,7 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 - **Passkey**: a key in the Secure Enclave, which never leaves it. macOS asks for Touch ID or the login password, so on a Mac without Touch ID the second factor is that Mac plus its login password.
 - **VNC**: live video, which is encrypted, is only in the Windows version so far. The same session uses the standard mode on a Mac: the login is encrypted, the screen and your typing are not. Use Tailscale, a VPN or your own network.
 - **RDP**: always TLS. Without Network Level Authentication nothing is sent, unless you allow it for that session. A certificate that can't be verified is shown with its fingerprint before any password is sent, remembered only if you say so, and a change is flagged. "Only connect if the certificate is valid" refuses outright. The list of trusted PCs (`rdp-known-pcs.txt`) holds hashed names. Drives, printers, smart cards and the microphone aren't shared.
+- **Windows 365**: the same rules as on Windows, and the page also can't save or send files or use the microphone or camera. A kept sign-in is in your `Library/WebKit` folder: other programs running as you could read it. Deleting the session removes it.
 - **Administrator policies**: none on a Mac yet.
 - **While an RDP session is open**, its password stays in memory, so the session can reconnect by itself. The RDP library keeps copies that the app can't wipe.
 - **Exploit protection**: hardened runtime, address randomisation, no crash dumps, no debugger attachment.

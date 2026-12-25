@@ -141,9 +141,11 @@ Tip: on cellular, connect over Tailscale or another VPN instead of exposing port
 
 ## Windows 365 Cloud PCs
 
-Create a session and pick **Windows 365** (Windows only). The tab shows Microsoft's own Windows 365 web client, and you sign in there with your work account, including MFA. Microsoft supports only Windows App and this web client for Cloud PCs, so the RDP engines below don't apply.
+Create a session and pick **Windows 365**. The tab shows Microsoft's own Windows 365 web client, and you sign in there with your work account, including MFA. Microsoft supports only Windows App and this web client for Cloud PCs, so the RDP engines below don't apply.
 
-By default you sign in each time and nothing is kept. **Stay signed in on this PC** keeps Microsoft's sign-in for that session; **Forget the sign-in** removes it. The bar above the page always shows which site you're on.
+By default you sign in each time and nothing is kept. **Stay signed in on this PC** (or **Mac**, from macOS 14) keeps Microsoft's sign-in for that session; **Forget the sign-in** removes it. The bar above the page always shows which site you're on.
+
+On Windows the page runs in Microsoft Edge (WebView2), on a Mac in Apple's WebKit, the engine of Safari. Microsoft's page may warn there that the browser isn't officially supported, because RustRemote doesn't pretend to be Safari. On a Mac, passkeys, security keys, the microphone, the camera and file transfer don't work in the tab; use Microsoft's Windows App for those.
 
 RustRemote before 0.4.1 can't open a vault that contains a Windows 365 session. Update your other computers first.
 
