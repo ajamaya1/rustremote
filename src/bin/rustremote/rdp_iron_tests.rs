@@ -309,8 +309,17 @@ impl Drop for TestServer {
     }
 }
 
+/// Below the ports the system hands out by itself: servers here stop and start
+/// again, and nothing else may take the port meanwhile.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let n = std::process::id().wrapping_mul(37).wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 20000 + (n % 10000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn tab(port: u16, user: &str, password: &str, known: &Path, f: impl FnOnce(&mut RdpOptions)) -> RdpTab {
