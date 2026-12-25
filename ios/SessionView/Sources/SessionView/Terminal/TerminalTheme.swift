@@ -33,6 +33,11 @@ public struct TerminalTheme: Equatable, Sendable {
         var fg = resolve(style.text, bright: style.marks.contains(.bold)) ?? text
         var bg = resolve(style.background, bright: false)
         if style.marks.contains(.inverse) { (fg, bg) = (bg ?? background, fg) }
+        // Named colours differ between light and dark, so a program can't know which
+        // pairs are readable. Exact colours are left alone.
+        if let bg, style.text.isNamed, style.background.isNamed, Self.contrast(fg, bg) < 3 {
+            fg = Self.contrast(text, bg) > Self.contrast(background, bg) ? text : background
+        }
         if style.marks.contains(.dim) { fg = Self.mix(fg, bg ?? background, 0.4) }
         return (fg, bg)
     }
@@ -52,10 +57,34 @@ public struct TerminalTheme: Equatable, Sendable {
         }
     }
 
+    /// From 1 (the same) to 21 (black on white).
+    static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        func light(_ c: UInt32) -> Double {
+            func part(_ shift: UInt32) -> Double {
+                let v = Double(c >> shift & 255) / 255
+                return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+        }
+        let x = light(a), y = light(b)
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
     static func mix(_ a: UInt32, _ b: UInt32, _ part: Double) -> UInt32 {
         [16, 8, 0].reduce(0) { out, shift in
             let x = Double(a >> UInt32(shift) & 255), y = Double(b >> UInt32(shift) & 255)
             return out | UInt32((x + (y - x) * part).rounded()) << UInt32(shift)
+        }
+    }
+}
+
+extension TerminalColor {
+    /// One of the theme's own colours.
+    fileprivate var isNamed: Bool {
+        switch self {
+        case .standard: true
+        case .indexed(let i): i < 16
+        case .rgb: false
         }
     }
 }

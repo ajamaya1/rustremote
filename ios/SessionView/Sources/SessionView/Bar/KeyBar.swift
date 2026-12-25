@@ -9,6 +9,12 @@ public struct KeyBar: View {
     var layout: KeyBarLayout
     @State private var showsMore = false
     @ScaledMetric(relativeTo: .body) private var height: CGFloat = 38
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// Too little room to keep the arrows in one place: a phone, a narrow window or
+    /// very large text. Then nearly everything scrolls.
+    private var isTight: Bool { width == .compact || textSize.isAccessibilitySize }
 
     public init(controller: SessionController, layout: KeyBarLayout) {
         self.controller = controller
@@ -16,11 +22,15 @@ public struct KeyBar: View {
     }
 
     public var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 5) {
             // Scrolls when large text or a narrow window leaves too little room.
             ScrollView(.horizontal) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if showsMore { moreKeys } else { mainKeys }
+                    if isTight {
+                        arrows
+                        pointerMode
+                    }
                 }
                 .padding(.horizontal, 1)
             }
@@ -62,26 +72,15 @@ public struct KeyBar: View {
         key("Del", spoken: "Forward delete", .deleteForward)
     }
 
-    @ViewBuilder private var fixedKeys: some View {
-        HStack(spacing: 6) {
+    private var fixedKeys: some View {
+        HStack(spacing: 5) {
             Button { showsMore.toggle() } label: { Text("Fn").keyCap(on: showsMore) }
                 .buttonStyle(PlainKeyStyle())
                 .accessibilityLabel("Function keys")
                 .accessibilityValue(showsMore ? "Shown" : "Hidden")
-            HoldKey(controller: controller, key: .left, symbol: "arrow.left", name: "Left arrow")
-            HoldKey(controller: controller, key: .down, symbol: "arrow.down", name: "Down arrow")
-            HoldKey(controller: controller, key: .up, symbol: "arrow.up", name: "Up arrow")
-            HoldKey(controller: controller, key: .right, symbol: "arrow.right", name: "Right arrow")
-            if layout.showsPointerMode {
-                let trackpad = controller.pointerMode == .trackpad
-                Button { controller.pointerMode = trackpad ? .touch : .trackpad } label: {
-                    Image(systemName: trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.point.up.left")
-                        .keyCap(on: trackpad)
-                }
-                .buttonStyle(PlainKeyStyle())
-                .accessibilityLabel("Trackpad mode")
-                .accessibilityValue(trackpad ? "On" : "Off")
-                .accessibilityHint("Fingers move the pointer instead of touching the screen directly.")
+            if !isTight {
+                arrows
+                pointerMode
             }
             Button { controller.showsKeyboard.toggle() } label: {
                 Image(systemName: controller.showsKeyboard ? "keyboard.chevron.compact.down" : "keyboard").keyCap()
@@ -90,6 +89,27 @@ public struct KeyBar: View {
             .accessibilityLabel(controller.showsKeyboard ? "Hide keyboard" : "Show keyboard")
         }
         .fixedSize()
+    }
+
+    @ViewBuilder private var arrows: some View {
+        HoldKey(controller: controller, key: .left, symbol: "arrow.left", name: "Left arrow")
+        HoldKey(controller: controller, key: .down, symbol: "arrow.down", name: "Down arrow")
+        HoldKey(controller: controller, key: .up, symbol: "arrow.up", name: "Up arrow")
+        HoldKey(controller: controller, key: .right, symbol: "arrow.right", name: "Right arrow")
+    }
+
+    @ViewBuilder private var pointerMode: some View {
+        if layout.showsPointerMode {
+            let trackpad = controller.pointerMode == .trackpad
+            Button { controller.pointerMode = trackpad ? .touch : .trackpad } label: {
+                Image(systemName: trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.point.up.left")
+                    .keyCap(on: trackpad)
+            }
+            .buttonStyle(PlainKeyStyle())
+            .accessibilityLabel("Trackpad mode")
+            .accessibilityValue(trackpad ? "On" : "Off")
+            .accessibilityHint("Fingers move the pointer instead of touching the screen directly.")
+        }
     }
 
     private func key(_ name: String, spoken: String? = nil, _ key: HIDKey) -> some View {
@@ -171,7 +191,7 @@ private struct KeyCap: ViewModifier {
             .lineLimit(1)
             .fixedSize()
             .foregroundStyle(on ? Color.white : Color(SessionStyle.ink))
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
             .frame(minWidth: width, minHeight: height)
             .background(Color(on ? SessionStyle.accent : SessionStyle.box), in: shape)
             .overlay { shape.strokeBorder(Color(SessionStyle.line)) }

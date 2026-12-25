@@ -27,7 +27,10 @@ public final class SessionController {
     public internal(set) var zoom: CGFloat = 1
     /// The terminal's text size in points, before the system's own text size setting.
     public var terminalTextSize: CGFloat = 14 {
-        didSet { terminalTextSize = min(max(terminalTextSize, 8), 40) }
+        didSet {
+            let inRange = min(max(terminalTextSize, 8), 40)
+            if inRange != terminalTextSize { terminalTextSize = inRange }
+        }
     }
 
     /// Where the pointer is, in remote pixels.
