@@ -72,7 +72,7 @@ static CFTypeRef hid(NSArray<UITouch *> *touches) {
     return h;
 }
 
-static void send(NSArray<UITouch *> *touches, UITouchPhase phase) {
+static void sendTouches(NSArray<UITouch *> *touches, UITouchPhase phase) {
     for (UITouch *u in touches) {
         [u setPhase:phase];
         [u setTimestamp:NSProcessInfo.processInfo.systemUptime];
@@ -115,13 +115,13 @@ static void touch(NSArray<NSValue *> *from, NSArray<NSValue *> *to, double time,
         [u _setIsFirstTouchForView:YES];
         [touches addObject:u];
     }
-    send(touches, UITouchPhaseBegan);
+    sendTouches(touches, UITouchPhaseBegan);
     int steps = MAX(1, (int)(time / 0.016));
     __block int n = 0;
     __block __weak dispatch_block_t again;
     dispatch_block_t step = ^{
         if (++n > steps) {
-            send(touches, UITouchPhaseEnded);
+            sendTouches(touches, UITouchPhaseEnded);
             return after(0.05, done);
         }
         if (![from isEqual:to]) {
@@ -130,7 +130,7 @@ static void touch(NSArray<NSValue *> *from, NSArray<NSValue *> *to, double time,
                 double k = (double)n / steps;
                 [u _setLocationInWindow:[u.window convertPoint:CGPointMake(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k) fromCoordinateSpace:u.window.screen.coordinateSpace] resetPrevious:NO];
             }];
-            send(touches, UITouchPhaseMoved);
+            sendTouches(touches, UITouchPhaseMoved);
         }
         after(0.016, again);
     };
