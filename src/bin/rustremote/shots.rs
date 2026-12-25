@@ -403,11 +403,11 @@ const SCENES: &[Scene] = &[
         s.app.select(Selection::Settings);
         theme::set_fold(&s.ctx, "Security log", true);
     }),
-    ("your-devices-off", 1700.0, |s| {
+    ("your-devices-off", 2100.0, |s| {
         s.app.select(Selection::Settings);
         s.app.sync.pretend(true, None);
     }),
-    ("your-devices-on", 1700.0, |s| {
+    ("your-devices-on", 2700.0, |s| {
         use rustremote::sync::service::{Attention, Info, Status};
         s.app.select(Selection::Settings);
         let day = 86_400_000;
