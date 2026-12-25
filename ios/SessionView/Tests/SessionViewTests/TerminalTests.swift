@@ -116,19 +116,17 @@ private func at(_ line: Int, _ column: Int) -> TerminalPosition { .init(line: li
 
     /// Every named colour can be read on the theme's background.
     @Test func themesAreReadable() {
-        func light(_ c: UInt32) -> Double {
-            func f(_ s: UInt32) -> Double {
-                let v = Double(c >> s & 255) / 255
-                return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
-            }
-            return 0.2126 * f(16) + 0.7152 * f(8) + 0.0722 * f(0)
-        }
         for t in [TerminalTheme.light, .dark] {
             for (i, c) in t.named.enumerated() where !(t == .dark && i == 0) {
-                let a = light(c), b = light(t.background)
-                #expect((max(a, b) + 0.05) / (min(a, b) + 0.05) >= 4.5, "colour \(i)")
+                #expect(TerminalTheme.contrast(c, t.background) >= 4.5, "colour \(i)")
             }
-            #expect(t.named.count == 16)
+            // And on each other, whatever pair a program picks.
+            for fg in UInt8(0)..<16 {
+                for bg in UInt8(0)..<16 {
+                    let c = t.colors(.init(text: .indexed(fg), background: .indexed(bg)))
+                    #expect(TerminalTheme.contrast(c.text, c.background!) >= 3, "\(fg) on \(bg)")
+                }
+            }
         }
     }
 }
