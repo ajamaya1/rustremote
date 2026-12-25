@@ -1,5 +1,7 @@
 //! The connection-manager window.
 
+mod own_windows;
+
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
@@ -445,7 +447,7 @@ impl App {
             if matches!(self.tabs[i].inner.status(), TabStatus::Closed(_)) {
                 self.reconnect_tab(i, false);
             } else {
-                self.active_tab = Some(i);
+                self.front(i);
             }
             return;
         }
@@ -511,6 +513,7 @@ impl App {
         if needs_tab(s) || self.store.settings.open_in_tabs {
             match self.open_tab(s, &creds) {
                 Ok(inner) => {
+                    let inner = own_windows::keep(slot.and_then(|i| self.tabs.get(i)), s, inner);
                     let tab = OpenTab { session: s.clone(), inner, logged: "", saved_host };
                     let i = match slot {
                         Some(i) => {
@@ -526,7 +529,7 @@ impl App {
                             self.tabs.len() - 1
                         }
                     };
-                    self.active_tab = Some(i);
+                    self.front(i);
                     self.info(format!("Opened {} session \"{}\"", s.protocol.label(), s.name));
                 }
                 Err(e) => self.error(format!("{e:#}")),
@@ -636,6 +639,7 @@ impl App {
         let mut toggle_focus = false;
         let mut menu_flag = false;
         let mut edit = None;
+        let mut change_place = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             if !self.focus_mode {
@@ -660,7 +664,7 @@ impl App {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     dot(ui, Some(Self::status_color(&st)));
-                                    let label = ui.add(egui::Label::new(RichText::new(&t.session.name).strong()).sense(egui::Sense::click()));
+                                    let label = ui.add(egui::Label::new(RichText::new(if t.inner.window().is_some() { format!("↗ {}", t.session.name) } else { t.session.name.clone() }).strong()).sense(egui::Sense::click()));
                                     if ui.add(egui::Button::new("✖").small().frame(false)).on_hover_text("Close").clicked() {
                                         close = Some(i);
                                     }
@@ -685,6 +689,9 @@ impl App {
                         let mut menu_open = false;
                         resp.context_menu(|ui| {
                             menu_open = true;
+                            if own_windows::menu(ui, t) {
+                                change_place = Some(i);
+                            }
                             if ui.button("Reconnect").clicked() {
                                 reconnect = Some(i);
                                 ui.close_menu();
@@ -738,10 +745,16 @@ impl App {
         self.tab_menu_open = menu_flag;
         if let Some(sel) = select {
             self.autosave();
-            self.active_tab = sel;
+            match sel {
+                Some(i) => self.front(i),
+                None => self.active_tab = None,
+            }
         }
         if toggle_focus {
             self.set_focus_mode(!self.focus_mode);
+        }
+        if let Some(i) = change_place {
+            self.change_place(i);
         }
         if let Some(i) = reconnect {
             self.reconnect_tab(i, false);
@@ -1996,7 +2009,9 @@ impl App {
             Action::ConnectAs(s) => self.connect_with(s, true),
             Action::Show(id) => {
                 self.autosave();
-                self.active_tab = self.tab_of(&id);
+                if let Some(i) = self.tab_of(&id) {
+                    self.front(i);
+                }
             }
             Action::Move(id, group) => self.move_session(&id, &group),
             Action::ConnectAll(group) => {
@@ -2111,6 +2126,9 @@ impl eframe::App for App {
             std::thread::sleep(Duration::from_millis(4).saturating_sub(self.last_frame.elapsed()));
             self.last_frame = std::time::Instant::now();
         }
+        if let Some(ago) = own_windows::last_used() {
+            self.gate.active_ago(ago);
+        }
         if self.gate.tick(ctx) {
             self.wipe();
             // Text boxes keep undo history, which may hold passwords.
@@ -2146,6 +2164,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.own_windows(ctx);
         if !self.gate.is_unlocked() {
             // Keep native session windows (RDP) from covering the lock screen.
             for t in &mut self.tabs {

@@ -189,6 +189,13 @@ impl VaultGate {
         self.how = Unlock::Never;
     }
 
+    /// For tests that installed a vault themselves.
+    #[cfg(test)]
+    pub fn set_unlocked(&mut self) {
+        self.mode = Mode::Unlocked;
+        self.active_ago(Duration::ZERO);
+    }
+
     pub fn is_unlocked(&self) -> bool {
         matches!(self.mode, Mode::Unlocked)
     }
@@ -564,7 +571,7 @@ impl VaultGate {
     }
 
     /// Somebody used the app this long ago.
-    fn active_ago(&mut self, ago: Duration) {
+    pub(crate) fn active_ago(&mut self, ago: Duration) {
         if let Some(t) = Instant::now().checked_sub(ago).filter(|t| *t >= self.last_activity) {
             self.last_activity = t;
             self.last_seen = SystemTime::now().checked_sub(ago).unwrap_or(self.last_seen);

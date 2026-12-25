@@ -40,6 +40,12 @@ The dot shows the state: green = connected, yellow = connecting, orange = reconn
 
 **Mac:** no middle button on your trackpad or mouse? Double-click, or right-click → **⏹ Disconnect**.
 
+## A session in its own window
+
+Right-click a VNC or SSH tab (Mac: also RDP) → **Move to its own window**. It stays connected. **Back to a tab** in that window puts it back; closing the window disconnects. Windows come back at the same size and place until you quit RustRemote. When the vault locks, these windows hide their picture too.
+
+Windows 365 sessions stay in tabs. On Windows, RDP sessions do too: see [Separate windows](RDP#separate-windows-windows-only).
+
 ## Duplicate and delete
 
 - **Duplicate:** right-click → **⧉ Duplicate**. You get a copy with "(copy)" in its name. Its saved password isn't copied.

@@ -40,5 +40,6 @@ Most things work the same. These are the differences today:
 | Use all monitors, H.264 graphics, RDP "Full screen" option | Yes | No |
 | "Send keys" menu in RDP | Yes | Yes |
 | Phone or security key as a passkey | Yes | No |
-| Open sessions in separate windows | Yes | No, always tabs |
+| Move a tab into its own window | VNC and SSH | RDP, VNC and SSH |
+| Open sessions in the windows of other programs | Yes | No |
 | Company rules (Group Policy) | Yes | No |

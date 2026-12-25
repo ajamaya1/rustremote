@@ -10,7 +10,7 @@ mod engine;
 use self::engine::*;
 use crate::launch::{split_user, ResolvedCreds};
 use crate::store::{RdpNetwork, Session};
-use crate::tabs::{TabHost, TabSession, TabStatus};
+use crate::tabs::{TabHost, TabSession, TabStatus, Wake};
 use crate::vnc_tab::{fit_rect, map_pointer, texture_step};
 use anyhow::Result;
 use eframe::egui::{
@@ -316,7 +316,8 @@ pub struct RdpTab {
     fixed: Option<(u16, u16)>,
     slow: bool,
     sh: Option<Arc<Shared>>,
-    ctx: Option<Context>,
+    /// Redraws the window the tab is in.
+    wake: Option<Wake>,
     clip: Option<clip::Clip>,
     /// Set if the tab was closed before it ever connected.
     early_close: bool,
@@ -385,7 +386,7 @@ impl RdpTab {
                 known: crate::store::data_dir().join("rdp-known-pcs.txt"),
             }),
             sh: None,
-            ctx: None,
+            wake: None,
             clip: None,
             early_close: false,
             tex: None,
@@ -404,6 +405,7 @@ impl RdpTab {
 
     fn start(&mut self, ctx: &Context, size: (u16, u16, u32)) {
         let Some(p) = self.params.take() else { return };
+        let wake = Wake::new(ctx);
         let sh = Arc::new(Shared {
             st: Mutex::new(State {
                 status: TabStatus::Connecting,
@@ -420,12 +422,12 @@ impl RdpTab {
             screen: Mutex::new(Screen::default()),
             stop: AtomicBool::new(false),
             wake: Box::new({
-                let ctx = ctx.clone();
-                move || ctx.request_repaint()
+                let wake = wake.clone();
+                move || wake.request_repaint()
             }),
         });
         self.sh = Some(sh.clone());
-        self.ctx = Some(ctx.clone());
+        self.wake = Some(wake);
         if p.user.is_empty() || p.password.is_empty() {
             sh.set(TabStatus::Closed(Some(
                 "A username and password are needed. Right-click the tab > \"Reconnect as…\" to enter them.".into(),
@@ -800,13 +802,20 @@ impl TabSession for RdpTab {
     }
 
     fn hidden(&mut self) {
-        let Some(ctx) = self.ctx.clone() else { return };
+        let Some(ctx) = self.wake.as_ref().map(|w| w.ctx.clone()) else { return };
         self.poll(&ctx);
         if self.was_focused {
             self.was_focused = false;
             self.keys.release_all();
         }
         self.flush();
+    }
+
+    fn moved(&mut self, to: egui::ViewportId) {
+        if let Some(w) = &self.wake {
+            w.move_to(to);
+        }
+        self.focus_requested = false; // each window has a keyboard focus of its own
     }
 
     fn status(&self) -> TabStatus {
