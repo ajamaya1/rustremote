@@ -5,3 +5,4 @@
 - iPad: bring your sessions over with Export on your computer and **Settings > Import from your computer**.
 - iPad: Settings > **Licences** lists the software of others in the app.
 - iPad: always in landscape, over the whole screen.
+- iPad: Command+W on a real keyboard no longer closes the app with all its sessions.

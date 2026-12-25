@@ -289,7 +289,11 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         if (CGPointEqualToPoint(at, CGPointZero)) at = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)); // some text fields say 0, 0
         NSArray *p = @[ @(at) ];
         // SwiftUI's buttons ignore made-up touches; this is how VoiceOver presses them.
-        if ([what isEqualToString:@"tap"] && ![o conformsToProtocol:@protocol(UITextInput)] && [o accessibilityActivate]) return next();
+        if ([what isEqualToString:@"tap"] && ![o conformsToProtocol:@protocol(UITextInput)]) {
+            if ([o accessibilityActivate]) return next();
+            // Perhaps one that only holds a keyboard shortcut, out of sight.
+            for (NSObject *x in everything()) if (x != o && [nameOf(x) isEqualToString:nameOf(o)] && ![x conformsToProtocol:@protocol(UITextInput)] && [x accessibilityActivate]) return next();
+        }
         if ([what isEqualToString:@"tap"]) return touch(p, p, 0.05, 1, next);
         return touch(p, p, 0.05, 1, ^{ after(0.05, ^{ touch(p, p, 0.05, 2, next); }); });
     }

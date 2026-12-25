@@ -1189,7 +1189,7 @@ fn one_line(t: &str) -> String {
 
 fn run(sc: &Arc<Screen>, conn: session::Connector) {
     let failed = |e: anyhow::Error| {
-        let e = format!("{e:#}");
+        let e = session::why(&e);
         lock(&sc.state).login_refused = e.contains("authentication failed");
         sc.say(Some("closed"), Some(e.clone()), format!("Connection failed: {e}"));
     };

@@ -2,7 +2,14 @@ import SessionView
 import SwiftUI
 
 @main
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    /// Command+W would close the app's window, which ends the app and every
+    /// session in it. People press it out of habit, for a page or a remote window.
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        if builder.system == .main { builder.remove(menu: .close) }
+    }
+
     func application(_ app: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let c = UISceneConfiguration(name: nil, sessionRole: session.role)
         c.delegateClass = Scene.self

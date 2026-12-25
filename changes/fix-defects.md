@@ -3,3 +3,4 @@
 - A short Cyrillic or Greek word repeated is now refused as a master password, like an English one.
 - A vault made by a newer version now says to update the app, instead of saying the vault is damaged.
 - One computer with odd details no longer empties the whole Tailscale list.
+- When a computer hangs up, the message says so in plain words.
