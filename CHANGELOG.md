@@ -19,6 +19,7 @@ What changed for people who use LabCommander (called RustRemote up to 0.6.9). Th
 - Settings and edits not yet saved survive the vault locking.
 - You are told when a saved password or sign-in couldn't be removed.
 - Live video: a decoder that hangs is reported as such.
+- Safety: a debugging switch (`SSLKEYLOGFILE`) that could write connection keys to a file is ignored.
 
 ### Windows
 
