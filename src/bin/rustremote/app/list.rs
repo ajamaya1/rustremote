@@ -1133,6 +1133,9 @@ impl App {
                 let mut lost = None;
                 let one = list.first().filter(|_| list.len() == 1).map(|(s, _)| s.id.clone());
                 for (mut s, secret) in list {
+                    if self.store.session(&s.id).is_some() {
+                        continue; // brought back on another device
+                    }
                     audit::log("session.restored", &format!("session={}", s.id));
                     if s.protocol == Protocol::CloudPc {
                         s.id = store::new_id(); // its old sign-in is being removed

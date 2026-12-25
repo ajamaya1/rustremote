@@ -628,6 +628,8 @@ impl App {
         if self.edit_cred.as_ref().is_some_and(|c| gone(&c.id)) && self.unsaved_credential().is_none() {
             (self.edit_cred, self.selection, self.confirm_delete) = (None, Selection::None, false);
         }
+        // It holds where everything was: more than one change by now.
+        self.list.undo.take_if(|u| matches!(u, list::Undo::Places(..)));
         self.reload(store);
     }
 

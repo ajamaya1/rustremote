@@ -15,6 +15,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::book::{item, Book, Card, Kind, Secrets};
 use super::roster::{key_id, Device, Roster, Statement, MAX_LIST};
+use super::words::{HERE, HERE_FIRST};
 use super::shelf::{Shelf, Version, MAX_ITEMS, MAX_STAMP};
 use super::{hash, random, Id, In, Key, Out};
 
@@ -189,16 +190,16 @@ impl Desk {
 
     /// Lets a device in. The person has just compared or typed the code.
     pub fn admit(&mut self, d: &Device, now: u64) -> Result<()> {
-        ensure!(self.belongs(), "This device was removed by another one.");
+        ensure!(self.belongs(), "{HERE_FIRST} was removed by another one.");
         let sign = self.signer();
         self.roster.say(self.me, super::roster::Word::Add(d.clone()), &sign)?;
-        ensure!(self.roster.members().contains_key(&d.id()), "That device was removed before. Turn sync off and on there, then try again.");
+        ensure!(self.roster.members().contains_key(&d.id()), "That one was removed before. Choose \"Start over\" there, then try again.");
         self.tend_keys(now).map(|_| ())
     }
 
     /// Puts a device out, and changes the data key.
     pub fn remove_device(&mut self, who: Id, now: u64) -> Result<()> {
-        ensure!(who != self.me, "Remove this device from one of the others.");
+        ensure!(who != self.me, "To remove {HERE}, use one of your other devices.");
         self.roster.remove(self.me, who, &self.signer())?;
         self.tend_keys(now).map(|_| ())
     }

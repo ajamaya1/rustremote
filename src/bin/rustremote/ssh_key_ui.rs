@@ -65,7 +65,7 @@ impl KeyBox {
             }
         }
         if self.removing {
-            theme::warn(ui, "Remove this key? Servers that only know this key won't let you in any more.");
+            theme::warn(ui, "Remove this key? Computers that only know this key won't let you in any more.");
             ui.horizontal(|ui| {
                 if theme::button(ui, Kind::Danger, "Yes, remove it").clicked() {
                     self.removing = false;
@@ -82,9 +82,9 @@ impl KeyBox {
         }
         ui.horizontal(|ui| {
             if let Ok(k) = &key {
-                if theme::button(ui, Kind::Normal, "Copy public key").on_hover_text("Add it on the server, as a line in ~/.ssh/authorized_keys.").clicked() {
+                if theme::button(ui, Kind::Normal, "Copy public key").on_hover_text("Add it on the computer you connect to, as a line in ~/.ssh/authorized_keys.").clicked() {
                     ui.ctx().copy_text(k.public.clone());
-                    self.message = Some(("Copied. On the server, add it as a line in ~/.ssh/authorized_keys.".into(), false));
+                    self.message = Some(("Copied. On the computer you connect to, add it as a line in ~/.ssh/authorized_keys.".into(), false));
                 }
             }
             if theme::button(ui, Kind::Quiet, "Remove").clicked() {
@@ -117,7 +117,7 @@ impl KeyBox {
             }
             if theme::button_if(ui, saved, Kind::Normal, "Make a new key").on_disabled_hover_text(wait).clicked() {
                 let made = ssh_key::generate(rustremote::NAME);
-                self.keep(made, "Made. Copy the public key and add it on the server.");
+                self.keep(made, "Made. Copy the public key and add it on the computer you connect to.");
             }
         });
     }

@@ -249,13 +249,13 @@ impl Sync {
     fn off(&mut self, ui: &mut egui::Ui, st: &Status, tailscale: &Tailscale) {
         ui.label("Have the same sessions and logins on all your devices. They send changes directly to each other over Tailscale, encrypted. No account needed.");
         let system = if cfg!(windows) { "Windows" } else { "Your Mac" };
-        theme::small(ui, format!("{system} may ask if {NAME} may accept connections. Allow it, so that your other devices can reach this computer."));
-        theme::small(ui, "SSH key files, extra command options, screen sizes and app settings stay on each device.");
+        theme::small(ui, format!("{system} may ask if {NAME} may accept connections. Allow it, so your other devices can reach this computer."));
+        theme::small(ui, "SSH key files, extra command options, window sizes, password managers and settings stay on each device.");
         if self.name.is_empty() {
             self.name = computer_name();
         }
-        theme::above(ui, "Name of this device");
-        theme::Field::new(&mut self.name, "Name of this device").width(260.0).show(ui);
+        theme::above(ui, "Name of this computer");
+        theme::Field::new(&mut self.name, "Name of this computer").width(260.0).show(ui);
         self.name = self.name.chars().take(60).collect();
         let busy = self.joining.is_some();
         ui.horizontal(|ui| {
@@ -335,6 +335,7 @@ impl Sync {
         }
         if let Page::Remove(id, name) = self.page.clone() {
             theme::warn(ui, format!("Remove \"{name}\"? It gets no more changes, but keeps what it already has. If it was lost or stolen, also change the passwords it had."));
+            theme::small(ui, "Any of your devices can remove the others.");
             ui.horizontal(|ui| {
                 if theme::button(ui, Kind::Danger, "Yes, remove it").clicked() {
                     self.page = Page::None;
@@ -401,7 +402,7 @@ impl Sync {
             }
             return;
         }
-        ui.label("This forgets your other devices. Your sessions and logins stay here. After that you can add this device again.");
+        ui.label("This forgets your other devices. Your sessions and logins stay here. After that you can add this computer again.");
         ui.horizontal(|ui| {
             if theme::button(ui, Kind::Main, "Yes, start over").clicked() {
                 self.page = Page::None;
@@ -511,7 +512,7 @@ mod tests {
         store.sessions.push(Default::default());
         store.credentials.push(Default::default());
         let id = [1; 16];
-        let info = |this, last| Info { id, name: "Device".into(), this, last };
+        let info = |this, last| Info { id, name: "Laptop".into(), this, last };
         let states = [
             Status::default(),
             Status { on: true, devices: vec![info(true, 0), info(false, 0), info(false, now())], code: Some(("12345678".into(), 61)), busy: true, odd: 1, ..Default::default() },

@@ -2,13 +2,17 @@
 
 use super::service::{Attention, Info};
 
+/// The one you sit at. "Devices" are all of them: one may be an iPad.
+pub const HERE: &str = if cfg!(target_os = "ios") { "this iPad" } else { "this computer" };
+pub const HERE_FIRST: &str = if cfg!(target_os = "ios") { "This iPad" } else { "This computer" };
+
 /// What the person should know, in one or two short sentences.
 pub fn words(a: &Attention) -> String {
     match a {
-        Attention::RemovedBy(by) => format!("This device was removed on \"{by}\". It gets no more changes. Your sessions stay here."),
+        Attention::RemovedBy(by) => format!("{HERE_FIRST} was removed on \"{by}\". It gets no more changes. Your sessions stay here."),
         Attention::Clock(name, minutes) => format!("The clock of \"{name}\" and the one here are {} apart. Set both to the right time, or an older change may win.", span(minutes * 60)),
         Attention::Quiet(d) => format!("No contact with your other devices for {}.", days(*d)),
-        Attention::Newer(n) => format!("{} can't be shown yet. Update {} on this device.", things(*n), crate::NAME),
+        Attention::Newer(n) => format!("{} can't be shown yet. Update {} on {HERE}.", things(*n), crate::NAME),
         Attention::Deleted(n) => format!("{} deleted on another device. You can bring them back below for 30 days.", if *n == 1 { "1 entry was".into() } else { format!("{n} entries were") }),
         Attention::WrongCodes => "A wrong code was typed three times, so it no longer works. If that wasn't you, someone else on your Tailscale network tried.".into(),
         Attention::Problem(p) => p.clone(),
@@ -52,7 +56,7 @@ pub fn ago(when: u64, now: u64) -> String {
 /// When this one last heard from it.
 pub fn contact(d: &Info, now: u64) -> String {
     match d.last {
-        _ if d.this => "this device".into(),
+        _ if d.this => HERE.into(),
         0 => "no contact yet".into(),
         t => format!("last contact {}", ago(t, now)),
     }

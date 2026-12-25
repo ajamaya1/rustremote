@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 use super::book::{Book, Kind};
 use super::desk::{Desk, NewDevice, Old, Outcome};
 use super::network::{self, Network};
+use super::words::HERE_FIRST;
 use super::shelf::{Files, Shelf, DAY};
 use super::wire::{self, Caller, Chan, Refusal, Side, Welcome, DIGITS};
 use super::{Id, In, Key, Out};
@@ -288,7 +289,7 @@ impl Service {
     /// A new code for another device to type.
     pub fn invite(&self) -> Result<String> {
         let i = &self.0;
-        ensure!(self.status().on, "Turn sync on first.");
+        ensure!(self.status().on, "Turn this on first.");
         let n = rand::rngs::OsRng.gen_range(0..10u32.pow(DIGITS as u32));
         let code = Zeroizing::new(format!("{n:0width$}", width = DIGITS));
         *lock(&i.invite) = Some(Invite { code: code.clone(), until: Instant::now() + INVITE, tries: 0 });
@@ -732,8 +733,8 @@ impl Inner {
         ch.welcome(&answer)?;
         let Welcome::In(roster) = answer else {
             let why = match answer {
-                Welcome::No(Refusal::BothInGroups) => "That device already shares with other devices. Start over there first.",
-                Welcome::No(Refusal::OtherWayRound) => "That device already shares with others. Show the code there and type it here.",
+                Welcome::No(Refusal::BothInGroups) => "That one already shares with other devices. Start over there first.",
+                Welcome::No(Refusal::OtherWayRound) => "That one already shares with others. Show the code there and type it here.",
                 Welcome::No(Refusal::Locked) => "The vault was locked. Try again.",
                 _ => return Ok(()),
             };
@@ -774,7 +775,7 @@ impl Inner {
             Some((k, d, g)) => (k, d, Some(*g)),
             None => (wire::joining_key(&new), &new.public, None),
         };
-        let s = TcpStream::connect_timeout(&at, CONNECT).map_err(|_| anyhow!("Can't reach that computer. Is sync on there, and Tailscale on both?"))?;
+        let s = TcpStream::connect_timeout(&at, CONNECT).map_err(|_| anyhow!("Can't reach that computer. Is \"Your devices\" turned on there, and Tailscale on both?"))?;
         let mut ch = wire::pair_call(s, &code, call).map_err(|_| anyhow!("That didn't work. Check the code and the computer. After three wrong tries you need a new code."))?;
         let their_key = ch.their_key()?;
         match ch.introduce(device, group)? {
@@ -790,9 +791,9 @@ impl Inner {
                 self.wake();
                 Ok(())
             }
-            Welcome::No(Refusal::BothInGroups) => bail!("Both devices already share with others. Choose \"Start over\" on one of them, then add it again."),
-            Welcome::No(Refusal::OtherWayRound) => bail!("This device already shares with others. Show the code here and type it there."),
-            Welcome::No(Refusal::Locked) => bail!("The vault on the other device is locked. Unlock it and try again."),
+            Welcome::No(Refusal::BothInGroups) => bail!("Both already share with others. Choose \"Start over\" on one of them, then add it again."),
+            Welcome::No(Refusal::OtherWayRound) => bail!("{HERE_FIRST} already shares with others. Show the code here and type it there."),
+            Welcome::No(Refusal::Locked) => bail!("The vault there is locked. Unlock it and try again."),
             Welcome::In(roster) => {
                 let host_id = roster.by_call_key(&their_key).context("it made no sense")?.0;
                 let mut desk = Some(Desk::join(new, roster)?);
