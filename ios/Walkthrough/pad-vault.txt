@@ -23,7 +23,7 @@ tap|New session
 wait|Cancel
 tap|Mac mini
 type|Studio Mac
-tap|Name or address
+tap|name or IP address
 type|192.0.2.7
 hide
 sleep|0.6

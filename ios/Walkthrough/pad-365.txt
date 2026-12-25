@@ -13,7 +13,7 @@ tap|Mac mini
 type|Work
 hide
 sleep|0.6
-tap|Type
+tap|Protocol
 sleep|1
 tap|Windows 365
 sleep|1

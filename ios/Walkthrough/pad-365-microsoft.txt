@@ -11,7 +11,7 @@ tap|Not now
 wait|No sessions yet
 tap|New session
 wait|Cancel
-tap|Type
+tap|Protocol
 sleep|1
 tap|Windows 365
 sleep|1

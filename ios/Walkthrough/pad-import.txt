@@ -11,7 +11,7 @@ tap|New session
 wait|Cancel
 tap|Mac mini
 type|Office PC
-tap|Name or address
+tap|name or IP address
 type|127.0.0.1
 hide
 sleep|0.6
