@@ -60,10 +60,13 @@ Windows 365 sessions stay in tabs. On Windows, RDP sessions do too: see [Separat
 
 While you're inside a session, your keys go to the other computer, so Home screen shortcuts don't apply.
 
-## On a Mac: menus, closing and quitting
+## Closing the app
+
+- Ending the app ends open sessions, also those in their own windows, so it asks first: "2 sessions are open. Quitting ends them." It doesn't ask during an update you started, or when Windows shuts down or signs out.
+- **Windows:** closing the main window ends the app. **Mac:** closing the window doesn't end anything: RustRemote and its open sessions keep running. Click its Dock icon to get the window back. **Quit** ends the app.
+- The main window comes back where you left it. If that screen is gone, it opens on one you can see.
+
+## On a Mac: the menus
 
 - The menu bar has New Session, Import, Export, Settings, Lock Vault, full screen and more. The menus also work inside a session; their shortcuts don't, because those keys go to the other computer. Only **Cmd+Q**, **Cmd+H** and **Option+Cmd+H** always stay with your Mac.
 - **Edit** → **Copy** and **Paste** inside a session do what Cmd+C and Cmd+V do there.
-- Closing the window doesn't end anything: RustRemote and its open sessions keep running. Click its Dock icon to get the window back.
-- **Quit** ends open sessions, so it asks first.
-- The window comes back where you left it.

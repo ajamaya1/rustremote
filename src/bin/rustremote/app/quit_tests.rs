@@ -184,3 +184,167 @@ fn ending() {
 fn no_question_without_a_reason() {
     alone("ending");
 }
+
+/// The app in real windows, one start after the other with the same data
+/// folder: where the window opens, and what closing it does.
+/// `cargo test --release starts_and_ends -- --ignored --nocapture`
+#[cfg(windows)]
+mod real {
+    use super::*;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    static WINDOW: AtomicIsize = AtomicIsize::new(0);
+    static FRAMES: AtomicU32 = AtomicU32::new(0);
+    static ASKING: AtomicU32 = AtomicU32::new(0);
+
+    struct Real(App);
+    impl eframe::App for Real {
+        fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            self.0.update(ctx, frame);
+            WINDOW.store(self.0.parent_hwnd, Ordering::Relaxed);
+            FRAMES.fetch_add(1, Ordering::Relaxed);
+            ASKING.store(self.0.asks_to_quit as u32, Ordering::Relaxed);
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+            self.0.on_exit(gl);
+        }
+    }
+
+    fn state(w: isize) -> ([i32; 4], bool, bool) {
+        // SAFETY: questions about a window.
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(w, &mut r);
+            ([r.left, r.top, r.right - r.left, r.bottom - r.top], IsZoomed(w) != 0, IsIconic(w) != 0)
+        }
+    }
+
+    fn post(w: isize, msg: u32, wp: usize, lp: isize) {
+        // SAFETY: a message without pointers to our own window.
+        unsafe { PostMessageW(w, msg, wp, lp) };
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    /// What somebody does with the window, from outside its thread.
+    fn act(step: &str) {
+        while FRAMES.load(Ordering::Relaxed) < 25 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let w = WINDOW.load(Ordering::Relaxed);
+        println!("{step}: opened {:?}, dpi {}", state(w), unsafe { GetDpiForWindow(w) });
+        let show = |how| {
+            // SAFETY: our own window.
+            unsafe { ShowWindowAsync(w, how) };
+            std::thread::sleep(Duration::from_millis(700));
+        };
+        let press = |key: u16, scan: isize| {
+            post(w, WM_KEYDOWN, key as usize, 1 | scan << 16);
+            post(w, WM_KEYUP, key as usize, 1 | scan << 16 | 0xc000_0000_u32 as isize);
+        };
+        match step {
+            "move" => {
+                unsafe { SetWindowPos(w, 0, 300, 200, 1200, 800, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            "maximize" => show(SW_MAXIMIZE),
+            "minimize" => show(SW_MINIMIZE),
+            "restore" => show(SW_RESTORE),
+            "sessions" => {
+                show(SW_MINIMIZE);
+                post(w, WM_CLOSE, 0, 0);
+                let before = FRAMES.load(Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(500));
+                println!("   closed while minimised: asks {}, {:?}, {} pictures meanwhile", ASKING.load(Ordering::Relaxed), state(w), FRAMES.load(Ordering::Relaxed) - before);
+                press(0x1b, 0x01);
+                println!("   Escape: asks {}, window there {}", ASKING.load(Ordering::Relaxed), unsafe { IsWindow(w) });
+                post(w, WM_CLOSE, 0, 0);
+                println!("   closed again: asks {}", ASKING.load(Ordering::Relaxed));
+                press(0x0d, 0x1c);
+                println!("   Enter: window there {}", unsafe { IsWindow(w) });
+                return;
+            }
+            "shutdown" => {
+                unsafe { SetWindowPos(w, 0, 350, 250, 1100, 760, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+                std::thread::sleep(Duration::from_millis(500));
+                // Stopped by another program: the question is back.
+                let may = unsafe { SendMessageW(w, WM_QUERYENDSESSION, 0, 0) };
+                unsafe { SendMessageW(w, WM_ENDSESSION, 0, 0) };
+                post(w, WM_CLOSE, 0, 0);
+                println!("   may end {may}; called off: asks {}", ASKING.load(Ordering::Relaxed));
+                press(0x1b, 0x01);
+                unsafe { SendMessageW(w, WM_QUERYENDSESSION, 0, 0) };
+                unsafe { SendMessageW(w, WM_ENDSESSION, 1, 0) };
+                println!("   saved before the end: {:?}", crate::place::load());
+                post(w, WM_CLOSE, 0, 0);
+                println!("   shutting down: window there {}", unsafe { IsWindow(w) });
+                return;
+            }
+            _ => {}
+        }
+        println!("   then {:?}", state(w));
+        post(w, WM_CLOSE, 0, 0);
+    }
+
+    #[test]
+    #[ignore]
+    fn one_start() {
+        let Ok(step) = std::env::var(CHILD) else { return };
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        let mut options = crate::window_options();
+        options.event_loop_builder = Some(Box::new(|b| {
+            b.with_any_thread(true);
+        }));
+        let sessions = matches!(step.as_str(), "sessions" | "shutdown");
+        let run = move |cc: &eframe::CreationContext<'_>| -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+            let mut app = App::new(cc);
+            if sessions {
+                unlock(&mut app);
+                open(&mut app, "One");
+                open(&mut app, "Two");
+                app.change_place(0);
+            }
+            std::thread::spawn(move || act(&step));
+            Ok(Box::new(Real(app)))
+        };
+        eframe::run_native("rr-quit", options, Box::new(run)).unwrap();
+    }
+
+    fn start(dir: &Path, step: &str, file: Option<&str>) {
+        if let Some(f) = file {
+            std::fs::write(dir.join("window.txt"), f).unwrap();
+        }
+        let args = ["--exact", "app::quit::tests::real::one_start", "--ignored", "--nocapture"];
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap()).args(args).env("RUSTREMOTE_DATA_DIR", dir).env(CHILD, step).spawn().unwrap();
+        let begun = std::time::Instant::now();
+        while run.try_wait().unwrap().is_none() {
+            if begun.elapsed() > Duration::from_secs(40) {
+                let _ = run.kill();
+                panic!("{step} didn't end");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("   saved {:?}", std::fs::read_to_string(dir.join("window.txt")));
+    }
+
+    #[test]
+    #[ignore]
+    fn starts_and_ends() {
+        let dir = std::env::temp_dir().join(format!("rr-quit-{}", store::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for step in ["move", "maximize", "minimize", "restore", "look"] {
+            start(&dir, step, None);
+        }
+        start(&dir, "screen gone", Some("9000 -4000 1200 800 144 0"));
+        start(&dir, "other scaling", Some("300 200 900 600 96 0"));
+        start(&dir, "damaged file", Some("hello"));
+        start(&dir, "sessions", None);
+        start(&dir, "shutdown", None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

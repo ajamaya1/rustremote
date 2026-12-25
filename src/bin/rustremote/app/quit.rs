@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 
+#[cfg(not(target_os = "macos"))]
 use eframe::egui;
 
 use super::App;
