@@ -17,7 +17,7 @@ After 3 wrong passwords, each new try has to wait a bit longer (up to a minute).
 - **Lock the vault when Windows is locked** (Mac: **when the screen is locked**) is on by default.
 - **Lock now** locks right away.
 
-Sessions that are already open **keep running** while the vault is locked. An edit you haven't saved is saved first.
+Sessions that are already open **keep running** while the vault is locked. An edit you haven't saved, also on the Settings page, is saved first.
 
 ## No lock
 

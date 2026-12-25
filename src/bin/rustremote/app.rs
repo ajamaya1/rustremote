@@ -158,7 +158,7 @@ fn dot(ui: &mut egui::Ui, color: Option<Color32>) {
 }
 
 /// A session as text, to tell whether it was changed.
-fn json(s: &Session) -> String {
+fn json(s: &impl serde::Serialize) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
@@ -351,6 +351,10 @@ impl App {
                 d.credential = Some(self.unsaved_credential()?);
                 d.credential.as_ref().map(|c| secrets::credential_key(&c.id))
             }
+            Selection::Settings if json(&self.edit_settings) != json(&self.store.settings) => {
+                d.settings = Some(self.edit_settings.clone());
+                None
+            }
             _ => return None,
         };
         d.password = key.filter(|_| !self.pw_buffer.is_empty()).map(|k| (k, self.pw_buffer.clone().into()));
@@ -389,6 +393,9 @@ impl App {
                     *e = new.clone();
                 }
             }
+        }
+        if json(&self.edit_settings) == json(&self.store.settings) {
+            self.edit_settings = store.settings.clone();
         }
         self.store = store;
         self.pw_cache.clear();
@@ -912,6 +919,9 @@ impl App {
             }
             State::NeedsLogin => {
                 ui.weak("Open the Tailscale app and sign in\nto see your computers here.");
+            }
+            State::Stuck => {
+                ui.weak("Tailscale isn't answering.\nRestart the Tailscale app. This list\nkeeps trying.");
             }
             State::On(devices) if devices.is_empty() => {
                 ui.weak("No other computers yet.");
@@ -2366,6 +2376,15 @@ mod tests {
         app.edit_settings.freerdp_path = "p".into();
         app.select(Selection::Settings);
         assert_eq!(app.edit_settings.freerdp_path, "p");
+
+        // So does a vault that locks by itself.
+        vault::with(|v| v.set_draft(app.draft()));
+        vault::lock().unwrap();
+        app.wipe();
+        vault::install(Vault::open(&dir, &password).ok().unwrap());
+        app.reload(Store::load().unwrap());
+        assert_eq!((app.edit_settings.freerdp_path.as_str(), app.store.settings.freerdp_path.as_str()), ("p", "p"));
+        assert!(app.draft().is_none(), "nothing is left to save");
 
         // An import replaces what an untouched editor shows.
         app.select(Selection::Session(id.clone()));

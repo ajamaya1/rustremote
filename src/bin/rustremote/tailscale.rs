@@ -3,8 +3,10 @@
 //! stored, and no account or key is needed. Which computers are listed, and
 //! how, is decided in `rustremote::tailnet`, shared with the iPad app.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,6 +17,10 @@ use serde::Deserialize;
 use crate::store::{Protocol, Session};
 
 const REFRESH: Duration = Duration::from_secs(20);
+/// It normally answers at once.
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+/// "up" itself gives up after 20 seconds.
+const TURN_ON_WITHIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
@@ -36,6 +42,8 @@ pub enum State {
     Absent,
     Off,
     NeedsLogin,
+    /// The program was started, but didn't finish in time.
+    Stuck,
     On(Vec<Device>),
 }
 
@@ -121,15 +129,55 @@ fn program() -> Option<PathBuf> {
     places.into_iter().find(|p| p.is_file())
 }
 
-fn run(args: &[&str]) -> Option<Vec<u8>> {
+#[derive(Debug, PartialEq)]
+enum Failed {
+    /// Not installed, or it can't be started.
+    Absent,
+    TooSlow,
+}
+
+fn command(args: &[&str]) -> Option<Command> {
     let mut c = Command::new(program()?);
-    c.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    c.args(args);
+    Some(c)
+}
+
+/// What a program prints. One that takes longer than `limit` is ended.
+fn run(c: Option<Command>, limit: Duration) -> Result<Vec<u8>, Failed> {
+    let mut c = c.ok_or(Failed::Absent)?;
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // no console window
     }
-    c.output().ok().map(|o| o.stdout)
+    let mut child = c.spawn().map_err(|_| Failed::Absent)?;
+    let mut out = child.stdout.take().ok_or(Failed::Absent)?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let r = out.read_to_end(&mut all).map(|_| all);
+        let _ = tx.send(r);
+    });
+    let answer = rx.recv_timeout(limit);
+    if matches!(answer, Err(RecvTimeoutError::Timeout)) {
+        let _ = child.kill();
+    }
+    // Not waited for here: one that can't be ended must not hold up the list.
+    std::thread::spawn(move || child.wait());
+    match answer {
+        Ok(r) => r.map_err(|_| Failed::Absent),
+        Err(RecvTimeoutError::Timeout) => Err(Failed::TooSlow),
+        Err(RecvTimeoutError::Disconnected) => Err(Failed::Absent),
+    }
+}
+
+fn state_from(answer: Result<Vec<u8>, Failed>) -> State {
+    match answer {
+        Ok(o) => parse(&o).unwrap_or_default(),
+        Err(Failed::Absent) => State::Absent,
+        Err(Failed::TooSlow) => State::Stuck,
+    }
 }
 
 #[derive(Default)]
@@ -148,12 +196,16 @@ impl Tailscale {
     /// The latest answer; asks again in the background when it gets old.
     /// Called only while the list is on screen.
     pub fn state(&self, ctx: &egui::Context) -> (State, bool) {
+        self.state_with(ctx, || command(&["status", "--json"]), ANSWER_WITHIN)
+    }
+
+    fn state_with(&self, ctx: &egui::Context, ask: fn() -> Option<Command>, limit: Duration) -> (State, bool) {
         let mut i = self.0.lock().unwrap();
         if !i.busy && i.asked.is_none_or(|t| t.elapsed() >= REFRESH) {
             i.busy = true;
             let (me, ctx) = (self.0.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let state = run(&["status", "--json"]).and_then(|o| parse(&o)).unwrap_or_default();
+                let state = state_from(run(ask(), limit));
                 let mut i = me.lock().unwrap();
                 (i.state, i.busy, i.asked) = (state, false, Some(Instant::now()));
                 ctx.request_repaint();
@@ -168,9 +220,13 @@ impl Tailscale {
         self.0.lock().unwrap().starting = true;
         let (me, ctx) = (self.0.clone(), ctx.clone());
         std::thread::spawn(move || {
-            run(&["up", "--timeout=20s"]);
+            let r = run(command(&["up", "--timeout=20s"]), TURN_ON_WITHIN);
             let mut i = me.lock().unwrap();
             (i.starting, i.asked) = (false, None);
+            if r == Err(Failed::TooSlow) {
+                // Said until the list is asked for again.
+                (i.state, i.asked) = (State::Stuck, Some(Instant::now()));
+            }
             ctx.request_repaint();
         });
     }
@@ -237,6 +293,59 @@ mod tests {
             }
             let _ = parse(&b);
         }
+    }
+
+    /// A stand-in for a program that hangs.
+    fn hangs() -> Option<Command> {
+        #[cfg(windows)]
+        let c = {
+            let mut c = Command::new(crate::winsec::system32().join("ping.exe"));
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let c = {
+            let mut c = Command::new("/bin/sleep");
+            c.arg("30");
+            c
+        };
+        Some(c)
+    }
+
+    #[test]
+    fn a_program_that_hangs_does_not_stop_the_list() {
+        let (t, ctx) = (Tailscale::default(), egui::Context::default());
+        let began = Instant::now();
+        let ask = |ask: fn() -> Option<Command>| {
+            t.0.lock().unwrap().asked = None; // time for the next look
+            t.state_with(&ctx, ask, Duration::from_millis(300));
+            while t.0.lock().unwrap().busy {
+                assert!(began.elapsed() < Duration::from_secs(20), "still waiting");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            t.0.lock().unwrap().state.clone()
+        };
+        assert_eq!(ask(hangs), State::Stuck);
+        assert_eq!(ask(hangs), State::Stuck, "it asks again");
+        assert_eq!(ask(|| None), State::Absent, "and sees when that changes");
+    }
+
+    #[test]
+    fn a_quick_program_is_heard() {
+        #[cfg(windows)]
+        let c = {
+            let mut c = Command::new(crate::winsec::system32().join("cmd.exe"));
+            c.args(["/c", "echo hello"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let c = {
+            let mut c = Command::new("/bin/echo");
+            c.arg("hello");
+            c
+        };
+        let said = run(Some(c), Duration::from_secs(20)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&said).trim(), "hello");
     }
 
     #[test]
