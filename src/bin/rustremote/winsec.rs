@@ -25,6 +25,21 @@ pub fn system32() -> PathBuf {
     PathBuf::from(String::from_utf16_lossy(&buf[..n]))
 }
 
+/// The old-style name of a file or folder ("C:/Users/FIRSTL~1"), which has no
+/// spaces. None if this disk doesn't keep such names.
+#[cfg(windows)]
+pub fn short_path(p: &Path) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let mut buf = [0u16; 1024];
+    // SAFETY: a terminated string; the length passed is the buffer's.
+    let n = unsafe { GetShortPathNameW(wide(p).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
+}
+#[cfg(not(windows))]
+pub fn short_path(_: &Path) -> Option<String> {
+    None
+}
+
 #[cfg(windows)]
 fn wide(p: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;

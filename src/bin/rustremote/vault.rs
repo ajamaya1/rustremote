@@ -30,7 +30,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::store::Store;
+use crate::store::{Credential, Session, Store};
 use crate::winsec::{make_private, write_private};
 
 const MAGIC: &[u8; 4] = b"RRV1";
@@ -562,7 +562,7 @@ impl Vault {
         k.password.kdf().validate()?;
         let pw = PwKey { salt: k.password.salt()?, kdf: k.password.kdf(), public: unhex32(&k.password.wrapped).ok_or(OpenError::Corrupt("payload is not valid"))? };
         drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
-        Ok(Vault { dir: dir.to_path_buf(), key, pw, passkeys: Some(k), store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
+        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), key, pw, passkeys: Some(k), store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
     }
 
     fn encrypt2(&self, k: &Passkeys, plain: &[u8]) -> Result<Vec<u8>> {
@@ -1072,7 +1072,26 @@ pub fn derive_new(password: &str, kdf: KdfParams) -> Result<NewKey> {
     Ok(NewKey { salt, kdf, key: derive_key(password, &salt, kdf)? })
 }
 
+/// What the editor holds that isn't saved yet. It is kept with the decrypted
+/// data and goes when that goes.
+#[derive(Default)]
+pub struct Draft {
+    pub session: Option<Session>,
+    pub credential: Option<Credential>,
+    /// A typed password, and the key it belongs under.
+    pub password: Option<(String, Zeroizing<String>)>,
+}
+
+/// What still has to be written when the vault locks.
+#[derive(Default)]
+struct Pending {
+    draft: Option<Draft>,
+    /// The last attempt to save failed.
+    unsaved: bool,
+}
+
 pub struct Vault {
+    pending: Pending,
     dir: PathBuf,
     /// Encrypts the file. Without passkeys it is the password's key.
     key: Key,
@@ -1112,7 +1131,7 @@ impl Vault {
         let mut salt = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut salt);
         let key = derive_key(password, &salt, kdf)?;
-        let mut v = Vault { dir: dir.to_path_buf(), pw: PwKey { salt, kdf, public: public_half(&key) }, key, passkeys: None, store: Store::default(), secrets: BTreeMap::new(), auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES, lock_with_windows: true };
+        let mut v = Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt, kdf, public: public_half(&key) }, key, passkeys: None, store: Store::default(), secrets: BTreeMap::new(), auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES, lock_with_windows: true };
 
         let legacy = legacy_path(dir);
         let migrating = migrate && legacy.exists();
@@ -1134,7 +1153,9 @@ impl Vault {
             let pr = parse(&bytes).map_err(|e| anyhow!("{e}"))?;
             decrypt(&v.key, &pr).map_err(|e| anyhow!("verifying new vault: {e}"))?;
             for k in v.secrets.keys() {
-                crate::secrets::cm_delete(k);
+                if crate::secrets::cm_delete(k).is_err() {
+                    crate::audit::log_in(dir, "password.left_behind", &crate::secrets::audit_key(k));
+                }
             }
             let mut migrated = legacy.clone().into_os_string();
             migrated.push(".migrated");
@@ -1180,12 +1201,13 @@ impl Vault {
         let plain = decrypt(&key, pr)?;
         let p: PayloadOwned = serde_json::from_slice(&plain).map_err(|_| OpenError::Corrupt("payload is not valid"))?;
         drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
-        Ok(Vault { dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
+        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
     }
 
     pub fn store(&self) -> &Store {
         &self.store
     }
+    #[cfg(test)]
     pub fn store_mut(&mut self) -> &mut Store {
         &mut self.store
     }
@@ -1206,6 +1228,24 @@ impl Vault {
         if let Some(mut old) = self.secrets.remove(key) {
             old.zeroize();
         }
+    }
+    /// Stores (or with None removes) a password and saves. If saving fails,
+    /// everything is as it was.
+    pub fn save_secret(&mut self, key: &str, value: Option<&str>) -> Result<()> {
+        if value.is_none() && !self.has_secret(key) {
+            return Ok(());
+        }
+        let old = self.get_secret(key).map(Zeroizing::new);
+        let put = |v: &mut Self, value: Option<&str>| match value {
+            Some(p) => v.set_secret(key, p),
+            None => v.delete_secret(key),
+        };
+        put(self, value);
+        let r = self.save();
+        if r.is_err() {
+            put(self, old.as_ref().map(|o| o.as_str()));
+        }
+        r
     }
     pub fn auto_lock_minutes(&self) -> u32 {
         rustremote::policy::get().auto_lock(self.auto_lock_minutes)
@@ -1271,29 +1311,55 @@ impl Vault {
         Ok(())
     }
 
+    /// Replaces the sessions, credentials and settings, and saves.
+    pub fn save_store(&mut self, store: Store) -> Result<()> {
+        self.store = store;
+        self.pending.draft = None; // it may be about something just deleted
+        let r = self.save();
+        self.pending.unsaved = r.is_err();
+        r
+    }
+
+    /// What to save if the vault locks now.
+    pub fn set_draft(&mut self, draft: Option<Draft>) {
+        self.pending.draft = draft;
+    }
+
+    /// Puts the draft in place. Returns the key of a password that was in it.
+    fn apply_draft(&mut self, d: Draft, no_saved: bool) -> Option<String> {
+        if let Some(s) = d.session {
+            match self.store.sessions.iter_mut().find(|x| x.id == s.id) {
+                Some(old) => *old = s,
+                None => self.store.sessions.push(s),
+            }
+        }
+        if let Some(c) = d.credential {
+            match self.store.credentials.iter_mut().find(|x| x.id == c.id) {
+                Some(old) => *old = c,
+                None => self.store.credentials.push(c),
+            }
+        }
+        let (key, password) = d.password.filter(|_| !no_saved)?;
+        self.set_secret(&key, &password);
+        Some(key)
+    }
+
     /// Atomically persist (fresh nonce each time); keeps one `.bak`.
     pub fn save(&self) -> Result<()> {
+        write_sealed(&self.dir, &self.seal()?)
+    }
+
+    /// The whole vault, encrypted.
+    fn seal(&self) -> Result<Vec<u8>> {
         let payload = PayloadRef { store: &self.store, secrets: &self.secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
             k.password = PasswordSlot::new(&self.pw, &self.pw.public[..]);
             k
         }) };
         let plain = secret_json(&payload)?;
-        let bytes = match &self.passkeys {
-            Some(k) => self.encrypt2(k, &plain)?,
-            None => encrypt(MAGIC, &self.key, self.pw.kdf, &self.pw.salt, &plain)?,
-        };
-        fs::create_dir_all(&self.dir)?;
-        let path = vault_path(&self.dir);
-        let tmp = self.dir.join(format!("{VAULT_FILE}.tmp"));
-        write_private(&tmp, &bytes)?;
-        if path.exists() {
-            let bak = bak_path(&self.dir);
-            let _ = fs::copy(&path, &bak);
-            make_private(&bak);
+        match &self.passkeys {
+            Some(k) => self.encrypt2(k, &plain),
+            None => encrypt(MAGIC, &self.key, self.pw.kdf, &self.pw.salt, &plain),
         }
-        fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-        sync_dir(&self.dir);
-        Ok(())
     }
 
     /// Consume the vault, wiping key and data from memory.
@@ -1352,6 +1418,21 @@ impl Vault {
 
 // ---------------------------------------------------------------- global handle
 
+fn write_sealed(dir: &Path, bytes: &[u8]) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let path = vault_path(dir);
+    let tmp = dir.join(format!("{VAULT_FILE}.tmp"));
+    write_private(&tmp, bytes)?;
+    if path.exists() {
+        let bak = bak_path(dir);
+        let _ = fs::copy(&path, &bak);
+        make_private(&bak);
+    }
+    fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
+    sync_dir(dir);
+    Ok(())
+}
+
 static GLOBAL: Mutex<Option<Vault>> = Mutex::new(None);
 
 pub fn guard() -> std::sync::MutexGuard<'static, Option<Vault>> {
@@ -1362,9 +1443,29 @@ pub fn install(v: Vault) {
     *guard() = Some(v);
 }
 
-/// Drop the unlocked vault (key + decrypted data wiped).
-pub fn lock() {
-    *guard() = None;
+/// `lock_in`, for tests.
+#[cfg(test)]
+pub fn lock() -> Result<()> {
+    lock_in(&mut guard())
+}
+
+/// Drops the unlocked vault (key + decrypted data wiped). An edit that was not
+/// saved yet is saved; an error means it was lost. Everything decrypted is gone before
+/// the disk is touched, so a slow disk doesn't keep the vault open.
+pub fn lock_in(g: &mut Option<Vault>) -> Result<()> {
+    let Some(mut v) = g.take() else { return Ok(()) };
+    let draft = v.pending.draft.take();
+    if draft.is_none() && !v.pending.unsaved {
+        return Ok(());
+    }
+    let password = draft.and_then(|d| v.apply_draft(d, rustremote::policy::get().no_saved_passwords));
+    let (sealed, dir) = (v.seal(), v.dir.clone());
+    drop(v);
+    write_sealed(&dir, &sealed?)?;
+    if let Some(key) = password {
+        crate::audit::log_in(&dir, "password.saved", &crate::secrets::audit_key(&key));
+    }
+    Ok(())
 }
 
 pub fn is_unlocked() -> bool {
@@ -1669,6 +1770,69 @@ mod tests {
     }
 
     #[test]
+    fn a_password_that_cannot_be_saved_or_removed_is_as_before() {
+        let d = tmpdir("secret");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        v.save_secret("session:a", Some("one")).unwrap();
+        let block = d.join(format!("{VAULT_FILE}.tmp"));
+        fs::create_dir(&block).unwrap();
+        assert!(v.save_secret("session:a", None).is_err());
+        assert!(v.save_secret("session:a", Some("two")).is_err());
+        assert!(v.save_secret("session:b", Some("new")).is_err());
+        assert_eq!((v.get_secret("session:a").as_deref(), v.has_secret("session:b")), (Some("one"), false));
+        assert!(v.save_secret("session:b", None).is_ok(), "nothing to remove");
+        fs::remove_dir(&block).unwrap();
+        v.save_secret("session:a", None).unwrap();
+        assert!(!Vault::open(&d, "correct horse battery").unwrap().has_secret("session:a"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn locking_saves_the_edit_that_was_open() {
+        let d = tmpdir("draft");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        let old = Session { name: "a".into(), host: "old".into(), ..Session::default() };
+        v.save_store(Store { sessions: vec![old.clone()], ..Store::default() }).unwrap();
+        let key = crate::secrets::session_key(&old.id);
+        let draft = |host: &str| Draft { session: Some(Session { host: host.into(), ..old.clone() }), credential: Some(Credential::default()), password: Some((key.clone(), Zeroizing::new("typed".into()))) };
+        v.set_draft(Some(draft("new")));
+        let mut g = Some(v);
+        lock_in(&mut g).unwrap();
+        assert!(g.is_none());
+        let mut v = Vault::open(&d, "correct horse battery").unwrap();
+        assert_eq!((v.store().sessions.len(), v.store().sessions[0].host.as_str()), (1, "new"));
+        assert_eq!(v.store().credentials.len(), 1);
+        assert_eq!(v.get_secret(&key).as_deref(), Some("typed"));
+
+        // Something deleted in the meantime doesn't come back.
+        v.set_draft(Some(draft("newer")));
+        v.save_store(Store::default()).unwrap();
+        let mut g = Some(v);
+        lock_in(&mut g).unwrap();
+        let mut v = Vault::open(&d, "correct horse battery").unwrap();
+        assert!(v.store().sessions.is_empty());
+
+        // The policy against saved passwords counts here too.
+        v.delete_secret(&key);
+        assert!(v.apply_draft(draft("x"), true).is_none() && !v.has_secret(&key) && v.store().sessions.len() == 1);
+
+        // A disk that fails: locked all the same, and it is said.
+        v.set_draft(Some(draft("lost")));
+        let block = d.join(format!("{VAULT_FILE}.tmp"));
+        fs::create_dir(&block).unwrap();
+        let mut g = Some(v);
+        assert!(lock_in(&mut g).is_err() && g.is_none());
+
+        // A save that failed is tried once more when the vault locks.
+        let mut v = Vault::open(&d, "correct horse battery").unwrap();
+        assert!(v.save_store(Store { sessions: vec![old.clone()], ..Store::default() }).is_err());
+        fs::remove_dir(&block).unwrap();
+        lock_in(&mut Some(v)).unwrap();
+        assert_eq!(Vault::open(&d, "correct horse battery").unwrap().store().sessions.len(), 1);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_changed_passkey_vault_is_refused() {
         let d = tmpdir("pkbad");
         let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
@@ -1814,8 +1978,8 @@ mod tests {
         let res = Vault::create(&d, "correct horse battery", FAST, true);
         // cleanup first so a failure never leaves entries behind
         let after = (crate::secrets::cm_get(&sk), crate::secrets::cm_get(&ck));
-        crate::secrets::cm_delete(&sk);
-        crate::secrets::cm_delete(&ck);
+        let _ = crate::secrets::cm_delete(&sk);
+        let _ = crate::secrets::cm_delete(&ck);
         let v = res.unwrap();
         assert!(after.0.is_none() && after.1.is_none(), "CM entries should be deleted");
         assert_eq!(v.get_secret(&sk).as_deref(), Some("sess-pass"));

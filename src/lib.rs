@@ -4,6 +4,7 @@ pub mod decode;
 pub mod harden;
 pub mod hp;
 pub mod keys;
+pub mod login;
 pub mod net;
 pub mod prompt;
 pub mod rfb;

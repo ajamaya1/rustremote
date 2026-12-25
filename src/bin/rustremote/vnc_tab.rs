@@ -982,7 +982,7 @@ fn spawn_connect(
     cancel: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
-        let conn = session::connector_with(host, port, user, password, quality, allow_public, live, allow_old_login);
+        let conn = session::connector_with(host, port, user, password, quality, allow_public, live, allow_old_login, cancel.clone());
         let (stream, info) = match conn() {
             Ok(v) => v,
             Err(e) => {

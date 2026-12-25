@@ -21,6 +21,7 @@ Rules can be set for the computer or the user; the computer's rule wins. Users c
 | Turn off clipboard sharing | `DisableClipboard` | For RDP and VNC (SSH copy still works) |
 | Block VNC to public internet addresses | `BlockPublicVnc` | Always refused |
 | Block exporting sessions and passwords | `DisableExport` | No export (the encrypted vault file can still be copied) |
+| Turn off update checks | `DisableUpdateCheck` | No **Check for updates** button; nothing is downloaded or installed. Send out new versions yourself. Version 0.6.9 and earlier ignore this |
 | Block old SSH algorithms | `BlockLegacySsh` | No SHA-1; extra ssh arguments and jump hosts refused |
 
 Registry key: `Software\Policies\RustRemote` (under HKLM or HKCU). Values are numbers (DWORD); 1 turns a rule on.
