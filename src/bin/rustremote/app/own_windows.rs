@@ -9,7 +9,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +18,7 @@ use super::{dot, App, OpenTab};
 use crate::store::{Protocol, Session};
 use crate::tabs::{TabHost, TabSession, TabStatus};
 
-/// How often every window looks whether the vault is locked.
+/// How often every window is drawn at least, to notice that the vault locked.
 const BEAT: Duration = Duration::from_millis(500);
 /// A window not drawn for this long is minimised or fully covered.
 const UNSEEN: Duration = Duration::from_millis(1500);
@@ -68,12 +67,6 @@ struct Own {
     hwnd: isize,
 }
 
-impl Drop for Own {
-    fn drop(&mut self) {
-        COUNT.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
 #[derive(Default)]
 struct Windows {
     open: Vec<(ViewportId, Weak<RefCell<Own>>)>,
@@ -82,15 +75,12 @@ struct Windows {
     made: u64,
     /// Last input in any of them.
     used: Option<Instant>,
-    main_hwnd: isize,
     icon: Option<Arc<egui::IconData>>,
 }
 
 thread_local! {
     static WINDOWS: RefCell<Windows> = RefCell::default();
 }
-static COUNT: AtomicUsize = AtomicUsize::new(0);
-static BEATING: AtomicBool = AtomicBool::new(false);
 
 fn find(id: ViewportId) -> Option<Rc<RefCell<Own>>> {
     WINDOWS.with_borrow(|w| w.open.iter().find(|(i, _)| *i == id).and_then(|(_, o)| o.upgrade()))
@@ -168,41 +158,6 @@ pub(super) fn menu(ui: &mut egui::Ui, t: &OpenTab) -> bool {
         ui.close_menu();
     }
     clicked
-}
-
-/// Wakes the main window now and then while sessions are in windows of their
-/// own: it locks the vault when nobody is there. Windows never redraws a
-/// minimised window, so that one is told directly.
-fn start_beating(ctx: &egui::Context, main_hwnd: isize) {
-    if BEATING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let ctx = ctx.clone();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(BEAT);
-        if COUNT.load(Ordering::SeqCst) == 0 {
-            BEATING.store(false, Ordering::SeqCst);
-            // One may have opened just now.
-            if COUNT.load(Ordering::SeqCst) == 0 || BEATING.swap(true, Ordering::SeqCst) {
-                return;
-            }
-        }
-        wake_main(&ctx, main_hwnd);
-    });
-}
-
-fn wake_main(ctx: &egui::Context, _main_hwnd: isize) {
-    ctx.request_repaint_of(ViewportId::ROOT);
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, PostMessageW, WM_PAINT};
-        // SAFETY: a query and a message without pointers, to our own window.
-        unsafe {
-            if _main_hwnd != 0 && IsIconic(_main_hwnd) != 0 {
-                PostMessageW(_main_hwnd, WM_PAINT, 0, 0);
-            }
-        }
-    }
 }
 
 /// This thread's window with this content area (in pixels) and title; 0 if none.
@@ -381,7 +336,7 @@ fn draw(ctx: &egui::Context, id: ViewportId) {
         own.ask = Some(Ask::End);
     }
     if own.ask.is_some() {
-        wake_main(ctx, WINDOWS.with_borrow(|w| w.main_hwnd));
+        ctx.request_repaint_of(ViewportId::ROOT);
     }
     // Locking must show soon, also when nothing else happens.
     ctx.request_repaint_after(BEAT);
@@ -420,6 +375,9 @@ impl App {
         }
         WINDOWS.with_borrow_mut(|w| w.open.retain(|(_, o)| o.strong_count() > 0));
         self.leave_windows();
+        // Also when minimised: it is this one that locks the vault when nobody
+        // is there.
+        ctx.request_repaint_after(BEAT);
     }
 
     /// The main window never shows a tab that is in a window of its own.
@@ -456,18 +414,16 @@ impl App {
     pub(super) fn change_place(&mut self, i: usize) {
         match self.tabs.get(i).map(|t| t.inner.window()) {
             Some(Some(_)) => self.back_to_tab(i),
-            Some(None) => self.to_own_window(i),
+            Some(None) => self.move_out(i),
             None => {}
         }
     }
 
-    fn to_own_window(&mut self, i: usize) {
-        let main_hwnd = self.parent_hwnd;
+    fn move_out(&mut self, i: usize) {
         let Some(t) = self.tabs.get_mut(i).filter(|t| can_move(&t.session)) else { return };
         t.inner.hidden(); // lets go of keys and mouse buttons
         let own = WINDOWS.with_borrow_mut(|w| {
             w.made += 1;
-            w.main_hwnd = main_hwnd;
             let id = ViewportId::from_hash_of(("session-window", w.made));
             let place = w.places.get(&t.session.id).copied().filter(on_a_screen);
             let mut builder = ViewportBuilder::default().with_min_inner_size([420.0, 260.0]).with_inner_size(place.map_or(Vec2::new(1024.0, 700.0), |p| p.size));
@@ -481,7 +437,6 @@ impl App {
                 let icon = w.icon.get_or_insert_with(|| Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../../../../assets/icon-256.png")).unwrap_or_default()));
                 builder = builder.with_icon(icon.clone());
             }
-            COUNT.fetch_add(1, Ordering::SeqCst);
             let own = Rc::new(RefCell::new(Own {
                 id,
                 inner: None,
@@ -502,7 +457,6 @@ impl App {
         let mut inner = std::mem::replace(&mut t.inner, Box::new(InWindow(id, own.clone())));
         inner.moved(id);
         own.borrow_mut().inner = Some(inner);
-        start_beating(&self.ctx, main_hwnd);
         self.leave_windows();
         self.ctx.request_repaint_of(ViewportId::ROOT);
     }

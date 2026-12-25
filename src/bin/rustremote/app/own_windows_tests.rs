@@ -306,7 +306,6 @@ fn windows_scenario() {
     take(&other);
     drop(d.app);
     assert_eq!(take(&other).last().unwrap(), "gone");
-    assert_eq!(COUNT.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -650,7 +649,10 @@ impl eframe::App for Real {
             self.since = Instant::now();
             println!("step {}", self.step);
         }
-        ctx.request_repaint_after(Duration::from_millis(50));
+        // Its own pace is what is measured while it is minimised.
+        if self.step != 11 || t > 3.0 {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
     }
 }
 
