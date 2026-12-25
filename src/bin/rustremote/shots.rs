@@ -709,6 +709,8 @@ fn real_flows() {
                     self.next = [true, false].map(|pressed| vec![Event::Key { key: *key, physical_key: None, pressed, repeat: false, modifiers: *modifiers }]).to_vec();
                     true
                 }
+                // Or it goes on from the double-click before, as a triple one.
+                Some(Row(_)) if self.since.elapsed() < Duration::from_secs(1) => false,
                 Some(Row(times)) => {
                     let id = egui::Id::new(("session", &self.app.store.sessions[0].id));
                     let at = ctx.read_response(id).expect("the row").rect.center();
