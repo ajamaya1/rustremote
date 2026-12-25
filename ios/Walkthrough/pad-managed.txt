@@ -2,6 +2,8 @@
 # installed), and keep the app for run.sh:
 #   xcrun simctl spawn <device> defaults write com.ajamaya.rustremote com.apple.configuration.managed -dict DisableClipboard -bool true DisablePasswordSaving -bool true MaxAutoLockMinutes -int 5
 #   KEEP=1 sh run.sh <device> <app> pad-managed.txt <pictures>
+enroll
+sleep|1
 wait|Make your vault
 tap|Master password
 type|walkthrough only
