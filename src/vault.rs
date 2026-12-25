@@ -1010,10 +1010,36 @@ fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 #[cfg(not(any(windows, target_os = "ios")))]
 const WRAP_ID: usize = 16;
 
+/// What went wrong with the login keychain, and what to do about it.
+#[cfg(target_os = "macos")]
+fn keychain_error(e: keyring::Error) -> anyhow::Error {
+    use keyring::Error::{NoEntry, NoStorageAccess, PlatformFailure};
+    let code = match &e {
+        PlatformFailure(e) | NoStorageAccess(e) => e.downcast_ref::<security_framework::base::Error>().map(|e| e.code()),
+        _ => None,
+    };
+    let text = match code {
+        // errSecInteractionNotAllowed: locked, and there is nobody to ask.
+        Some(-25308) => "Your login keychain is locked, and macOS can't ask you to unlock it here. That happens when the app is started over SSH. Open it from the Dock or Finder on this Mac.",
+        Some(-128) => "Using your login keychain wasn't allowed. Try again, and click Allow or type your Mac's login password when macOS asks.",
+        // errSecAuthFailed
+        Some(-25293) => "Your login keychain wasn't unlocked. It needs the password it was made with, which can be an older login password.",
+        // errSecNotAvailable, errSecReadOnly, errSecNoSuchKeychain, errSecInvalidKeychain, errSecNoDefaultKeychain
+        Some(-25291 | -25292 | -25294 | -25295 | -25307) => "This Mac account has no login keychain that can be used. The app Keychain Access can make a new one.",
+        _ if matches!(e, NoEntry) => "The key isn't in your login keychain any more.",
+        _ => return anyhow::anyhow!("The login keychain gave an error: {e}"),
+    };
+    anyhow::anyhow!(text)
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+fn keychain_error(e: keyring::Error) -> anyhow::Error {
+    anyhow::anyhow!("The keychain gave an error: {e}")
+}
+
 #[cfg(not(any(windows, target_os = "ios")))]
 fn wrap_entry(blob: &[u8]) -> Result<keyring::Entry> {
     let id: String = blob.get(..WRAP_ID).context("damaged unlock file")?.iter().map(|b| format!("{b:02x}")).collect();
-    keyring::Entry::new("RustRemote", &format!("vault-unlock:{id}")).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+    keyring::Entry::new("RustRemote", &format!("vault-unlock:{id}")).map_err(keychain_error)
 }
 
 #[cfg(not(any(windows, target_os = "ios")))]
@@ -1047,12 +1073,12 @@ fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     rand::thread_rng().fill_bytes(&mut id);
     rand::thread_rng().fill_bytes(&mut kek[..]);
     let blob = wrap_with(&kek[..], &id, data)?;
-    wrap_entry(&blob)?.set_secret(&kek[..]).map_err(|e| anyhow::anyhow!("The keychain did not save the key: {e}"))?;
+    wrap_entry(&blob)?.set_secret(&kek[..]).map_err(keychain_error)?;
     Ok(blob)
 }
 #[cfg(not(any(windows, target_os = "ios")))]
 fn dpapi_unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    let kek = wrap_entry(blob)?.get_secret().map_err(|e| anyhow::anyhow!("The keychain did not give out the key: {e}"))?;
+    let kek = wrap_entry(blob)?.get_secret().map_err(keychain_error)?;
     unwrap_with(&Zeroizing::new(kek), blob)
 }
 
@@ -1356,16 +1382,31 @@ impl Vault {
     }
     /// Turns the lock off or on. The file stays encrypted either way.
     pub fn set_lock_off(&mut self, off: bool) -> Result<()> {
-        anyhow::ensure!(!off || lock_off_allowed(), "Your organization's policy doesn't allow this.");
+        anyhow::ensure!(!off || lock_off_allowed(), rustremote::policy::MANAGED);
+        let before = (self.auto_lock_minutes, self.lock_with_windows);
+        let had_key = self.windows_unlock_enabled();
         if off {
-            self.set_windows_unlock(true)?;
+            self.set_windows_unlock(true).context("The vault lock is still on")?;
         }
-        self.auto_lock_minutes = if off { 0 } else { 15 };
-        self.lock_with_windows = !off;
+        (self.auto_lock_minutes, self.lock_with_windows) = if off { (0, false) } else { (15, true) };
+        if let Err(e) = self.save() {
+            (self.auto_lock_minutes, self.lock_with_windows) = before;
+            if off && !had_key {
+                let _ = self.set_windows_unlock(false);
+            }
+            return Err(e.context(if off { "The vault lock is still on" } else { "The vault lock is still off" }));
+        }
         if !off {
-            self.turn_off_windows_unlock()?;
+            if let Err(e) = self.turn_off_windows_unlock() {
+                if self.windows_unlock_enabled() {
+                    (self.auto_lock_minutes, self.lock_with_windows) = before;
+                    let _ = self.save();
+                    return Err(e.context("The vault lock is still off"));
+                }
+                return Err(e);
+            }
         }
-        self.save()
+        Ok(())
     }
     /// Is this the master password? (Runs the slow key derivation.)
     pub fn verify(&self, password: &str) -> bool {
@@ -1482,7 +1523,7 @@ impl Vault {
     pub fn set_windows_unlock(&mut self, on: bool) -> Result<()> {
         let path = dpapi_path(&self.dir);
         if on {
-            anyhow::ensure!(!rustremote::policy::get().no_windows_unlock, "Your organization's policy doesn't allow this.");
+            anyhow::ensure!(!rustremote::policy::get().no_windows_unlock, rustremote::policy::MANAGED);
             anyhow::ensure!(!self.passkey_required(), "Turn off \"Require the passkey\" first.");
             let wrapped = dpapi_protect(&self.key[..])?;
             // Written aside and renamed: a crash must leave the old file or
@@ -1500,8 +1541,11 @@ impl Vault {
                 dpapi_forget_blob(&old);
             }
         } else if path.exists() {
-            dpapi_forget(&path);
+            let old = fs::read(&path);
             fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+            if let Ok(old) = old {
+                dpapi_forget_blob(&old);
+            }
         }
         Ok(())
     }
@@ -1600,6 +1644,59 @@ mod tests {
         other_id[0] ^= 1;
         assert!(unwrap_with(&kek, &other_id).is_err());
         assert!(unwrap_with(&kek, &blob[..20]).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_errors_say_what_to_do() {
+        use security_framework::base::Error;
+        let say = |code| keychain_error(keyring::macos::decode_error(Error::from_code(code))).to_string();
+        assert!(say(-25308).contains("over SSH"));
+        assert!(say(-128).contains("click Allow"));
+        assert!(say(-25293).contains("older login password"));
+        assert!(say(-25307).contains("no login keychain") && say(-25294).contains("no login keychain"));
+        assert!(say(-25300).contains("isn't in your login keychain"));
+        assert!(say(-50).starts_with("The login keychain gave an error: "));
+    }
+
+    /// With a keychain that can't be used, "No lock" changes nothing. Set HOME
+    /// to an empty folder, or one with a locked throwaway keychain: never to a
+    /// real one, or this would add a key to that person's keychain.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn no_lock_without_a_keychain() {
+        assert!(std::env::var("HOME").unwrap().contains("rr-home"), "not with a real home folder");
+        let d = tmpdir("nokeychain");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        let before = (v.auto_lock_minutes(), v.lock_with_windows(), fs::read(vault_path(&d)).unwrap());
+        println!("{:#}", v.set_lock_off(true).unwrap_err());
+        assert_eq!((v.auto_lock_minutes(), v.lock_with_windows(), fs::read(vault_path(&d)).unwrap()), before);
+        assert!(!v.lock_off() && !v.windows_unlock_enabled());
+        assert!(Vault::open_windows(&d).is_err() && Vault::open(&d, "correct horse battery").is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Turning the lock off or on either works or changes nothing.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_lock_change_leaves_the_lock_as_it_was() {
+        let d = tmpdir("offfail");
+        let mut v = Vault::create(&d, "correct horse battery", FAST, false).unwrap();
+        // A folder where a temporary file goes makes writing it fail.
+        for block in [format!("{VAULT_FILE}.{DPAPI_SUFFIX}.tmp"), format!("{VAULT_FILE}.tmp")].map(|f| d.join(f)) {
+            fs::create_dir(&block).unwrap();
+            let e = format!("{:#}", v.set_lock_off(true).unwrap_err());
+            assert!(e.starts_with("The vault lock is still on: "), "{e}");
+            assert!(!v.lock_off() && !v.windows_unlock_enabled() && v.auto_lock_minutes() == 15 && v.lock_with_windows());
+            fs::remove_dir(&block).unwrap();
+        }
+        v.set_lock_off(true).unwrap();
+        fs::create_dir(d.join(format!("{VAULT_FILE}.tmp"))).unwrap();
+        let e = format!("{:#}", v.set_lock_off(false).unwrap_err());
+        assert!(e.starts_with("The vault lock is still off: "), "{e}");
+        assert!(v.lock_off() && Vault::open_windows(&d).is_ok_and(|v| v.lock_off()));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[cfg(windows)]
@@ -2300,3 +2397,7 @@ mod tests {
         assert_eq!(v.get_secret("session:a").as_deref(), Some("pw1"));
     }
 }
+
+#[cfg(test)]
+#[path = "vault_more_tests.rs"]
+mod more_tests;

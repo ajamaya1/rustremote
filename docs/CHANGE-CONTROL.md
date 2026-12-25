@@ -9,12 +9,12 @@ How a change gets into LabCommander, and where to look up what changed, when and
 3. **Recorded.** Every merge into `next` gets a line in [change-records.md](change-records.md): what, when, which commit, how it was tested, what was not tested, and how to undo it. User-visible changes also go into [CHANGELOG.md](../CHANGELOG.md) and the user guide in `wiki/`.
 4. **Checked for private details.** Before anything is pushed to GitHub, the new lines are searched for computer names, addresses, account IDs, keys and passwords. The repository is public and holds none of these.
 5. **Pushed.** `next` is pushed to GitHub after each tested batch, so the work can be picked up on any computer.
-6. **Released on purpose.** `main` only moves for a release:
-   - all tests pass on Windows and on the Mac, in release form,
-   - the dependency check finds no known vulnerabilities,
+6. **Released on purpose.** `main` only moves for a release, in this order:
+   - on `next`: all tests pass on Windows and on the Mac in release form, and the dependency check finds no known vulnerabilities,
    - the hand tests that only a person can do are ticked off, or listed as open in the release notes,
    - the owner approves the release pull request (`next` into `main`), which lists every change record since the last release,
-   - the release is tagged `vX.Y.Z`, and the files are signed. The updater only accepts files whose checksums carry that signature.
+   - `main` moves, and the release script builds and tests both versions again from exactly that commit before anything is posted (see [RELEASING.md](RELEASING.md)),
+   - the list of checksums is signed with the release key, and the release is tagged `vX.Y.Z`. The updater only installs a file whose checksum is in that signed list.
 7. **Built locally.** Builds, tests and releases run on the owner's own computers. There is no build service, on purpose.
 
 ## Undoing a change

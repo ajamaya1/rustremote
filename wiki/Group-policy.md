@@ -1,6 +1,6 @@
 # Group policy (for IT admins)
 
-The same rules work on Windows, Macs and [iPads](#ipad).
+Let a company set safety rules. The same rules work on Windows, Macs and [iPads](#ipad).
 
 ## Set up on Windows
 
@@ -17,14 +17,14 @@ Rules can be set for the computer or the user; the computer's rule wins.
 
 Only rules from a profile count. What a user sets with `defaults write` is ignored. The preference domain is `local.rustremote.app`.
 
-On both, users can't change the rules in the app. They take effect the next time RustRemote starts.
+On both, users can't change the rules in the app. They take effect the next time the app starts.
 
 ## Rules
 
 | Policy name | Name in the registry or profile | What it does |
 |---|---|---|
 | Longest time before the vault locks | `MaxAutoLockMinutes` | Caps auto-lock (1 to 1440 minutes) |
-| Turn off "Unlock with Windows" | `DisableWindowsUnlock` | The vault can't be opened that way; a saved key is deleted. On a Mac: "Unlock with this Mac's keychain". Passkeys such as Windows Hello or Touch ID still work |
+| Turn off "Unlock with Windows" | `DisableWindowsUnlock` | The vault can't be opened that way; a saved key is deleted. On a Mac: "Unlock with this Mac". Passkeys such as Windows Hello or Touch ID still work |
 | Lock the vault when Windows is locked | `RequireLockWithWindows` | Users can't turn this off. On a Mac: when the screen is locked |
 | Do not save passwords | `DisablePasswordSaving` | No new saved passwords, and ones saved earlier are no longer used; Windows 365 asks to sign in every time |
 | Require a valid certificate for RDP | `RequireValidRdpCertificate` | Self-signed PCs and extra FreeRDP arguments are refused |
@@ -60,7 +60,8 @@ The app reads the rules when it starts, when they change and when you come back 
 | `BlockLegacySsh` | Boolean | No SHA-1, no jump hosts |
 | `DisablePasswordSaving` | Boolean | No passwords or SSH keys are saved, and saved ones aren't used; importing leaves passwords out. Also stops saving a Tailscale key and using a saved one. Windows 365 (when the app has it) asks to sign in every time |
 | `RequireLockWithWindows` | Boolean | Nothing to do: the iPad app always locks when you leave it |
-| `DisableWindowsUnlock`, `DisableExport`, `DisableUpdateCheck` | Boolean | No effect: the iPad app has no unlock without a prompt, no export and no update check. Face ID and Touch ID still work |
+| `DisableExport` | Boolean | **Export** is off |
+| `DisableWindowsUnlock`, `DisableUpdateCheck` | Boolean | No effect: the iPad app has no unlock without a prompt and no update check. Face ID and Touch ID still work |
 
 A value of the wrong type counts as restricting: a Boolean rule is then on (the text `"false"` too), and `MaxAutoLockMinutes` is then 1 minute. Integers work for Boolean rules (0 is off). Names are case-sensitive; unknown names are ignored.
 
@@ -80,3 +81,7 @@ Example (the property list most systems accept):
     <true/>
 </dict>
 ```
+
+## If it doesn't work
+
+Restart the app: rules take effect at the next start. On a Mac, only rules from a profile count.

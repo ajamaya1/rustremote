@@ -1,6 +1,7 @@
 //! The connection-manager window.
 
 mod own_windows;
+mod quit;
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -138,6 +139,8 @@ pub struct App {
     active_tab: Option<usize>,
     /// Hide the manager panels and go full screen around the active tab.
     focus_mode: bool,
+    /// "Quit?" is on screen, because sessions are open.
+    asks_to_quit: bool,
     show_tree: bool,
     parent_hwnd: isize,
     tab_log: Option<usize>,
@@ -294,7 +297,7 @@ fn mod_key() -> &'static str {
 }
 
 const ONLY_WINDOWS: &str = "Windows only for now.";
-const MANAGED: &str = "Your organization's policy doesn't allow this.";
+use rustremote::policy::MANAGED;
 /// How much of a status fits beside the tabs, in characters.
 const SHORT: usize = 24;
 /// How long news stays on screen.
@@ -353,6 +356,7 @@ impl App {
         #[cfg(windows)]
         {
             app.own_title = crate::wintitle::install(app.parent_hwnd, &app.ctx);
+            crate::place::start(app.parent_hwnd);
         }
         #[cfg(target_os = "macos")]
         mac_app::start(cc);
@@ -390,6 +394,7 @@ impl App {
             tabs: Vec::new(),
             active_tab: None,
             focus_mode: false,
+            asks_to_quit: false,
             show_tree: true,
             parent_hwnd,
             tab_log: None,
@@ -1075,8 +1080,7 @@ impl App {
         }
         match self.updater.install() {
             Ok(()) => {
-                #[cfg(target_os = "macos")]
-                mac_app::closing_quits();
+                quit::for_sure();
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close)
             }
             Err(e) => self.error(format!("Update failed: {e:#}")),
@@ -1639,7 +1643,7 @@ impl App {
 
     /// Is something open that lies over the window's content?
     fn covered(&self, ctx: &egui::Context) -> bool {
-        self.prompt.is_some() || self.tab_log.is_some() || self.log_view.is_some() || self.menu_open || self.transfer.is_open() || self.folder_dialog.is_some() || ctx.memory(|m| m.any_popup_open())
+        self.asks_to_quit || self.prompt.is_some() || self.tab_log.is_some() || self.log_view.is_some() || self.menu_open || self.transfer.is_open() || self.folder_dialog.is_some() || ctx.memory(|m| m.any_popup_open())
     }
 
     fn home(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -2560,6 +2564,8 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(target_os = "macos")]
         mac_app::remember_window();
+        #[cfg(windows)]
+        crate::place::remember();
         if self.gate.is_unlocked() {
             self.autosave();
         }
@@ -2576,6 +2582,10 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         if !self.focus_mode {
             crate::macwindow::place_buttons(frame);
+        }
+        #[cfg(windows)]
+        if crate::place::follow(self.parent_hwnd, ctx.input(|i| i.viewport().fullscreen) == Some(true)) {
+            ctx.request_repaint();
         }
         self.draw(ctx, Some(frame));
     }
@@ -2626,6 +2636,8 @@ impl App {
         self.own_windows(ctx);
         #[cfg(target_os = "macos")]
         self.mac_frame(ctx);
+        #[cfg(not(target_os = "macos"))]
+        self.quit_asked(ctx);
         if !self.gate.is_unlocked() {
             // Keep native session windows (RDP) from covering the lock screen.
             for t in &mut self.tabs {
@@ -2639,11 +2651,13 @@ impl App {
             }
             self.gate.draw(ctx, !self.tabs.is_empty());
             #[cfg(windows)]
-            self.place_title(ctx, false);
+            self.place_title(ctx, self.asks_to_quit);
+            #[cfg(not(target_os = "macos"))]
+            self.quit_question(ctx);
             return;
         }
         let mut actions = Vec::new();
-        let asking = self.prompt.is_some() || self.folder_dialog.is_some() || self.transfer.is_open();
+        let asking = self.asks_to_quit || self.prompt.is_some() || self.folder_dialog.is_some() || self.transfer.is_open();
         let pressed = |m: egui::Modifiers, k: egui::Key| !asking && ctx.input_mut(|i| i.consume_key(m, k));
         if self.active_tab.is_none() {
             // Shortcuts on the Home screen (in a session, keys go to the computer).
@@ -2707,6 +2721,8 @@ impl App {
             ctx.request_repaint();
         }
         self.folder_window(ctx);
+        #[cfg(not(target_os = "macos"))]
+        self.quit_question(ctx);
         #[cfg(target_os = "macos")]
         self.mac_menu_state(ctx); // a session may have come to the front
         // The vault can lock while the window isn't being drawn.
