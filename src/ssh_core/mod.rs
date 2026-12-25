@@ -18,7 +18,7 @@ mod forward;
 pub mod known_hosts;
 mod login;
 mod screen;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "ios")))] // they run from tests/ssh.rs
 mod tests;
 
 use std::collections::VecDeque;
