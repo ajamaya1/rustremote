@@ -41,8 +41,9 @@ impl Wake {
 
 /// What the container hands each tab every frame.
 pub struct TabHost {
-    #[cfg_attr(not(windows), allow(dead_code))]
-    /// Win32 HWND of the window the tab is drawn in (for native child windows), 0 if unknown.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    /// Win32 HWND of the window the tab is drawn in, or the main window's NSView
+    /// on a Mac (for native child windows), 0 if unknown.
     pub parent_hwnd: isize,
     /// Physical pixels per egui point (for positioning native child windows).
     pub pixels_per_point: f32,

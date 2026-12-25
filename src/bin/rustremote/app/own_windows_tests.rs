@@ -215,7 +215,7 @@ fn windows_scenario() {
     take(&notes);
 
     // Locked: no picture, no name, and nothing typed gets through.
-    vault::lock();
+    vault::lock().unwrap();
     let text = d.window(id, Default::default(), typed("secret"));
     assert!(text.contains("RustRemote is locked") && !text.contains("Back to a tab"), "{text}");
     assert_eq!(take(&notes), ["hidden"]);
@@ -252,7 +252,7 @@ fn windows_scenario() {
         d.main();
         let id = d.only_window();
         if locked {
-            vault::lock();
+            vault::lock().unwrap();
         }
         d.window(id, ViewportInfo { events: vec![egui::ViewportEvent::Close], ..Default::default() }, vec![]);
         take(&notes);
@@ -352,9 +352,9 @@ fn what_stays_in_tabs() {
     let s = |protocol| Session { protocol, ..Session::default() };
     assert!(can_move(&s(Protocol::Vnc)) && can_move(&s(Protocol::Ssh)));
     assert_eq!(can_move(&s(Protocol::Rdp)), !cfg!(windows));
-    assert_eq!(can_move(&s(Protocol::CloudPc)), !cfg!(windows));
+    assert!(!can_move(&s(Protocol::CloudPc)));
     // The menu says so.
-    for (protocol, stays) in [(Protocol::Vnc, false), (Protocol::Rdp, cfg!(windows))] {
+    for (protocol, stays) in [(Protocol::Vnc, false), (Protocol::Rdp, cfg!(windows)), (Protocol::CloudPc, true)] {
         let inner = Box::new(FakeTab { notes: Default::default(), status: TabStatus::Connected });
         let t = OpenTab { session: s(protocol), inner, logged: "", saved_host: String::new() };
         let out = Context::default().run(Default::default(), |ctx| {
@@ -570,7 +570,7 @@ impl eframe::App for Real {
                 true
             },
             7 => has(&self.fast, "down ff52") && {
-                vault::lock();
+                vault::lock().unwrap();
                 true
             },
             8 => t > 0.7 && {

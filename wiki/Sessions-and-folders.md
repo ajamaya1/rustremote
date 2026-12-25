@@ -44,7 +44,7 @@ The dot shows the state: green = connected, yellow = connecting, orange = reconn
 
 Right-click a VNC or SSH tab (Mac: also RDP) → **Move to its own window**. It stays connected. **Back to a tab** in that window puts it back; closing the window disconnects. Windows come back at the same size and place until you quit RustRemote. When the vault locks, these windows hide their picture too.
 
-**Windows:** RDP and Windows 365 sessions stay in tabs. For RDP, see [Separate windows](RDP#separate-windows-windows-only).
+Windows 365 sessions stay in tabs. On Windows, RDP sessions do too: see [Separate windows](RDP#separate-windows-windows-only).
 
 ## Duplicate and delete
 

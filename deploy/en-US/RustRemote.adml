@@ -22,6 +22,8 @@
       <string id="BlockPublicVnc_Help">VNC does not encrypt the screen or keystrokes. If you enable this policy, VNC to public internet addresses is always refused. Changes apply the next time RustRemote starts.</string>
       <string id="DisableExport">Block exporting sessions and passwords</string>
       <string id="DisableExport_Help">If you enable this policy, users cannot export their sessions and passwords to a file in RustRemote. They can still copy the encrypted vault file itself. Changes apply the next time RustRemote starts.</string>
+      <string id="DisableUpdateCheck">Turn off update checks</string>
+      <string id="DisableUpdateCheck_Help">If you enable this policy, "Check for updates" is gone and RustRemote does not look for, download or install new versions. Install them yourself, for example with Intune, or users stay on an old version without security fixes. RustRemote 0.6.9 and earlier ignore this policy. Changes apply the next time RustRemote starts.</string>
       <string id="BlockLegacySsh">Block old SSH algorithms</string>
       <string id="BlockLegacySsh_Help">If you enable this policy, SSH sessions cannot use old SHA-1 based algorithms. Extra ssh arguments and jump hosts are refused too, because they could turn them back on. Changes apply the next time RustRemote starts.</string>
     </stringTable>

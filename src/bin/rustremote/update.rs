@@ -111,6 +111,13 @@ impl Updater {
     }
 
     pub fn check(&self, ctx: &egui::Context) {
+        self.check_under(ctx, rustremote::policy::get());
+    }
+
+    fn check_under(&self, ctx: &egui::Context, p: &rustremote::policy::Policies) {
+        if p.no_update_check {
+            return; // nothing is found, so nothing can be downloaded or installed
+        }
         if matches!(self.state(), State::Checking | State::Downloading(_)) {
             return;
         }
@@ -842,6 +849,15 @@ mod tests {
         let u = Updater::default();
         u.0.lock().unwrap().file = Some(Download { path: path.into(), hash: Sha256::digest(content).into(), version: "9.9.9".into() });
         u
+    }
+
+    #[test]
+    fn a_policy_turns_update_checks_off() {
+        let p = rustremote::policy::Policies::from(|n| (n == "DisableUpdateCheck").then_some(1));
+        let u = Updater::default();
+        u.check_under(&egui::Context::default(), &p);
+        assert_eq!(u.state(), State::Idle);
+        assert!(p.any());
     }
 
     #[test]

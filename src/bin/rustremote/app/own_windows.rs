@@ -25,9 +25,13 @@ const UNSEEN: Duration = Duration::from_millis(1500);
 /// Frames in which a new window is put where it was before.
 const PLACING: u8 = 10;
 
-/// Windows' own RDP and Windows 365 draw into child windows of the main one.
+/// Windows 365 and Windows' own RDP draw into child windows of the main one.
 pub(super) fn can_move(s: &Session) -> bool {
-    !cfg!(windows) || !matches!(s.protocol, Protocol::Rdp | Protocol::CloudPc)
+    match s.protocol {
+        Protocol::CloudPc => false,
+        Protocol::Rdp => !cfg!(windows),
+        Protocol::Vnc | Protocol::Ssh => true,
+    }
 }
 
 /// What the user asked for in a session's window; done by the main one.
@@ -150,7 +154,7 @@ pub(super) fn menu(ui: &mut egui::Ui, t: &OpenTab) -> bool {
         let can = can_move(&t.session);
         let r = ui.add_enabled(can, egui::Button::new("Move to its own window"));
         if !can {
-            ui.weak("On Windows, RDP and Windows 365\nsessions stay in tabs.");
+            ui.weak(if cfg!(windows) { "On Windows, RDP and Windows 365\nsessions stay in tabs." } else { "Windows 365 sessions stay in tabs." });
         }
         r.clicked()
     };
