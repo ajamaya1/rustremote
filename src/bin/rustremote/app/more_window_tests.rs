@@ -102,8 +102,8 @@ scenario!(renaming_a_folder_keeps_its_sessions_running, d, {
 scenario!(connect_all_opens_nothing_twice, d, {
     let a = d.open("a", Protocol::Vnc);
     let b = d.open("b", Protocol::Ssh);
-    for t in 0..2 {
-        d.app.store.sessions[t].group = "g".into();
+    for s in d.app.store.sessions.iter_mut().take(2) {
+        s.group = "g".into();
     }
     assert!(d.app.save_store());
     d.app.change_place(0);
