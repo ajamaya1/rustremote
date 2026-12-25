@@ -1,5 +1,6 @@
-//! Windows key -> X11 keysym mapping.
+//! X11 keysyms, and the mapping from the viewer window's keys to them.
 
+#[cfg(not(target_os = "ios"))]
 use minifb::Key;
 
 pub const SHIFT_L: u32 = 0xffe1;
@@ -11,6 +12,7 @@ pub const ALT_R: u32 = 0xffea;
 pub const SUPER_L: u32 = 0xffeb; // Command on the Mac
 pub const SUPER_R: u32 = 0xffec;
 
+#[cfg(not(target_os = "ios"))]
 pub fn is_modifier(k: Key) -> bool {
     matches!(
         k,
@@ -27,6 +29,7 @@ pub fn is_modifier(k: Key) -> bool {
 
 /// Modifier keysym. With `swap`, Windows Ctrl acts as Command and the Windows
 /// key acts as Control, so Ctrl+C / Ctrl+V / Ctrl+Tab behave like on a Mac.
+#[cfg(not(target_os = "ios"))]
 pub fn modifier_keysym(k: Key, swap: bool) -> Option<u32> {
     Some(match (k, swap) {
         (Key::LeftShift, _) => SHIFT_L,
@@ -48,6 +51,7 @@ pub fn modifier_keysym(k: Key, swap: bool) -> Option<u32> {
 /// Keys that produce text. Normally their characters arrive through the
 /// window's character callback (so Shift/layout are respected); this unshifted
 /// keysym is only used when Ctrl/Alt/Cmd is held, e.g. Cmd+C.
+#[cfg(not(target_os = "ios"))]
 pub fn printable_keysym(k: Key) -> Option<u32> {
     use Key::*;
     let c = match k {
@@ -74,6 +78,7 @@ pub fn printable_keysym(k: Key) -> Option<u32> {
 }
 
 /// Non-text keys: sent directly as press/release.
+#[cfg(not(target_os = "ios"))]
 pub fn special_keysym(k: Key) -> Option<u32> {
     use Key::*;
     Some(match k {

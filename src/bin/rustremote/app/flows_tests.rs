@@ -121,6 +121,7 @@ fn flows() {
         several_at_once(start(mac));
         dragging(start(mac));
         folders(start(mac));
+        ways_into_the_editor(start(mac));
         the_editor(start(mac));
         addresses(start(mac));
         logins(start(mac));
@@ -371,6 +372,38 @@ fn folders(mut s: Studio) {
     s.app.apply(Action::Move(vec![id], "Lab".into()));
     assert!(s.app.status.0.contains("login no longer applies"), "{}", s.app.status.0);
     assert!(s.app.store.login_of(s.saved("File server")).is_none());
+}
+
+/// Every way in, also while it is connected, and nothing typed is lost.
+fn ways_into_the_editor(mut s: Studio) {
+    let edits = |s: &Studio, name: &str| s.app.active_tab.is_none() && s.app.edit_session.as_ref().is_some_and(|e| e.name == name);
+    s.tap("Office PC");
+    assert!(edits(&s, "Office PC"));
+    s.open("Mac mini", TabStatus::Connected, None);
+    s.app.active_tab = Some(0);
+    s.menu("Mac mini"); // its tab
+    s.tap("Edit");
+    assert!(edits(&s, "Mac mini"));
+    // Back to the connection by one click, and to the editor from the list.
+    let row = s.row("Mac mini");
+    s.app.edit_session.as_mut().unwrap().notes = "typed".into();
+    s.tap_at(row, 1, NONE);
+    assert_eq!(s.front(), Some("Mac mini"));
+    s.wait(1.0);
+    s.click(row, PointerButton::Secondary);
+    s.wait(0.5);
+    s.tap("Edit");
+    assert!(edits(&s, "Mac mini"));
+    assert_eq!(s.app.edit_session.as_ref().unwrap().notes, "typed");
+    s.app.edit_session.as_mut().unwrap().notes = "typed more".into();
+    s.tap("Media PC");
+    assert!(edits(&s, "Media PC"));
+    assert_eq!(s.saved("Mac mini").notes, "typed more");
+    s.key(Key::Comma, Modifiers::COMMAND);
+    s.menu("Office PC");
+    s.tap("Edit");
+    assert!(edits(&s, "Office PC"));
+    assert_eq!(s.app.tabs.len(), 1, "the connection went on");
 }
 
 fn the_editor(mut s: Studio) {

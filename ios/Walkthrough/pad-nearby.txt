@@ -1,0 +1,28 @@
+wait|Make your vault
+tap|Master password
+type|walkthrough only
+tap|Same password again
+type|walkthrough only
+tap|Make vault
+wait|Not now
+tap|Not now
+wait|Den Mac
+sleep|1
+tap|Den Mac
+wait|Save in my list
+sleep|1
+tap|User name
+type|tester
+tap|Password
+type|test-only
+tap|Connect
+sleep|8
+shot|nearby-01-connected
+narrow|on
+sleep|2
+shot|nearby-02-narrow
+tap|Back
+sleep|3
+shot|nearby-03-narrow-list
+narrow|off
+sleep|1

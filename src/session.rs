@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::connect;
 use crate::hp;
 use crate::login::{Limit, Stop};
 use crate::net::{self, NetEvent, Shared};
 use crate::rfb::{self, FixedCredentials, ServerInfo};
 use crate::tuning::Quality;
-use crate::viewer;
 
 /// Re-establishes the connection (connect + handshake) after a drop.
 pub type Connector = Arc<dyn Fn() -> Result<(Link, ServerInfo)> + Send + Sync>;
@@ -69,9 +69,9 @@ pub fn connector(host: String, port: u16, username: String, password: String, qu
 pub fn connector_with(host: String, port: u16, username: String, password: String, quality: Quality, allow_public: bool, live: bool, allow_old_login: bool, stop: Stop) -> Connector {
     let password = zeroize::Zeroizing::new(password);
     Arc::new(move || {
-        let s = viewer::connect_within(&host, port, &Limit::new(stop.clone()))?;
+        let s = connect::connect_within(&host, port, &Limit::new(stop.clone()))?;
         let limit = Limit::new(stop.clone());
-        viewer::check_peer(&s, allow_public)?;
+        connect::check_peer(&s, allow_public)?;
         if live {
             anyhow::ensure!(!username.is_empty(), "{NEEDS_USER}");
             let make = hp::usable().map_err(|why| anyhow::anyhow!("live video {CANT_RUN}: {why}"))?;
