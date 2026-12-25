@@ -13,6 +13,10 @@ They are listed under **Credentials** on the left. Deleting one removes its pass
 
 To give one session its own login, leave **Credential** on **Enter below (this session only)**.
 
+## Use 1Password or KeePass
+
+A shared login can take its password from your password manager instead: see [Password managers](Password-managers).
+
 ## Saved passwords
 
 A saved password shows **Saved, type to replace**. **Forget** removes it. Passwords are only stored in [the vault](The-vault).

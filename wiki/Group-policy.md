@@ -27,6 +27,7 @@ On both, users can't change the rules in the app. They take effect the next time
 | Turn off "Unlock with Windows" | `DisableWindowsUnlock` | The vault can't be opened that way; a saved key is deleted. On a Mac: "Unlock with this Mac's keychain". Passkeys such as Windows Hello or Touch ID still work |
 | Lock the vault when Windows is locked | `RequireLockWithWindows` | Users can't turn this off. On a Mac: when the screen is locked |
 | Do not save passwords | `DisablePasswordSaving` | No new saved passwords, and ones saved earlier are no longer used; Windows 365 asks to sign in every time |
+| Turn off password managers and Fill login | `DisablePasswordManagers` | No 1Password or KeePass, and no saved login can be typed into a session. Linked logins ask for the password each time |
 | Require a valid certificate for RDP | `RequireValidRdpCertificate` | Self-signed PCs and extra FreeRDP arguments are refused |
 | Turn off clipboard sharing | `DisableClipboard` | For RDP and VNC (SSH copy still works) |
 | Block VNC to public internet addresses | `BlockPublicVnc` | Always refused |

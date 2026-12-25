@@ -106,6 +106,16 @@ fn creds(username: String, domain: String, mut l: Login) -> ResolvedCreds {
     ResolvedCreds { username, domain, password: std::mem::take(&mut *l.password) }
 }
 
+/// The buttons at the end of a box that has just become smaller: without this
+/// they would sit in the middle of the space that is left.
+fn last_line<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui(egui::vec2(ui.available_width(), 34.0), add).inner
+}
+
+fn last_button(ui: &mut egui::Ui, text: &str) -> bool {
+    last_line(ui, |ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| theme::button(ui, Kind::Normal, text).clicked()).inner)
+}
+
 /// The shortcut that opens the box, in any window of the app.
 pub(super) fn shortcut(ctx: &egui::Context) -> bool {
     ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))
@@ -268,7 +278,7 @@ impl App {
                 Err(e) => {
                     ui.label(e);
                     ui.add_space(8.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = theme::button(ui, Kind::Normal, "Close").clicked());
+                    close = last_button(ui, "Close");
                     return close || ui.input(|i| i.key_pressed(Key::Escape));
                 }
                 Ok(t) => match &mut b.stage {
@@ -278,7 +288,16 @@ impl App {
                         let all = [(Want::Password, "Password", "", true), (Want::User, "User name", "", true), (Want::Both, "Both", if both { "User name, Tab, password" } else { why }, both), (Want::Code, "One-time code", "", true)];
                         theme::choice(ui, "What to type", &mut b.want, &all, ui.available_width());
                         ui.add_space(2.0);
-                        let (picked, chosen) = b.chooser.show(ui, &b.own, &mut self.logins.managers);
+                        // Only those that have it.
+                        let want = b.want;
+                        let has = |o: &&Own| match want {
+                            Want::User => o.link.is_some() || !o.item.user.is_empty(),
+                            Want::Password => o.link.is_some() || o.key.is_some(),
+                            Want::Both => o.link.is_some() || (o.key.is_some() && !o.item.user.is_empty()),
+                            Want::Code => o.link.is_some(),
+                        };
+                        let own: Vec<Own> = b.own.iter().filter(has).cloned().collect();
+                        let (picked, chosen) = b.chooser.show(ui, &own, &mut self.logins.managers);
                         theme::check(ui, &mut b.enter, "Press Enter afterwards");
                         if !t.asks && b.want != Want::User {
                             theme::warn(ui, "This terminal doesn't seem to be asking for a login. What is typed may stay visible.");
@@ -288,14 +307,14 @@ impl App {
                         }
                         ui.add_space(8.0);
                         let yes = format!("Type the {}", what(b.want));
-                        let (yes, no) = theme::answers(ui, &yes, picked.is_some());
+                        let (yes, no) = last_line(ui, |ui| theme::answers(ui, &yes, picked.is_some()));
                         close = no;
                         go = picked.filter(|_| (yes || chosen) && here).map(|p| (p, t.way));
                     }
                     Stage::Fetching { fetch, .. } => {
                         fetch.show(&mut self.logins.managers, ui);
                         ui.add_space(8.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = theme::button(ui, Kind::Normal, "Cancel").clicked());
+                        close = last_button(ui, "Cancel");
                         close |= ui.input(|i| i.key_pressed(Key::Escape));
                     }
                     Stage::Ready { .. } => theme::working(ui, "Typing…"),
@@ -304,7 +323,7 @@ impl App {
                         // Not while Enter is still held from before.
                         let enter = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, .. })));
                         ui.add_space(8.0);
-                        let (yes, no) = theme::answers(ui, "Type it now", true);
+                        let (yes, no) = last_line(ui, |ui| theme::answers(ui, "Type it now", true));
                         close = no;
                         if (yes || enter) && here && !close {
                             if let Stage::Hold { fill, from, .. } = std::mem::replace(&mut b.stage, Stage::Choosing) {
@@ -427,7 +446,7 @@ impl App {
             ui.add_space(4.0);
             g.fetch.show(&mut self.logins.managers, ui);
             ui.add_space(8.0);
-            theme::answers(ui, "Type it instead", true)
+            last_line(ui, |ui| theme::answers(ui, "Type it instead", true))
         });
         if !cancel && !type_it {
             self.logins.getting = Some(g);
@@ -481,7 +500,7 @@ impl App {
             ui.add_space(4.0);
             let (picked, chosen) = p.chooser.show(ui, &[], &mut self.logins.managers);
             ui.add_space(8.0);
-            let (yes, cancel) = theme::answers(ui, "Use this one", picked.is_some());
+            let (yes, cancel) = last_line(ui, |ui| theme::answers(ui, "Use this one", picked.is_some()));
             (picked.filter(|_| yes || chosen), cancel)
         });
         match (take, &mut self.edit_cred) {
