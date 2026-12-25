@@ -107,6 +107,15 @@ js|innerWidth|375
 shot|365-09-narrow
 narrow|off
 sleep|2
+# The on-screen keyboard pushes the page up instead of covering it
+js|window.tall = innerHeight; 1
+touch|0.05|0.2|0.278|0.2|0.278
+sleep|2.5
+js|String(document.activeElement === $('text') && innerHeight < tall - 200) + ' ' + innerHeight + ' of ' + tall|true
+shot|365-08-keyboard
+hide
+sleep|1.5
+js|String(innerHeight === tall)|true
 # A real keyboard: A, C with Ctrl, Tab with Alt, F3 with Alt, Escape, W with Command (which
 # would close the app)
 js|keys.length = 0; document.body.focus(); 1
@@ -120,14 +129,6 @@ key|26|227
 sleep|1
 js|keys.join(' ')|KeyA ctrl+ControlLeft ctrl+KeyC alt+AltLeft alt+Tab alt+AltLeft alt+F3 Escape
 shot|365-10-keys
-# The on-screen keyboard pushes the page up instead of covering it
-js|window.tall = innerHeight; $('text').focus(); 1
-sleep|2
-js|innerHeight + ' of ' + tall
-js|String(document.activeElement === $('text'))|true
-shot|365-11-keyboard
-hide
-sleep|1
 # Away and back, and behind the lock: still the same page
 js|window.mark = 'still here'; 1
 away
@@ -157,7 +158,8 @@ sleep|1
 tap|Disconnect
 sleep|1.5
 # Kept, then forgotten
-tap|Stay signed in on this iPad
+touch|0.05|0.94|0.337|0.94|0.337
+wait|Kept by iPadOS
 sleep|1
 shot|365-13-kept
 tap|Connect
