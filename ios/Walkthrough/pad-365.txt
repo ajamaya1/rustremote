@@ -54,10 +54,7 @@ sleep|9
 js|$('shot').click(); 1
 wait|Files can't be sent
 sleep|9
-js|tries.share(); 1
-wait|Files can't be sent
-js|r.share|no: 
-sleep|9
+js|tries.share()|undefined,undefined
 # Camera, microphone, place
 js|tries.camera(); 1
 wait|The microphone and camera can't

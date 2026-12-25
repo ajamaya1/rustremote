@@ -36,7 +36,7 @@
     place: () => navigator.geolocation.getCurrentPosition(() => r.place = 'allowed', e => r.place = 'no: ' + e.code),
     passkey: () => note('passkey', navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: location.hostname, userVerification: 'required' } })),
     hasPasskeys: () => PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(y => r.hasPasskeys = String(y)),
-    share: () => note('share', navigator.share({ files: [new File(['x'], 'x.txt', { type: 'text/plain' })] })),
+    share: () => { const f = document.createElement('iframe'); document.body.append(f); return [typeof navigator.share, typeof f.contentWindow.navigator.share].join() },
     frame: src => { const f = document.createElement('iframe'); f.src = src; document.body.append(f) },
     popup: url => { window.p = window.open(url, 'signin', 'width=420,height=360'); r.popup = String(window.p && window.p.opener === window) },
     has: () => [typeof VideoDecoder, typeof WebAssembly, typeof AudioContext, typeof RTCPeerConnection, String(!!document.createElement('canvas').getContext('webgl2')), typeof navigator.serviceWorker].join()

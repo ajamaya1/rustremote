@@ -235,7 +235,7 @@ Open `RustRemote.app`. It isn't signed with an Apple developer certificate, so i
 
 An app for iPad, called **LabCommander**, is being tested. It isn't in the App Store yet, and there is no iPhone app. It needs iPadOS 17.5 or newer.
 
-- **VNC**, **RDP** and **SSH** work. Windows 365 doesn't yet.
+- **VNC**, **RDP**, **SSH** and **Windows 365** work. Windows 365 has the same limits as on a Mac.
 - It has its own vault, which Face ID or Touch ID can open. To bring your sessions over, choose Export on your computer, then **Settings → Import from your computer** on the iPad.
 - It works by touch, and with a keyboard, mouse or trackpad.
 

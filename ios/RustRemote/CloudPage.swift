@@ -120,6 +120,8 @@ final class CloudPage: NSObject {
         c.mediaTypesRequiringUserActionForPlayback = []
         c.allowsAirPlayForMediaPlayback = false
         c.allowsPictureInPictureMediaPlayback = false
+        // The share sheet has "Save to Files", and WebKit asks nobody before showing it.
+        c.userContentController.addUserScript(WKUserScript(source: "delete Navigator.prototype.share; delete Navigator.prototype.canShare", injectionTime: .atDocumentStart, forMainFrameOnly: false))
         view = WebView(c, self)
         goHome()
     }
@@ -325,8 +327,7 @@ struct WebArea: UIViewControllerRepresentable {
         }
 
         /// WebKit shows its choice of files or photos (before iPadOS 18.4, which
-        /// asks) and its share sheet from here. Told that they were cancelled,
-        /// the page goes on.
+        /// asks) from here. Told that they were cancelled, the page goes on.
         override func present(_ vc: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
             switch vc {
             case let p as UIDocumentPickerViewController:
@@ -338,9 +339,6 @@ struct WebArea: UIViewControllerRepresentable {
             case let p as PHPickerViewController:
                 page.refuse(RR_USES_FILES)
                 p.delegate?.picker(p, didFinishPicking: [])
-            case let a as UIActivityViewController:
-                page.refuse(RR_USES_FILES)
-                a.completionWithItemsHandler?(nil, false, nil, nil)
             default:
                 super.present(vc, animated: animated, completion: completion)
             }

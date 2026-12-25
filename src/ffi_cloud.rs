@@ -95,7 +95,8 @@ pub extern "C" fn rr_cloud_refusal(what: i32) -> RrBytes {
     let why = match what {
         RR_USES_CAMERA => cloud::NO_CAMERA,
         RR_USES_LOCATION => cloud::NO_LOCATION,
-        _ => cloud::NO_UPLOADS,
+        RR_USES_FILES => cloud::NO_UPLOADS,
+        _ => "",
     };
     quiet(|| say(why).into_bytes()).into()
 }
@@ -129,7 +130,7 @@ pub unsafe extern "C" fn rr_cloud_state(id: RrStr) -> RrReply {
 #[no_mangle]
 pub unsafe extern "C" fn rr_cloud_forget(id: RrStr) -> RrReply {
     reply(|| {
-        forget(&*text(id)?);
+        forget(&text(id)?);
         Ok(Value::Null)
     })
 }
