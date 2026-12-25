@@ -12,16 +12,33 @@ wait|No sessions yet
 shot|phone-03-empty
 tap|New session
 wait|Cancel
-tap|Name or address
-type|127.0.0.1
 tap|Mac mini
 type|Test Mac
+tap|Name or address
+type|127.0.0.1
 tap|More
 sleep|0.6
-names
 shot|phone-04-new-session
 tap|5900
+sleep|0.4
+delete|4
 type|5999
 sleep|0.5
-names
 shot|phone-05-port
+tap|Save
+sleep|1
+names
+shot|phone-06-saved
+tap|Connect
+wait|Remember
+sleep|0.6
+shot|phone-07-login
+tap|User name
+type|someone
+tap|Password
+type|test-login
+shot|phone-08-login-filled
+tap|Connect
+sleep|3
+names
+shot|phone-09-connected

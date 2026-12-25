@@ -211,10 +211,14 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         if (tries >= 100) return say(@"FAILED: still there");
         return after(0.1, ^{ run(lines, at, tries + 1); });
     }
-    if ([what isEqualToString:@"type"]) {
+    if ([what isEqualToString:@"type"] || [what isEqualToString:@"delete"]) {
         UIResponder *r = nil;
         for (UIWindow *x in windows().reverseObjectEnumerator) if ((r = first(x))) break;
         if (![r conformsToProtocol:@protocol(UIKeyInput)]) return say([NSString stringWithFormat:@"FAILED: nowhere to type (%@)", r]);
+        if ([what isEqualToString:@"delete"]) {
+            for (int i = 0; i < arg.intValue; i++) [(id<UIKeyInput>)r deleteBackward];
+            return next();
+        }
         for (NSUInteger i = 0; i < arg.length; i++) [(id<UIKeyInput>)r insertText:[arg substringWithRange:NSMakeRange(i, 1)]];
         return next();
     }
