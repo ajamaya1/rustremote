@@ -28,6 +28,7 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `prompt` | Console questions for `rustvnc`. |
 | `osc_cap` | Cuts off endless terminal window titles. |
 | `nearby` | Bonjour search for computers on the local network. |
+| `sync` | Sync between the owner's devices: items and merging (`book`, `desk`), encrypted store (`shelf`), list of devices (`roster`), connection (`wire`), threads (`service`), Tailscale list for an iPad (`network`). No screen code. |
 | `tailnet` | Which Tailscale computers are listed and how to connect; web API for the iPad. |
 | `policy`, `policy_mac` | Rules an administrator enforces (registry, or Mac profile). |
 | `mac_menu` | The Mac menu bar, Dock icon, closing and quitting. |
@@ -56,6 +57,7 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `audit` | The security log. |
 | `update` | Check for updates. |
 | `tailscale`, `nearby` | The two lists in the side panel. |
+| `sync_vault`, `sync_ui`, `announce` | Sync: the link to the vault, Settings > Your devices, and the Bonjour announcement while a code is shown. |
 | `theme`, `fonts` | Every colour and size; the system font. |
 | `mac_app`, `macwindow` | The Mac menu and window behaviour. |
 | `wintitle`, `wincursor`, `winsec` | Tabs in the Windows title bar; the remote pointer as a real cursor; permissions and system paths. |

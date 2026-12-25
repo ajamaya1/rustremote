@@ -1,4 +1,3 @@
-<!-- pending: branch sync -->
 # Your devices (sync)
 
 Have the same sessions and logins on all your computers. They send changes straight to each other over [Tailscale](Tailscale), encrypted. No account is needed.
@@ -18,12 +17,19 @@ Have the same sessions and logins on all your computers. They send changes strai
 
 Only type the code on your own device. Whoever has it gets all your sessions and passwords.
 
-SSH key files, extra command options, screen sizes and app settings stay on each device.
+Your sessions, logins, passwords and folders are carried over. Each computer keeps its own master password. SSH key files, extra command options, screen sizes, passkeys, lock settings, trusted certificates and app settings stay on each device.
+
+## Good to know
+
+- The app must be open. A computer that is always on (such as a Mac mini) passes changes on to the others, also while its vault is locked. They appear there once you unlock it.
+- If the same session was changed on two computers, the later change counts. The other one is under **Bring something back**.
+- Every computer has a full copy. If you lose all of them at once, everything is gone: keep an [export](Import-and-export) somewhere safe.
+- While a code is shown, the computer tells your local network its name and Tailscale address, so that a new device can find it. The code itself is never sent.
 
 ## Manage
 
 - **Sync now** sends changes right away. **Turn off** stops it; what you have stays.
-- **Remove** a device you lost, then change the passwords it had.
+- **Remove** a device you lost. It gets nothing new, but keeps what it had: change those passwords.
 - **Bring something back**: items deleted in the last 30 days, earlier versions, or everything as it was on a day.
 
 A company rule against saving passwords or exporting also blocks this.
