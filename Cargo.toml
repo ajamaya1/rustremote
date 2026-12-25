@@ -42,7 +42,11 @@ vt100 = "0.18.1"
 sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
-ed25519-dalek = { version = "3", default-features = false }
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+# Sync between the owner's devices (src/sync): Noise connections, and the code
+# typed when a device is added.
+snow = { version = "0.10", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
+spake2 = "0.4"
 
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }

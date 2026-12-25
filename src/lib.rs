@@ -11,6 +11,7 @@ pub mod osc_cap;
 pub mod prompt;
 pub mod rfb;
 pub mod session;
+pub mod sync;
 pub mod tailnet;
 pub mod tuning;
 pub mod pace;
