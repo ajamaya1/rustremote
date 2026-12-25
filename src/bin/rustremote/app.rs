@@ -2203,6 +2203,10 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(all(test, windows))]
+#[path = "speed_tests.rs"]
+mod speed_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

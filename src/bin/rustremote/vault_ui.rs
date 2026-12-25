@@ -178,6 +178,12 @@ impl VaultGate {
         Self { methods: vault::methods(&dir), recovering: false, how: if passkey::unavailable().is_none() { Unlock::Hello } else { Unlock::Password }, code: None, code_saved: false, offered: false, locked_at: Instant::now(), dir, mode, pw: String::new(), pw2: String::new(), error: None, pending: None, auto_tried: false, focus_pending: true, last_activity: Instant::now(), last_seen: SystemTime::now(), show_pw: false, fails: 0, wait_until: Instant::now() }
     }
 
+    /// For measurements, with a vault that is already open.
+    #[cfg(all(test, windows))]
+    pub fn already_unlocked(&mut self) {
+        self.mode = Mode::Unlocked;
+    }
+
     #[cfg(all(test, windows))]
     pub fn pick_no_lock(&mut self) {
         self.how = Unlock::Never;
