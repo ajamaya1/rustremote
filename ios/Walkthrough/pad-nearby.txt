@@ -11,7 +11,7 @@ sleep|1
 tap|Den Mac
 wait|Save in my list
 sleep|1
-tap|User name
+tap|Username
 type|tester
 tap|Password
 type|test-only

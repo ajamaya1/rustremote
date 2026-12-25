@@ -49,7 +49,7 @@ final class Connection: SessionLink {
     let terminal: TerminalScreen?
 
     @ObservationIgnored private let feed: Feed
-    @ObservationIgnored private let screen: UInt64
+    @ObservationIgnored let screen: UInt64
     @ObservationIgnored private var isClosed = false
     /// What was sent for each held key, so that letting go matches.
     @ObservationIgnored private var held: [HIDKey: UInt32] = [:]
@@ -71,6 +71,7 @@ final class Connection: SessionLink {
         do {
             var fields: [String: Any] = session.isSaved ? ["id": session.id] : session.fields
             fields["view"] = Self.room
+            if let with = session.with { fields["with"] = with }
             let json = Core.json(fields)
             let open = { (name: RrStr, pw: RrStr) in
                 Core.with(json) { rr_screen_open($0, name, pw, remember, Feed.wake, context.toOpaque()) }

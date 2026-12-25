@@ -27,7 +27,7 @@ tap|Save
 sleep|1.5
 tap|Connect
 wait|Remember
-tap|User name
+tap|Username
 type|someone
 tap|Password
 type|test-only

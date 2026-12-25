@@ -15,9 +15,9 @@ tap|Name or address
 type|127.0.0.1
 hide
 sleep|0.6
-tap|Type
+tap|Protocol
 sleep|1
-tap|Windows (RDP)
+tap|RDP
 sleep|1
 tap|Folder
 sleep|1
@@ -58,7 +58,7 @@ sleep|1.5
 tap|Settings
 sleep|1.5
 shot|import-07-settings
-tap|New login
+tap|New credential
 sleep|1
 shot|import-08-new-login
 tap|Cancel

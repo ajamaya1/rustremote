@@ -1588,6 +1588,7 @@ pub unsafe extern "C" fn rr_host_is_private(host: RrStr) -> bool {
 /// The editor and its commands.
 #[path = "ffi_editor.rs"]
 mod editor;
+pub use editor::rr_editor;
 
 #[cfg(test)]
 #[path = "ffi_tests.rs"]

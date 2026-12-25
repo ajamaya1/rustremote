@@ -27,7 +27,8 @@ struct Home: View {
             // All the room for the other computer's screen.
             withAnimation { columns = shown ? .detailOnly : .all }
         }
-        .sheet(item: $model.question) { LoginSheet(question: $0) }
+        .sheet(item: $model.question, onDismiss: model.connectQueued) { LoginSheet(question: $0) }
+        .commandSheets()
         .alert(Device.appName, isPresented: .init(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? "") }
@@ -42,6 +43,7 @@ struct SessionList: View {
     @Environment(Model.self) private var model
     @Environment(\.horizontalSizeClass) private var width
     @State private var search = ""
+    @State private var isSearching = false
     @AppStorage("closedFolders") private var closed = ""
     @State private var isAdding = false
     @State private var isInSettings = false
@@ -101,7 +103,9 @@ struct SessionList: View {
                 } else {
                     Section(isExpanded: isShown(folder.name)) { ForEach(folder.sessions, content: row) } header: {
                         Text(folder.name).font(.footnote.weight(.medium)).foregroundStyle(Look.ink3).textCase(nil)
-                            .contextMenu { Button("Rename folder") { (newName, renaming) = (folder.name, folder.name) } }
+                            .contextMenu {
+                                FolderMenu(name: folder.name, sessions: model.sessions.filter { $0.group == folder.name }) { (newName, renaming) = (folder.name, folder.name) }
+                            }
                     }
                 }
             }
@@ -115,7 +119,7 @@ struct SessionList: View {
                                 }
                             }
                         }
-                    } header: { header("Nearby") }
+                    } header: { header("On this network") }
                 }
                 if search.trimmed.isEmpty || !found.isEmpty {
                     Section(isExpanded: isShown(Session.found)) {
@@ -171,14 +175,16 @@ struct SessionList: View {
                 try? await Task.sleep(for: .seconds(30))
             }
         }
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        .searchable(text: $search, isPresented: $isSearching, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        .background { ListShortcuts(search: { isSearching = true }, settings: { isInSettings = true }) }
         .navigationTitle("Sessions")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Settings", systemImage: "gearshape") { isInSettings = true }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Quick connect", systemImage: "bolt") { model.ask = .quickConnect }.keyboardShortcut("k")
                 Button("New session", systemImage: "plus") { isAdding = true }.keyboardShortcut("n")
             }
         }
@@ -191,7 +197,7 @@ struct SessionList: View {
         } content: { SettingsView(signsIn: $signsInNext) }
         .sheet(item: $saving) { NewSession($0) }
         .deleteQuestion($deleting)
-        .alert("Rename folder", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+        .alert("Rename", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Rename") { if let from = renaming { model.renameFolder(from, to: newName) } }
             Button("Cancel", role: .cancel) {}
@@ -240,13 +246,7 @@ struct SessionList: View {
         // Beside the list there is room to choose first. In a narrow
         // window a tap opens the session at once: nothing to tap twice.
         .modifier(DoubleTap(isOn: width == .regular) { model.toggle(s) })
-        .contextMenu {
-            Button(connection == nil ? "Connect" : "Disconnect", systemImage: connection == nil ? "play" : "stop") { model.toggle(s) }
-            if s.isSaved {
-                Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(s) }
-                Button("Delete", systemImage: "trash", role: .destructive) { deleting = s }
-            }
-        }
+        .contextMenu { SessionMenu(session: s, deleting: $deleting) }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if s.isSaved { Button("Delete") { deleting = s }.tint(Look.red) }
         }
@@ -301,7 +301,7 @@ struct LoginSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(hint).foregroundStyle(Look.ink2)
-                    TextField("User name", text: $username).exact().softField()
+                    TextField("Username", text: $username).exact().softField()
                         .focused($focus, equals: 0).submitLabel(.next).onSubmit { focus = 1 }
                     SecureField("Password", text: $password).secret().softField()
                         .focused($focus, equals: 1).submitLabel(.go).onSubmit(connect)

@@ -48,7 +48,7 @@ tap|Done
 sleep|1
 tap|Connect
 wait|Remember
-tap|User name
+tap|Username
 type|someone
 tap|Password
 type|test-login

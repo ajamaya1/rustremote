@@ -24,8 +24,8 @@ enum Kind: String, Codable, CaseIterable {
 
     var name: String {
         switch self {
-        case .vnc: "Mac (VNC)"
-        case .rdp: "Windows (RDP)"
+        case .vnc: "VNC"
+        case .rdp: "RDP"
         case .ssh: "SSH"
         case .cloud: "Windows 365"
         }
@@ -59,6 +59,12 @@ struct Session: Decodable, Identifiable, Hashable {
         var strictCert = false
         var allowNoNla = false
         var gateway = ""
+        var network = "Auto"
+        var autoReconnect = true
+        var dynamicResolution = true
+        var width = 0
+        var height = 0
+        var ignoreCert = false
     }
     struct Ssh: Decodable, Hashable {
         /// A file on the user's computer: only to say that it isn't here.
@@ -67,6 +73,10 @@ struct Session: Decodable, Identifiable, Hashable {
         var tmuxSession = ""
         var autoReconnect = true
         var legacyAlgorithms = false
+        var forwards = ""
+        var remoteCommand = ""
+        var keepalive = true
+        var compression = false
     }
     var id = ""
     var name = ""
@@ -76,37 +86,44 @@ struct Session: Decodable, Identifiable, Hashable {
     var port = Kind.vnc.port
     var credentialId: String?
     var username = ""
+    var domain = ""
     var notes = ""
     var vnc = Vnc()
     var rdp = Rdp()
     var ssh = Ssh()
     var hasPassword = false
     var hasKey = false
+    /// "Connect with": another shared login, while this connection is open.
+    var with: String?
 
     var title: String { name.isEmpty ? host : name }
     /// How the ids of computers start that Tailscale found and nobody saved.
     static let found = "tailscale:"
     /// And of those on the same Wi-Fi.
     static let nearby = "nearby:"
-    var isSaved: Bool { !id.isEmpty && !id.hasPrefix(Self.found) && !id.hasPrefix(Self.nearby) }
+    /// And of those typed into Quick connect.
+    static let quick = "quick:"
+    var isSaved: Bool { !id.isEmpty && !id.hasPrefix(Self.found) && !id.hasPrefix(Self.nearby) && !id.hasPrefix(Self.quick) }
 
     var json: String { Core.json(fields) }
 
     var fields: [String: Any] {
         var f: [String: Any] = [
             "name": name.trimmed.isEmpty ? host.trimmed : name.trimmed, "group": group.trimmed, "protocol": `protocol`.rawValue,
-            "host": host.trimmed, "port": port, "credential_id": credentialId ?? NSNull(), "username": username.trimmed, "notes": notes,
+            "host": host.trimmed, "port": port, "credential_id": credentialId ?? NSNull(), "username": username.trimmed, "domain": domain.trimmed, "notes": notes,
             "vnc": [
                 "view_only": vnc.viewOnly, "clipboard": vnc.clipboard, "allow_public": vnc.allowPublic,
                 "allow_old_login": vnc.allowOldLogin, "live": vnc.live, "quality": vnc.quality,
             ] as [String: Any],
             "rdp": [
                 "clipboard": rdp.clipboard, "sound": rdp.sound, "admin": rdp.admin, "strict_cert": rdp.strictCert,
-                "allow_no_nla": rdp.allowNoNla, "gateway": rdp.gateway.trimmed,
+                "allow_no_nla": rdp.allowNoNla, "gateway": rdp.gateway.trimmed, "network": rdp.network, "auto_reconnect": rdp.autoReconnect,
+                "dynamic_resolution": rdp.dynamicResolution, "width": rdp.width, "height": rdp.height, "ignore_cert": rdp.ignoreCert,
             ] as [String: Any],
             "ssh": [
                 "jump_host": ssh.jumpHost.trimmed, "tmux_session": ssh.tmuxSession.trimmed,
-                "auto_reconnect": ssh.autoReconnect, "legacy_algorithms": ssh.legacyAlgorithms,
+                "auto_reconnect": ssh.autoReconnect, "legacy_algorithms": ssh.legacyAlgorithms, "forwards": ssh.forwards,
+                "remote_command": ssh.remoteCommand, "keepalive": ssh.keepalive, "compression": ssh.compression,
             ] as [String: Any],
         ]
         if isSaved { f["id"] = id }
@@ -118,10 +135,11 @@ struct Login: Decodable, Identifiable, Hashable {
     var id = ""
     var name = ""
     var username = ""
+    var domain = ""
     var hasPassword = false
 
     var json: String {
-        var f: [String: Any] = ["name": name.trimmed, "username": username.trimmed]
+        var f: [String: Any] = ["name": name.trimmed, "username": username.trimmed, "domain": domain.trimmed]
         if !id.isEmpty { f["id"] = id }
         return Core.json(f)
     }
@@ -206,6 +224,12 @@ final class Model {
     /// Open connections, by session.
     private(set) var connections: [String: Connection] = [:]
     var selection: String?
+    /// What a command still needs from the person.
+    var ask: CommandAsk?
+    /// Waiting for "Connect all".
+    var queue: [String] = []
+    /// Shared logins chosen with "Connect with", by session.
+    var with: [String: String] = [:]
     var message: String?
     var question: LoginQuestion?
     /// Just made a vault: offer Face ID.
@@ -292,6 +316,8 @@ final class Model {
         nearby.stop()
         rr_vault_lock()
         (question, message, notice, offersPasskey) = (nil, nil, nil, false)
+        // "Connect all" must not carry on after the next unlock.
+        (ask, queue) = (nil, [])
         asksByItself = true
         isActive = false
         refresh()
@@ -312,7 +338,7 @@ final class Model {
 
     // MARK: Sessions
 
-    private func attempt(_ work: () throws -> Void) {
+    func attempt(_ work: () throws -> Void) {
         do { try work() } catch { message = error.shown }
         refresh()
     }
@@ -346,11 +372,12 @@ final class Model {
         attempt { try Core.take(Core.with(s.id) { rr_session_delete($0) }) }
     }
 
+    /// By the core, so that the copy has every setting and the saved password.
     func duplicate(_ s: Session) {
-        var new = s
-        new.id = ""
-        new.name = s.title + " copy"
-        if let id = save(new) { selection = id }
+        struct Copy: Decodable { var id: String }
+        var id: String?
+        attempt { id = try Core.decode(Copy.self, Core.take(Core.with(Core.json(["do": "duplicate", "id": s.id])) { rr_editor($0) })).id }
+        if let id { selection = id }
     }
 
     /// False if it wasn't saved; `message` says why.
@@ -439,6 +466,8 @@ final class Model {
             return
         }
         connections.removeValue(forKey: s.id)?.close()
+        var s = s
+        s.with = with[s.id]
         do {
             connections[s.id] = try Connection(s, username: username, password: password, remember: remember)
             selection = s.id
@@ -459,7 +488,10 @@ final class Model {
         question = LoginQuestion(session: s, username: shared?.username ?? s.username, canRemember: s.isSaved)
     }
 
-    func disconnect(_ id: String) { connections.removeValue(forKey: id)?.close() }
+    func disconnect(_ id: String) {
+        with[id] = nil
+        connections.removeValue(forKey: id)?.close()
+    }
 
     /// One tap on a computer nobody saved: to its screen, connected or not yet.
     func open(_ s: Session) {
