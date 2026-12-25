@@ -12,7 +12,6 @@
 #define LC_NODE_TIMED_OUT 4
 #define LC_NODE_UNREACHABLE 5  // or anything else that went wrong
 
-#pragma clang assume_nonnull begin
 #if __cplusplus
 extern "C" {
 #endif
@@ -26,8 +25,8 @@ void lc_node_stop(void);  // waits a moment
 //   {"seq": 5, "state": "Running", "url": "", "problem": "", "name": "...",
 //    "status": like "tailscale status --json", only while running}
 // See View in node.go. Give it back with lc_node_free.
-char *_Nullable lc_node_wait(uint64_t seen, int32_t milliseconds);
-void lc_node_free(char *_Nullable text);
+char *lc_node_wait(uint64_t seen, int32_t milliseconds);
+void lc_node_free(char *text);
 
 int32_t lc_node_sign_in(void);  // the page to sign in on comes with lc_node_wait
 int32_t lc_node_sign_out(int32_t milliseconds);  // waits; stop and delete the folder afterwards
@@ -44,5 +43,4 @@ int64_t lc_node_rtt(const char *host);
 #if __cplusplus
 }
 #endif
-#pragma clang assume_nonnull end
 #endif

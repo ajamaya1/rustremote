@@ -46,10 +46,10 @@ final class TailscaleDevice: NSObject {
     @ObservationIgnored private var time = UIBackgroundTaskIdentifier.invalid
 
     /// Starting, stopping and the like wait a moment, and must stay in order.
-    private static let queue = DispatchQueue(label: "tailscale", qos: .userInitiated)
-    private static let folder = URL.applicationSupportDirectory.appending(path: "Tailscale")
+    private nonisolated static let queue = DispatchQueue(label: "tailscale", qos: .userInitiated)
+    private nonisolated static let folder = URL.applicationSupportDirectory.appending(path: "Tailscale")
     /// There once somebody has signed in: otherwise the folder is a leftover.
-    private static let mark = folder.appending(path: "signed-in")
+    private nonisolated static let mark = folder.appending(path: "signed-in")
     private static let ownName = Device.appName.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) } + "-ipad"
 
     override init() {
@@ -111,7 +111,7 @@ final class TailscaleDevice: NSObject {
         self.paths = paths
     }
 
-    private static let way = OSAllocatedUnfairLock(initialState: "")
+    private nonisolated static let way = OSAllocatedUnfairLock(initialState: "")
 
     private func stop(then: @escaping @Sendable () -> Void = {}) {
         isRunning = false
