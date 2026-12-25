@@ -79,14 +79,16 @@ private func at(_ line: Int, _ column: Int) -> TerminalPosition { .init(line: li
         var s = TerminalScroll()
         s.linesAdded(5, lineHeight: 10, historyCount: 100)
         #expect(s.above == 0)
-        #expect(s.scroll(by: 34, lineHeight: 10, historyCount: 100))
+        let moved = s.scroll(by: 34, lineHeight: 10, historyCount: 100)
+        #expect(moved)
         s.linesAdded(2, lineHeight: 10, historyCount: 102)
         #expect(s.above == 54)
         s.settle(lineHeight: 10)
         #expect(s.above == 50)
         _ = s.scroll(by: 9999, lineHeight: 10, historyCount: 102)
         #expect(s.above == 1020)
-        #expect(!s.scroll(by: 1, lineHeight: 10, historyCount: 102))
+        let further = s.scroll(by: 1, lineHeight: 10, historyCount: 102)
+        #expect(!further)
     }
 
     @Test func coloursFollowTheUsualTable() {
