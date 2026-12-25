@@ -927,7 +927,10 @@ impl RdpTab {
             self.notice = Some(CAPS_LOCK);
             return;
         }
-        let Ok(keys) = crate::fill_keys::strokes(&fill, live.layout) else { return };
+        let Ok(keys) = crate::fill_keys::strokes(&fill, live.layout) else {
+            self.notice = Some("Nothing was typed: a character isn't on this keyboard layout.");
+            return;
+        };
         for (i, k) in keys.iter().enumerate() {
             match live.send_keys(k) {
                 Ok(()) => {}

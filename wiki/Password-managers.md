@@ -19,7 +19,7 @@ For a session in its own window, the box opens in the main window.
 |---|---|---|
 | VNC, live video | Yes | Only plain characters. A password with, for example, é is refused, because it could arrive wrong |
 | RDP on a Mac | Yes | Any character |
-| RDP on Windows | Yes | The other PC must use the same keyboard layout as yours. Characters your keyboard doesn't have are refused |
+| RDP on Windows | Yes | The other PC must use the same keyboard layout as yours. Characters your keyboard doesn't have are refused, and Caps Lock must be off |
 | SSH | Yes | User name and password one at a time |
 | Windows 365 | No | It's a web page from Microsoft: type the login there by hand |
 | Sessions in other programs' windows | No | Turn on **Tabs in this window** in Settings |
