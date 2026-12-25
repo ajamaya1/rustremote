@@ -25,16 +25,18 @@ Had an older version? The button says **Create vault and import**, and your sess
 2. Give it a **Name**.
 3. Pick the **Protocol**: RDP, VNC, SSH or Windows 365.
 4. Type the **Host** (name or IP address).
-5. Type the **Username** and **Password**. Leave the password empty to be asked each time.
+5. Type the **User name** and **Password**. Leave the password empty to be asked each time.
 6. Click **Save**.
 
 ## 3. Connect
 
-Click **Connect**, or double-click the session in the list. It opens in a tab. The **Home** tab takes you back.
+Click **Connect**, or double-click the session in the list. It opens in a tab. Double-click it again to disconnect. The **Home** tab takes you back.
 
 ## Quick connect
 
 To connect once, without saving:
+
+Type the address in the search box and press **Enter**. Or:
 
 1. Click the lightning bolt (**Quick connect**), or press **Ctrl+K** (Mac: **Cmd+K**).
 2. Pick RDP, VNC or SSH.

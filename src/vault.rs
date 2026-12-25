@@ -81,7 +81,7 @@ pub enum OpenError {
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OpenError::BadPassword => write!(f, "Wrong password (or the vault file has been modified)."),
+            OpenError::BadPassword => write!(f, "Wrong password. Check Caps Lock and the keyboard language, or type your recovery code. If it is right, the vault file was changed or damaged: use a backup."),
             OpenError::Corrupt(m) => write!(f, "The vault file is damaged: {m}."),
             OpenError::Io(m) => write!(f, "Could not read the vault: {m}"),
             OpenError::NeedsPasskey => write!(f, "This vault needs its passkey, or your password and the recovery code."),
@@ -854,6 +854,10 @@ impl Import {
             check(&mut s.id, session_key, &mut self.secrets);
             s.credential_id = s.credential_id.take().and_then(|c| moved.get(&c).cloned());
         }
+        for f in &mut self.store.folders {
+            f.credential_id = f.credential_id.take().and_then(|c| moved.get(&c).cloned());
+        }
+        self.store.recent.clear();
         old.values_mut().for_each(Zeroize::zeroize);
         self.store.settings = Default::default(); // it names programs to run
     }
@@ -909,6 +913,24 @@ impl Vault {
             done.sessions += 1;
             keys.push(session_key(&s.id));
         }
+        for f in &i.store.folders {
+            match self.store.folders.iter_mut().find(|x| x.name == f.name) {
+                // Its login is sent to the computers in it: never changed unasked.
+                Some(_) if !replace => {}
+                Some(x) => x.credential_id = f.credential_id.clone(),
+                None => self.store.folders.push(f.clone()),
+            }
+        }
+        // A session from the file never gets a login that is only here, just
+        // because the names of the folders are the same.
+        for s in i.store.sessions.iter().filter(|s| s.folder_login && keys.contains(&session_key(&s.id))) {
+            let theirs = i.store.login_of(s).map(|c| c.id.clone());
+            if self.store.folder_credential(&s.group).map(|c| c.id.clone()) != theirs {
+                if let Some(mine) = self.store.sessions.iter_mut().find(|x| x.id == s.id) {
+                    (mine.folder_login, mine.credential_id) = (false, theirs);
+                }
+            }
+        }
         if !rustremote::policy::get().no_saved_passwords {
             for k in keys {
                 if let Some(p) = i.secrets.get(&k) {
@@ -957,7 +979,7 @@ fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         let ent = CRYPT_INTEGER_BLOB { cbData: entropy.len() as u32, pbData: entropy.as_ptr() as *mut u8 };
         let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
         if CryptUnprotectData(&input, std::ptr::null_mut(), &ent, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) == 0 {
-            bail!("Windows could not unprotect the key (different user or PC?)");
+            bail!("Windows could not unprotect the key (different user or computer?)");
         }
         let v = Zeroizing::new(std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec());
         std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);

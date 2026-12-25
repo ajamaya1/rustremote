@@ -145,8 +145,17 @@ fn remembered_certificates() {
     remember_fingerprint(&f, "PC1", "CC").unwrap();
     assert_eq!(known_fingerprint(&f, "pc1").as_deref(), Some("CC"));
     assert_eq!(known_fingerprint(&f, "pc2").as_deref(), Some("BB"));
+
     assert_eq!(std::fs::read_to_string(&f).unwrap().lines().count(), 2);
     assert!(!std::fs::read_to_string(&f).unwrap().to_lowercase().contains("pc1"), "names are hidden");
+    assert!(forget_fingerprint(&f, "Pc1").unwrap() && !forget_fingerprint(&f, "pc1").unwrap());
+    assert_eq!((known_fingerprint(&f, "pc1"), known_fingerprint(&f, "pc2").as_deref()), (None, Some("BB")));
+    // The name it is remembered under is the one the connection uses.
+    let d = f.with_extension("d");
+    std::fs::create_dir_all(&d).unwrap();
+    remember_fingerprint(&d.join(KNOWN), "box.example.com:3390", "DD").unwrap();
+    assert!(!forget_certificate(&d, "box.example.com", 3389).unwrap() && forget_certificate(&d, "Box.example.com", 3390).unwrap());
+    std::fs::remove_dir_all(&d).unwrap();
     std::fs::remove_file(&f).unwrap();
 }
 

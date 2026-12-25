@@ -246,7 +246,7 @@ pub fn install(mtm: MainThreadMarker, view: &NSView, wake: impl Fn() + 'static) 
 
     let m = b.menu(&bar, "File");
     b.command(&m, "New Session", Command::NewSession, "n", CMD);
-    b.command(&m, "New Credential", Command::NewCredential, "n", CMD | SHIFT);
+    b.command(&m, "New Login", Command::NewCredential, "n", CMD | SHIFT);
     b.line(&m);
     b.command(&m, "Import…", Command::Import, "", CMD);
     b.command(&m, "Export…", Command::Export, "", CMD);

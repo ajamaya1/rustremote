@@ -276,12 +276,12 @@ fn windows_scenario() {
     }
     assert!(!take(&other).iter().any(|n| n.contains("disconnected")), "the other one goes on");
 
-    // Double-click in the list ends it, as with a tab.
+    // Disconnecting from the list ends it, as with a tab.
     let notes = d.open("mac3", Protocol::Vnc);
     d.app.change_place(1);
     d.main();
     let s = d.app.tabs[1].session.clone();
-    d.app.apply(super::super::Action::Toggle(s));
+    d.app.apply(super::super::Action::Disconnect(vec![s.id]));
     assert!(take(&notes).ends_with(&["disconnected".into(), "gone".into()]));
     d.main();
     assert!(d.windows.is_empty() && d.app.tabs.len() == 1);

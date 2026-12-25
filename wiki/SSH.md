@@ -7,7 +7,7 @@ It uses the SSH program on your computer. **Windows:** if it's missing, add **Op
 ## Connect
 
 1. **New session** → **SSH**.
-2. Type the host and username.
+2. Type the host and user name.
 3. Add a password or a **Key file**, or neither (type it in the terminal).
 4. Click **Connect**.
 5. The first time, check it's the right server, type `yes` and press Enter.
@@ -38,7 +38,7 @@ Scroll with the mouse wheel, or Shift+Page Up / Page Down.
 
 ## If it doesn't work
 
-- **Password refused:** right-click the tab → **Reconnect as…**.
+- **Password refused:** click **Reconnect** and type it again.
 - **"no matching key exchange method":** old gear. Turn on **Allow old, weak algorithms (SHA-1)**.
-- **The server's key has changed:** the app stops and tells you. It may have been reinstalled, or someone may be in between. Ask whoever runs it first.
+- **This computer's key has changed:** the app stops before your password is sent. It may have been reinstalled, or someone may answer in its place. Ask whoever runs it first. Then click **Reconnect** → **Forget the old key and connect**. If a jump host's key changed, this forgets that one too.
 - **The first try fails:** it only reconnects by itself after a working connection drops.

@@ -507,7 +507,7 @@ fn a_changed_key_is_refused_outright() {
     t.ends_with(Problem::HostKeyChanged);
     assert_eq!(t.asked, [], "there is nothing to say yes to");
     assert_eq!((srv.saw("password"), srv.saw("connection")), (0, 1));
-    assert!(t.screen().contains("the server's host key has changed"));
+    assert!(t.screen().contains("this computer's key has changed"));
     // Forgetting it on purpose makes it a new server.
     assert!(known_hosts::forget(&o.known_hosts, "127.0.0.1", srv.port).unwrap());
     let mut t = go(&o, trusting);
@@ -950,7 +950,7 @@ fn the_same_words_as_the_desktop() {
         assert!(desktop.contains(&p.message().replace('"', "\\\"")), "{p:?}");
     }
     // These two name what is different here.
-    assert!(desktop.contains(Problem::HostKeyChanged.message().split(" from the list").next().unwrap()));
+    assert!(desktop.contains(Problem::HostKeyChanged.message().split(" forget the old key").next().unwrap()));
     assert!(desktop.contains(Problem::Settings.message().split(" and the jump").next().unwrap()));
     for t in ["contains characters that aren't allowed there", "The port can't be 0", "ssh exited with code ", "gave up after {MAX_ATTEMPTS} attempts: ", "SSH ended (exit code ", "Connection failed or lost \\u{2013} reconnecting in {wait} s (attempt {attempt})"] {
         assert!(desktop.contains(t) && ours.contains(t), "{t}");

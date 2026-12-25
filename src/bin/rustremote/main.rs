@@ -11,6 +11,7 @@ mod cloudpc;
 #[cfg_attr(not(windows), path = "pty_unix.rs")]
 mod conpty;
 mod fonts;
+mod known;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
 #[cfg(target_os = "macos")]

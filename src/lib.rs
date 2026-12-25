@@ -6,6 +6,24 @@ extern crate self as rustremote;
 
 include!("name.rs");
 
+/// A connection that was stopped for safety, with the reason. Trying again
+/// won't change it, so a session doesn't.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Was it stopped for safety, also when the reason came through a stream?
+pub fn refused(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Refused>() || c.downcast_ref::<std::io::Error>().and_then(|e| e.get_ref()).is_some_and(|e| e.is::<Refused>()))
+}
+
 /// The question before quitting cuts off open sessions, as a title and a text.
 /// None: just quit.
 pub fn quit_question(open: usize) -> Option<(String, String)> {
@@ -54,6 +72,16 @@ pub mod winsec;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context;
+
+    #[test]
+    fn a_stop_for_safety_is_known_however_it_arrives() {
+        let stop = || Refused("stopped".into());
+        assert!(refused(&anyhow::Error::from(stop()).context("could not connect")));
+        let read: std::io::Result<()> = Err(std::io::Error::new(std::io::ErrorKind::InvalidData, stop()));
+        assert!(refused(&read.context("reading the answer").unwrap_err()));
+        assert!(!refused(&anyhow::anyhow!("the line dropped")));
+    }
 
     #[test]
     fn quitting_asks_only_with_open_sessions() {

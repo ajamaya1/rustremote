@@ -307,7 +307,7 @@ impl Own {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
             }
             if ended {
-                if theme::button(ui, Kind::Quiet, "Reconnect as…").on_hover_text("Type the username/password again").clicked() {
+                if theme::button(ui, Kind::Quiet, "Reconnect as…").on_hover_text("Type the user name and password again").clicked() {
                     self.ask = Some(Ask::ReconnectAs);
                 }
                 if ui.add(Button::new(Kind::Quiet, "Reconnect").icon(Icon::Sync)).clicked() {
@@ -429,7 +429,11 @@ impl App {
                 Some(_) if !self.gate.is_unlocked() => {}
                 Some(Ask::BackToTab) => self.back_to_tab(i),
                 Some(a) => {
-                    self.reconnect_tab(i, a == Ask::ReconnectAs);
+                    if a == Ask::ReconnectAs {
+                        self.reconnect_tab(i, true);
+                    } else {
+                        self.again(i);
+                    }
                     if self.prompt.is_some() {
                         self.raise_main(); // that is where it asks
                     }

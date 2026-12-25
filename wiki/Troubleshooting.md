@@ -33,7 +33,7 @@ See "This computer can't prove it is your Mac" in [Connecting to a Mac](Connecti
 
 ## Can't log in with RDP
 
-Try `.\user` for a local account, or your full email for a Microsoft account. Right-click the tab → **Reconnect as…**, and check **Show log** for the error code.
+Try `.\user` for a local account, or your full email for a Microsoft account. Click **Reconnect** to type the login again, and check **Show log** for the error code.
 
 ## Can't connect at all
 
