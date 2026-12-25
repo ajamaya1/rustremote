@@ -16,6 +16,7 @@ pub mod harden;
 pub mod hp;
 pub mod keys;
 pub mod login;
+pub mod mac_keys;
 #[cfg(target_os = "macos")]
 pub mod mac_menu;
 pub mod nearby;

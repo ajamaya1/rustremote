@@ -1095,6 +1095,8 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
         let v = &fields["view"];
         let view = View { width: number(v, "width"), height: number(v, "height"), scale: number(v, "scale"), cols: number(v, "cols") as u16, rows: number(v, "rows") as u16 };
         let typed = if username.data.is_null() && password.data.is_null() { None } else { Some(Login { username: text(username)?.to_string(), password: text(password)? }) };
+        // "Connect with": another shared login than the session's own, this once.
+        let with = fields["with"].as_str().map(str::to_string);
         let saved = vault::with(|v| v.store().sessions.iter().find(|s| s.id == id).cloned()).ok_or_else(locked)?;
         let is_saved = saved.is_some();
         let mut s = match saved {
@@ -1102,6 +1104,9 @@ pub unsafe extern "C" fn rr_screen_open(json: RrStr, username: RrStr, password: 
             // Never with a saved login: it isn't known whose computer this is.
             None => Session { credential_id: None, ..patched(&Session::default(), fields)? },
         };
+        if with.is_some() {
+            s.credential_id = with;
+        }
         s.host = s.host.trim().to_string();
         if s.protocol == Protocol::CloudPc {
             return Err(Fail(RR_NOT_YET, "Windows 365".into()));
@@ -1579,6 +1584,10 @@ pub extern "C" fn rr_screen_close(screen_id: u64) {
 pub unsafe extern "C" fn rr_host_is_private(host: RrStr) -> bool {
     quiet(|| text(host).ok().and_then(|h| h.trim().parse().ok()).is_none_or(connect::is_private))
 }
+
+/// The editor and its commands.
+#[path = "ffi_editor.rs"]
+mod editor;
 
 #[cfg(test)]
 #[path = "ffi_tests.rs"]

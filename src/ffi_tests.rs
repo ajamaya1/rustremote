@@ -548,7 +548,7 @@ fn a_private_key_is_kept_and_goes_with_its_session() {
 #[test]
 fn the_header_matches() {
     let header = include_str!("../ios/Core/rustremote.h");
-    let code = include_str!("ffi.rs");
+    let code = concat!(include_str!("ffi.rs"), include_str!("ffi_editor.rs"));
     let args = |t: &str| if t.trim().is_empty() || t.trim() == "void" { 0 } else { t.matches(',').count() + 1 };
     let calls = |t: &str, start: &str| -> std::collections::BTreeMap<String, usize> {
         t.split(start)
