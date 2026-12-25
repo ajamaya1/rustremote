@@ -107,17 +107,6 @@ js|innerWidth|375
 shot|365-09-narrow
 narrow|off
 sleep|2
-# The on-screen keyboard pushes the page up instead of covering it
-js|window.tall = innerHeight; 1
-touch|0.05|0.4|0.4|0.4|0.4
-sleep|2.5
-shot|365-08-keyboard
-js|String(document.activeElement === $('text'))|true
-js|String(document.activeElement === $('text') && innerHeight < tall - 200) + ' ' + innerHeight + ' of ' + tall|true
-shot|365-08-keyboard
-hide
-sleep|1.5
-js|String(innerHeight === tall)|true
 # A real keyboard: A, C with Ctrl, Tab with Alt, F3 with Alt, Escape, W with Command (which
 # would close the app)
 touch|0.05|0.4|0.57|0.4|0.57
@@ -133,6 +122,17 @@ key|26|227
 sleep|1
 js|keys.join(' ')|KeyA ctrl+ControlLeft ctrl+KeyC alt+AltLeft alt+Tab alt+AltLeft alt+F3 Escape
 shot|365-10-keys
+# The on-screen keyboard pushes the page up instead of covering it
+js|window.tall = innerHeight; 1
+touch|0.05|0.4|0.4|0.4|0.4
+sleep|2.5
+shot|365-08-keyboard
+js|String(document.activeElement === $('text'))|true
+js|String(document.activeElement === $('text') && innerHeight < tall - 200) + ' ' + innerHeight + ' of ' + tall|true
+shot|365-08-keyboard
+hide
+sleep|1.5
+js|String(innerHeight === tall)|true
 # Away and back, and behind the lock: still the same page
 js|window.mark = 'still here'; 1
 away

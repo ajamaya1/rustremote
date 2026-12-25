@@ -135,6 +135,16 @@ func (n *Net) Change(dns string, f func(*tailcfg.Node)) int {
 	return found
 }
 
+// Renew is what the real Tailscale does when somebody signs in again: the
+// device gets more time.
+func (n *Net) Renew(dns string) int {
+	return n.Change(dns, func(c *tailcfg.Node) {
+		if !c.KeyExpiry.IsZero() {
+			c.KeyExpiry = time.Now().Add(24 * time.Hour)
+		}
+	})
+}
+
 func (n *Net) Online(dns string, online bool) int {
 	return n.Change(dns, func(c *tailcfg.Node) { c.Online = &online })
 }

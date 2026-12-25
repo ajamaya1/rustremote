@@ -81,7 +81,9 @@ func main() {
 		log.Print(r.URL.Path, " ", name)
 		switch strings.TrimPrefix(r.URL.Path, "/test/") {
 		case "sign-in":
-			did(n.Control.CompleteAuth(r.URL.Query().Get("page")), w)
+			ok := n.Control.CompleteAuth(r.URL.Query().Get("page"))
+			n.Renew(ipad)
+			did(ok, w)
 		case "ask-approval":
 			n.Control.RequireMachineAuth = true
 			did(true, w)
