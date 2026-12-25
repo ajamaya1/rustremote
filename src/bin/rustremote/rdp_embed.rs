@@ -59,7 +59,7 @@ const ALT: ScanKey = (false, 0x38);
 const WIN: ScanKey = (true, 0x5b);
 
 /// The "Send keys" menu: the same names and order as on the Mac (rdp_iron.rs).
-const SEND_KEYS: [(&str, &[ScanKey]); 8] = [
+const SEND_KEYS: [(&str, &[ScanKey]); 9] = [
     ("Ctrl+Alt+Del", &[CTRL, ALT, (true, 0x53)]),
     ("Windows key", &[WIN]),
     ("Switch window (Alt+Tab)", &[ALT, (false, 0x0f)]),
@@ -68,6 +68,7 @@ const SEND_KEYS: [(&str, &[ScanKey]); 8] = [
     ("Lock (Win+L)", &[WIN, (false, 0x26)]),
     ("Task Manager (Ctrl+Shift+Esc)", &[CTRL, SHIFT, (false, 0x01)]),
     ("Screenshot (Win+Shift+S)", &[WIN, SHIFT, (false, 0x1f)]),
+    ("F11", &[(false, 0x57)]),
 ];
 
 /// How long picked keys may wait for the session to get the keyboard.
@@ -1074,9 +1075,8 @@ impl TabSession for RdpTab {
         let ctx = ui.ctx().clone();
         self.shared.lock().unwrap().ctx.get_or_insert_with(|| ctx.clone());
         let status = self.status();
-        let menu_open = self.toolbar(ui, &status);
-        let rect = ui.available_rect_before_wrap();
-        ui.allocate_rect(rect, egui::Sense::hover());
+        let menu_open = host.tools() && self.toolbar(ui, &status);
+        let rect = host.area(ui);
         let ppp = host.pixels_per_point.max(0.1);
         if let TabStatus::Closed(why) = &status {
             if let Some(l) = &mut self.live {
@@ -1448,7 +1448,7 @@ mod user_tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
             let raw = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, focused: true, ..Default::default() };
             let out = ctx.run(raw, |ctx| {
-                let host = TabHost { parent_hwnd: parent.0 as isize, pixels_per_point: 1.0 };
+                let host = TabHost { parent_hwnd: parent.0 as isize, pixels_per_point: 1.0, full: None };
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| tab.ui(ui, &host));
             });
             // Where each text was drawn.

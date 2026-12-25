@@ -566,7 +566,7 @@ impl RdpTab {
             }
             ui.menu_button("Send keys", |ui| {
                 const DEL: (bool, u8) = (true, 0x53);
-                let list: [(&str, &[(bool, u8)]); 8] = [
+                let list: [(&str, &[(bool, u8)]); 9] = [
                     ("Ctrl+Alt+Del", &[CTRL, ALT, DEL]),
                     ("Windows key", &[WIN]),
                     ("Switch window (Alt+Tab)", &[ALT, (false, 0x0f)]),
@@ -575,6 +575,7 @@ impl RdpTab {
                     ("Lock (Win+L)", &[WIN, (false, 0x26)]),
                     ("Task Manager (Ctrl+Shift+Esc)", &[CTRL, SHIFT, (false, 0x01)]),
                     ("Screenshot (Win+Shift+S)", &[WIN, SHIFT, (false, 0x1f)]),
+                    ("F11", &[(false, 0x57)]),
                 ];
                 for (label, keys) in list {
                     if theme::menu_item(ui, label) {

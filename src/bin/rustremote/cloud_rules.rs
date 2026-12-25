@@ -45,6 +45,51 @@ pub fn new_window(url: &str, sized: bool) -> NewWindow {
     }
 }
 
+// What the bar says when a page wanted something it can't have.
+pub const NO_DOWNLOADS: &str = "A download was blocked: files can't be saved from this tab.";
+pub const NO_UPLOADS: &str = "Files can't be sent from this tab.";
+pub const NO_CAMERA: &str = "The microphone and camera can't be used in this tab.";
+pub const NOT_ENCRYPTED: &str = "Blocked a page that isn't encrypted (https).";
+pub const NOT_ENCRYPTED_WINDOW: &str = "Blocked a window that isn't encrypted (https).";
+
+/// Something a page asks permission for. On a Mac, WebKit only asks about the
+/// microphone and camera; the rest it refuses by itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Wish {
+    Camera,
+    Location,
+    Notifications,
+    /// Saving one file after another.
+    Downloads,
+    /// The page then asks before it reads what was copied here.
+    Clipboard,
+    /// Playing sound by itself: a Cloud PC does.
+    Sound,
+    Other,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Answer {
+    /// As in any browser.
+    Usual,
+    /// Blocked, and the bar says so if there is something to say.
+    No(Option<&'static str>),
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn answer(w: Wish) -> Answer {
+    match w {
+        Wish::Camera => Answer::No(Some(NO_CAMERA)),
+        Wish::Downloads => Answer::No(Some(NO_DOWNLOADS)),
+        Wish::Location => Answer::No(Some("Your location can't be used in this tab.")),
+        // Many pages ask for it by themselves: no news.
+        Wish::Notifications | Wish::Other => Answer::No(None),
+        Wish::Clipboard | Wish::Sound => Answer::Usual,
+    }
+}
+
 /// Is nothing kept (a private window)? Yes, unless the user chose otherwise
 /// and no company rule forbids it.
 pub fn private(s: &Session, p: &Policies) -> bool {
@@ -138,6 +183,13 @@ impl Page {
         self.ctx.request_repaint();
     }
 
+    /// Tells the user why something didn't happen.
+    pub fn say(&self, text: impl Into<String>) {
+        let text = text.into();
+        self.log(text.clone());
+        *self.notice.borrow_mut() = Some(text);
+    }
+
     pub fn fail(&self, why: String) {
         self.log(why.clone());
         if !matches!(*self.status.borrow(), TabStatus::Closed(_)) {
@@ -222,6 +274,14 @@ mod tests {
         }
         assert_eq!(new_window(HOME, false), NewWindow::ThisTab);
         assert_eq!(new_window("https://login.microsoftonline.com/", true), NewWindow::Popup);
+    }
+
+    #[test]
+    fn what_pages_may_use() {
+        for (w, news) in [(Wish::Camera, true), (Wish::Location, true), (Wish::Downloads, true), (Wish::Notifications, false), (Wish::Other, false)] {
+            assert!(matches!(answer(w), Answer::No(n) if n.is_some() == news), "{w:?}");
+        }
+        assert!([Wish::Clipboard, Wish::Sound].into_iter().all(|w| answer(w) == Answer::Usual));
     }
 
     #[test]

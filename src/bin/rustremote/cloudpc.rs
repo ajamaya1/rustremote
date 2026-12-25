@@ -4,7 +4,7 @@
 //! Edge (WebView2). Sign-in, MFA and company rules are Microsoft's own pages;
 //! RustRemote never sees the password.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -13,20 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{anyhow, Result};
 use eframe::egui;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler,
-};
+use webview2_com::{CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler};
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, RECT};
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CLIPCHILDREN};
 
-use crate::cloud_rules::{self as rules, allowed, host_of, new_window, profile_dir, Click, NewWindow, Page, HOME};
+use crate::cloud_rules::{self as rules, profile_dir, Click, Page, HOME};
 use crate::store::Session;
 use crate::tabs::{TabHost, TabSession, TabStatus};
+
+mod guard;
 
 /// Edge can always keep a sign-in.
 pub fn can_keep() -> bool {
@@ -89,7 +86,15 @@ fn take(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
 /// is borrowed while WebView2 is being called, as it may call straight back.
 struct Shared {
     page: Page,
+    env: RefCell<Option<ICoreWebView2Environment>>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
+    /// Nothing stays on this PC: a private window, as in Edge.
+    private: bool,
+    /// The app's window that the view lies in (0 until started).
+    parent: Cell<isize>,
+    popups: RefCell<Vec<guard::Popup>>,
+    /// Typing belongs to the page: it had the keyboard last, or was just opened.
+    wants_keyboard: Cell<bool>,
 }
 
 impl std::ops::Deref for Shared {
@@ -111,42 +116,44 @@ pub struct CloudTab {
     sh: Rc<Shared>,
     id: String,
     profile: PathBuf,
-    /// Nothing stays on this PC: a private window, as in Edge.
-    private: bool,
     windows_account: bool,
     started: bool,
     shown: bool,
     last: RECT,
-    /// The window the view lives in (null until started).
-    parent: HWND,
 }
 
 impl CloudTab {
     pub fn new(s: &Session, ctx: &egui::Context) -> Self {
         let private = rules::private(s, rustremote::policy::get());
-        let sh = Shared { page: Page::new(ctx), controller: RefCell::new(None) };
+        let sh = Shared {
+            page: Page::new(ctx),
+            env: RefCell::new(None),
+            controller: RefCell::new(None),
+            private,
+            parent: Cell::new(0),
+            popups: RefCell::default(),
+            wants_keyboard: Cell::new(true),
+        };
         Self {
             sh: Rc::new(sh),
             id: s.id.clone(),
             profile: profile_dir(&s.id),
-            private,
             windows_account: !private && s.cloud.windows_account,
             started: false,
             shown: true,
             last: RECT::default(),
-            parent: HWND::default(),
         }
     }
 
-    fn start(&mut self, parent: HWND, bounds: RECT) -> Result<()> {
-        if self.private {
+    fn start(&mut self, parent: HWND, bounds: RECT, url: &str) -> Result<()> {
+        if self.sh.private {
             let _ = std::fs::remove_dir_all(&self.profile); // left over from a kept sign-in
         }
         std::fs::create_dir_all(&self.profile)?;
         if let Some(web) = self.profile.parent() {
             crate::winsec::make_private(web);
         }
-        self.parent = parent;
+        self.sh.parent.set(parent.0 as isize);
         // SAFETY: a style change on our own window, then documented WebView2
         // calls on the thread that owns the window.
         unsafe {
@@ -155,10 +162,10 @@ impl CloudTab {
             let options = CoreWebView2EnvironmentOptions::default();
             options.set_allow_single_sign_on_using_os_primary_account(self.windows_account);
             let options: ICoreWebView2EnvironmentOptions = options.into();
-            let (sh, private) = (self.sh.clone(), self.private);
+            let (sh, url) = (self.sh.clone(), url.to_string());
             let done = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |hr, env| {
                 let r = hr.map_err(|e| anyhow!("{e}")).and_then(|()| env.ok_or_else(|| anyhow!("no environment")));
-                if let Err(e) = r.and_then(|env| make_view(&sh, &env, parent, bounds, private)) {
+                if let Err(e) = r.and_then(|env| make_view(&sh, &env, bounds, url.clone())) {
                     sh.fail(format!("Microsoft Edge WebView2 could not start: {e}"));
                 }
                 Ok(())
@@ -170,7 +177,7 @@ impl CloudTab {
 
     fn toolbar(&self, ui: &mut egui::Ui) {
         let view = self.sh.view();
-        let (Some(click), Some(v)) = (self.sh.toolbar(ui, view.is_some(), self.private), &view) else { return };
+        let (Some(click), Some(v)) = (self.sh.toolbar(ui, view.is_some(), self.sh.private), &view) else { return };
         // SAFETY: plain calls on a live object, on its own thread.
         let _ = unsafe {
             match click {
@@ -186,40 +193,66 @@ impl CloudTab {
             self.shown = on;
             self.sh.visible.set(on);
             if !on {
-                give_back_keyboard(self.parent);
+                give_back_keyboard(self.sh.parent.get());
+                self.sh.wants_keyboard.set(true); // when it is shown again
             }
             let c = self.sh.controller.borrow().clone();
             if let Some(c) = c {
                 // SAFETY: plain call on a live object.
                 let _ = unsafe { c.SetIsVisible(BOOL::from(on)) };
             }
+            self.sh.show_popups(on);
+        }
+    }
+
+    /// Who gets what is typed: the page, until the app around it is clicked or
+    /// one of its text boxes is in use. As in Remote Desktop tabs.
+    fn keyboard(&self, ctx: &egui::Context, c: &ICoreWebView2Controller) {
+        let (parent, wants) = (self.sh.parent.get(), &self.sh.wants_keyboard);
+        let clicked = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. })));
+        // Until the button is up, a text box may still be about to take over.
+        let pressing = ctx.input(|i| i.pointer.any_down());
+        if clicked {
+            give_back_keyboard(parent);
+            wants.set(false);
+        } else if has_keyboard(parent) {
+            wants.set(true);
+        } else if wants.get() && !pressing && ctx.memory(|m| m.focused().is_none()) && app_has_keyboard(parent) {
+            // SAFETY: plain call on a live object.
+            let _ = unsafe { c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
         }
     }
 }
 
-fn make_view(sh: &Rc<Shared>, env: &ICoreWebView2Environment, parent: HWND, bounds: RECT, private: bool) -> Result<()> {
+fn make_view(sh: &Rc<Shared>, env: &ICoreWebView2Environment, bounds: RECT, url: String) -> Result<()> {
     if sh.closed.get() {
         return Ok(());
     }
+    *sh.env.borrow_mut() = Some(env.clone());
     let s2 = sh.clone();
     let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, controller| {
         let r = hr.map_err(|e| anyhow!("{e}")).and_then(|()| controller.ok_or_else(|| anyhow!("no controller")));
-        if let Err(e) = r.and_then(|c| set_up(&s2, c, bounds)) {
+        if let Err(e) = r.and_then(|c| set_up(&s2, c, bounds, &url)) {
             s2.fail(format!("Microsoft Edge WebView2 could not start: {e}"));
         }
         Ok(())
     }));
+    make_controller(env, HWND(sh.parent.get() as *mut c_void), sh.private, &done)
+}
+
+/// A view in this window, with nothing kept if `private`.
+fn make_controller(env: &ICoreWebView2Environment, window: HWND, private: bool, done: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler) -> Result<()> {
     // SAFETY: documented WebView2 calls with live objects.
     unsafe {
         let env10: ICoreWebView2Environment10 = env.cast()?;
         let o = env10.CreateCoreWebView2ControllerOptions()?;
         o.SetIsInPrivateModeEnabled(BOOL::from(private))?;
-        env10.CreateCoreWebView2ControllerWithOptions(parent, &o, &done)?;
+        env10.CreateCoreWebView2ControllerWithOptions(window, &o, done)?;
     }
     Ok(())
 }
 
-fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<()> {
+fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT, url: &str) -> Result<()> {
     // SAFETY: documented WebView2 calls with live objects, all on the window's thread.
     unsafe {
         if sh.closed.get() {
@@ -227,104 +260,11 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
         }
         c.SetBounds(bounds)?;
         c.SetIsVisible(BOOL::from(sh.visible.get()))?; // hidden while starting
-        let v = c.CoreWebView2()?;
-        let s: ICoreWebView2Settings4 = v.Settings()?.cast()?;
-        s.SetAreDevToolsEnabled(false)?;
-        s.SetAreHostObjectsAllowed(false)?;
-        s.SetIsWebMessageEnabled(false)?;
-        s.SetIsStatusBarEnabled(false)?;
-        s.SetIsPasswordAutosaveEnabled(false)?;
-        s.SetIsGeneralAutofillEnabled(false)?;
-        // The callbacks hold the tab's state weakly: it owns the controller.
-        let mut token = EventRegistrationToken::default();
-        let w = Rc::downgrade(sh);
-        v.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                if let (Some(sh), Some(a)) = (w.upgrade(), args) {
-                    let url = take(|p| a.Uri(p));
-                    if !allowed(&url) {
-                        sh.log("blocked a page that isn't encrypted (https)");
-                        a.SetCancel(BOOL::from(true))?;
-                    }
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        let w = Rc::downgrade(sh);
-        v.add_SourceChanged(
-            &SourceChangedEventHandler::create(Box::new(move |view, _| {
-                if let (Some(sh), Some(v)) = (w.upgrade(), view) {
-                    let url = take(|p| v.Source(p));
-                    sh.moved_to(url);
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        let w = Rc::downgrade(sh);
-        v.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
-                if let (Some(sh), Some(a)) = (w.upgrade(), args) {
-                    let mut ok = BOOL::default();
-                    a.IsSuccess(&mut ok)?;
-                    if ok.as_bool() {
-                        sh.loaded();
-                    } else {
-                        let mut why = COREWEBVIEW2_WEB_ERROR_STATUS::default();
-                        a.WebErrorStatus(&mut why)?;
-                        sh.log(format!("the page did not load (error {})", why.0));
-                    }
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        let w = Rc::downgrade(sh);
-        v.add_NewWindowRequested(
-            &NewWindowRequestedEventHandler::create(Box::new(move |view, args| {
-                let (Some(sh), Some(v), Some(a)) = (w.upgrade(), view, args) else { return Ok(()) };
-                let url = take(|p| a.Uri(p));
-                let mut popup = BOOL::default();
-                if let Ok(f) = a.WindowFeatures() {
-                    f.HasSize(&mut popup)?;
-                }
-                match new_window(&url, popup.as_bool()) {
-                    NewWindow::Block => a.SetHandled(BOOL::from(true))?,
-                    NewWindow::ThisTab => {
-                        a.SetHandled(BOOL::from(true))?;
-                        sh.log(format!("opening {} in this tab", host_of(&url)));
-                        v.Navigate(&HSTRING::from(url))?;
-                    }
-                    NewWindow::Popup => {}
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        let w = Rc::downgrade(sh);
-        v.add_ProcessFailed(
-            &ProcessFailedEventHandler::create(Box::new(move |view, args| {
-                if let (Some(sh), Some(a)) = (w.upgrade(), args) {
-                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-                    a.ProcessFailedKind(&mut kind)?;
-                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
-                        sh.controller.borrow_mut().take();
-                        sh.fail("Microsoft Edge WebView2 ended unexpectedly".into());
-                    } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-                        sh.log("the page crashed; loading it again");
-                        if let Some(v) = view {
-                            v.Reload()?;
-                        }
-                    }
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
+        let v = guard::set_rules(sh, &c, true)?;
+        guard::app_keys(&c, sh.parent.get())?;
         *sh.controller.borrow_mut() = Some(c);
-        sh.log(format!("opening {HOME}"));
-        v.Navigate(&HSTRING::from(HOME))?;
+        sh.log(format!("opening {url}"));
+        v.Navigate(&HSTRING::from(url))?;
     }
     Ok(())
 }
@@ -332,17 +272,30 @@ fn set_up(sh: &Rc<Shared>, c: ICoreWebView2Controller, bounds: RECT) -> Result<(
 /// A hidden (or closed) web view keeps the keyboard if it had it, so typing,
 /// maybe a password, would go into the web page. The view's windows are the
 /// only ones inside ours that can have it while this tab is on screen.
-fn give_back_keyboard(parent: HWND) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
-    use windows_sys::Win32::UI::WindowsAndMessaging::IsChild;
-    let parent = parent.0 as isize;
-    // SAFETY: plain window calls; a null or stale handle is refused.
+fn give_back_keyboard(parent: isize) {
+    if has_keyboard(parent) {
+        // SAFETY: a plain call; a stale handle is refused.
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(parent) };
+    }
+}
+
+/// Does typing go to something inside this window?
+fn has_keyboard(parent: isize) -> bool {
+    use windows_sys::Win32::UI::{Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::IsChild};
+    // SAFETY: only compares window handles.
     unsafe {
         let f = GetFocus();
-        if parent != 0 && f != 0 && IsChild(parent, f) != 0 {
-            SetFocus(parent);
-        }
+        parent != 0 && f != 0 && IsChild(parent, f) != 0
     }
+}
+
+/// Is it the app's own window that has the keyboard (not another program's, or
+/// a sign-in window)?
+fn app_has_keyboard(parent: isize) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus};
+    // SAFETY: plain questions.
+    let (f, active) = unsafe { (GetFocus(), GetActiveWindow()) };
+    parent != 0 && (f == parent || (f == 0 && active == parent))
 }
 
 fn same(a: &RECT, b: &RECT) -> bool {
@@ -357,9 +310,10 @@ impl TabSession for CloudTab {
             ui.centered_and_justified(|ui| ui.label(msg));
             return;
         }
-        self.toolbar(ui);
-        let rect = ui.available_rect_before_wrap();
-        ui.allocate_rect(rect, egui::Sense::hover());
+        if host.tools() {
+            self.toolbar(ui);
+        }
+        let rect = host.area(ui);
         let px = |v: f32| (v * host.pixels_per_point).round() as i32;
         let bounds = RECT { left: px(rect.min.x), top: px(rect.min.y), right: px(rect.max.x), bottom: px(rect.max.y) };
         if !self.started && rules::is_wiping(&self.id) {
@@ -370,7 +324,7 @@ impl TabSession for CloudTab {
         if !self.started {
             self.started = true;
             self.last = bounds;
-            let r = if host.parent_hwnd == 0 { Err(anyhow!("the main window isn't available")) } else { self.start(HWND(host.parent_hwnd as *mut c_void), bounds) };
+            let r = if host.parent_hwnd == 0 { Err(anyhow!("the main window isn't available")) } else { self.start(HWND(host.parent_hwnd as *mut c_void), bounds, HOME) };
             if let Err(e) = r {
                 self.sh.fail(format!("{e:#}"));
             }
@@ -387,6 +341,8 @@ impl TabSession for CloudTab {
                     }
                 }
                 self.set_visible(true);
+                self.keyboard(ui.ctx(), &c);
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); // notice where the keyboard is
             }
             None => rules::waiting(ui, rect, "Opening Windows 365…"),
         }
@@ -405,8 +361,9 @@ impl TabSession for CloudTab {
         // Only if on screen: a hidden tab has done this already, and the
         // keyboard may now be in another tab's window.
         if self.shown {
-            give_back_keyboard(self.parent);
+            give_back_keyboard(self.sh.parent.get());
         }
+        self.sh.close_popups(|_| true);
         let c = self.sh.controller.borrow_mut().take();
         if let Some(c) = c {
             // SAFETY: closes our own view; the object isn't used afterwards.
@@ -431,6 +388,7 @@ impl Drop for CloudTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_rules::host_of;
     use crate::store;
     use std::time::{Duration, Instant};
     use windows::core::w;
@@ -450,7 +408,7 @@ mod tests {
             let (p, ch) = (parent.0 as isize, child.0 as isize);
             for close in [false, true] {
                 let mut tab = CloudTab::new(&s, &egui::Context::default());
-                tab.parent = parent;
+                tab.sh.parent.set(p);
                 SetFocus(ch);
                 assert_eq!(GetFocus(), ch);
                 if close {
@@ -500,12 +458,12 @@ mod tests {
         for keep in [false, true] {
             s.cloud.stay_signed_in = keep;
             let mut tab = CloudTab::new(&s, &egui::Context::default());
-            assert_eq!(tab.private, !keep);
+            assert_eq!(tab.sh.private, !keep);
             // SAFETY: a hidden window of our own, destroyed below.
             unsafe {
                 let _ = windows::Win32::System::Ole::OleInitialize(None);
                 let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 1100, 800, None, None, None, None).unwrap();
-                tab.start(parent, RECT { left: 0, top: 0, right: 1000, bottom: 700 }).unwrap();
+                tab.start(parent, RECT { left: 0, top: 0, right: 1000, bottom: 700 }, HOME).unwrap();
                 let t = Instant::now();
                 while host_of(&tab.sh.url.borrow()) != "login.microsoftonline.com" {
                     assert!(t.elapsed() < Duration::from_secs(60) && !matches!(tab.status(), TabStatus::Closed(_)), "{:?}", tab.log());
@@ -528,3 +486,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cloudpc/tests.rs"]
+mod pages;

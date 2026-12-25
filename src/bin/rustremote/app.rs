@@ -1,5 +1,6 @@
 //! The connection-manager window.
 
+mod full_screen;
 mod own_windows;
 
 use std::collections::{BTreeMap, HashMap};
@@ -138,6 +139,8 @@ pub struct App {
     active_tab: Option<usize>,
     /// Hide the manager panels and go full screen around the active tab.
     focus_mode: bool,
+    /// The bar at the top edge in full screen.
+    edge: full_screen::Edge,
     show_tree: bool,
     parent_hwnd: isize,
     tab_log: Option<usize>,
@@ -353,6 +356,7 @@ impl App {
         #[cfg(windows)]
         {
             app.own_title = crate::wintitle::install(app.parent_hwnd, &app.ctx);
+            crate::winkeys::watch(app.parent_hwnd, &app.ctx);
         }
         #[cfg(target_os = "macos")]
         mac_app::start(cc);
@@ -390,6 +394,7 @@ impl App {
             tabs: Vec::new(),
             active_tab: None,
             focus_mode: false,
+            edge: Default::default(),
             show_tree: true,
             parent_hwnd,
             tab_log: None,
@@ -686,8 +691,7 @@ impl App {
                             i
                         }
                         None => {
-                            // On Windows the option is for sessions in a window of their own.
-                            if cfg!(not(windows)) && s.protocol == Protocol::Rdp && s.rdp.fullscreen {
+                            if s.protocol == Protocol::Rdp && s.rdp.fullscreen {
                                 self.set_focus_mode(true);
                             }
                             self.tabs.push(tab);
@@ -868,6 +872,7 @@ impl App {
         let mut select: Option<Option<usize>> = None;
         let mut edit = None;
         let mut change_place = None;
+        let mut full = None;
         let gap = if theme::mac_skin() { 4.0 } else { 0.0 };
         let home = theme::tab_width(ui, "Home", false);
         let each = ((room - home - 8.0) / self.tabs.len().max(1) as f32 - gap).max(112.0);
@@ -895,6 +900,10 @@ impl App {
                         close = Some(i);
                     }
                     self.menu_open |= theme::menu(&r, |ui| {
+                        let here = self.focus_mode && self.active_tab == Some(i);
+                        if !own && theme::menu_item(ui, if here { "Exit full screen" } else { "Full screen" }) {
+                            full = Some((i, !here));
+                        }
                         if own_windows::menu(ui, t) {
                             change_place = Some(i);
                         }
@@ -925,6 +934,11 @@ impl App {
                 Some(i) => self.front(i),
                 None => self.active_tab = None,
             }
+        }
+        if let Some((i, on)) = full {
+            self.autosave();
+            self.front(i);
+            self.set_focus_mode(on);
         }
         if let Some(i) = change_place {
             self.change_place(i);
@@ -962,7 +976,7 @@ impl App {
                 end = ui.add(Button::new(kind, "Disconnect").icon(Icon::Power)).on_hover_text("End this connection").clicked();
             }
             let label = if self.focus_mode { "Exit full screen" } else { "Full screen" };
-            toggle = ui.add(Button::new(kind, label).icon(if self.focus_mode { Icon::Window } else { Icon::Full })).on_hover_text("Fill the screen with this session, or go back").clicked();
+            toggle = ui.add(Button::new(kind, label).icon(if self.focus_mode { Icon::Window } else { Icon::Full })).on_hover_text(if on_windows() { "Fill the screen with this session, or go back (F11)" } else { "Fill the screen with this session, or go back" }).clicked();
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if mac || self.focus_mode {
@@ -1556,6 +1570,7 @@ impl App {
 
     fn central(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let (t, mac) = (theme::of(ctx), theme::mac_skin());
+        let full = self.full(ctx);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.page)).show(ctx, |ui| {
             if !mac && !self.focus_mode && self.show_tree {
                 // A soft edge towards the list.
@@ -1563,7 +1578,9 @@ impl App {
                 ui.painter().line_segment([r.left_top(), r.left_bottom()], egui::Stroke::new(1.0_f32, t.line));
             }
             ui.spacing_mut().item_spacing.y = 0.0;
-            if self.focus_mode || (mac && !self.tabs.is_empty()) {
+            if full.is_some_and(|f| !f.bar) {
+                // The session has all of it.
+            } else if self.focus_mode || (mac && !self.tabs.is_empty()) {
                 let (fill, edge) = if mac { (t.page, egui::Margin { left: 8, right: 8, top: 2, bottom: 8 }) } else { (t.top, egui::Margin { left: 8, right: 8, top: 4, bottom: 0 }) };
                 egui::Frame::new().fill(fill).inner_margin(edge).show(ui, |ui| {
                     ui.set_height(32.0);
@@ -1597,7 +1614,7 @@ impl App {
                 let r = strip.response.rect;
                 ui.painter().line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0_f32, t.line));
             }
-            let host = TabHost { parent_hwnd: self.parent_hwnd, pixels_per_point: ctx.pixels_per_point() };
+            let host = TabHost { parent_hwnd: self.parent_hwnd, pixels_per_point: ctx.pixels_per_point(), full };
             let active = self.active_tab;
             for (i, t) in self.tabs.iter_mut().enumerate() {
                 if Some(i) != active {
@@ -1635,6 +1652,21 @@ impl App {
                 tab.inner.ui(ui, &host);
             }
         });
+    }
+
+    /// A question is on screen that has to be answered first.
+    fn asking(&self) -> bool {
+        self.prompt.is_some() || self.folder_dialog.is_some() || self.transfer.is_open()
+    }
+
+    /// From a session back to the Home screen, ready to search.
+    fn go_home(&mut self, ctx: &egui::Context) {
+        self.active_tab = None;
+        self.show_tree = true;
+        if self.focus_mode {
+            self.set_focus_mode(false);
+        }
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("session-search")));
     }
 
     /// Is something open that lies over the window's content?
@@ -2240,6 +2272,11 @@ impl App {
             });
         });
         theme::line(ui);
+        ui.add_enabled_ui(on_windows(), |ui| {
+            let about = if on_windows() { "Pictures, recordings and shared screens don't show the app's windows, yours included." } else { ONLY_WINDOWS };
+            theme::switch_row(ui, "Hide from screenshots and screen sharing", about, &mut self.edit_settings.hide_from_capture);
+        });
+        theme::line(ui);
         if look != self.look {
             self.look = look;
             look.apply(ui.ctx());
@@ -2620,6 +2657,14 @@ impl App {
         }
         self.menu_open = false;
         self.own_windows(ctx);
+        #[cfg(windows)]
+        {
+            self.app_keys(ctx);
+            if self.gate.is_unlocked() {
+                crate::wincover::leave_out(self.store.settings.hide_from_capture);
+            }
+            crate::wincover::set(self.parent_hwnd, !crate::vault::is_unlocked(), theme::of(ctx).locked);
+        }
         #[cfg(target_os = "macos")]
         self.mac_frame(ctx);
         if !self.gate.is_unlocked() {
@@ -2639,7 +2684,7 @@ impl App {
             return;
         }
         let mut actions = Vec::new();
-        let asking = self.prompt.is_some() || self.folder_dialog.is_some() || self.transfer.is_open();
+        let asking = self.asking();
         let pressed = |m: egui::Modifiers, k: egui::Key| !asking && ctx.input_mut(|i| i.consume_key(m, k));
         if self.active_tab.is_none() {
             // Shortcuts on the Home screen (in a session, keys go to the computer).
@@ -2655,12 +2700,7 @@ impl App {
             // The way back from a session that takes every key.
             let (m, k) = if cfg!(target_os = "macos") { (egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Escape) } else { (egui::Modifiers::CTRL | egui::Modifiers::ALT, egui::Key::Home) };
             if pressed(m, k) {
-                self.active_tab = None;
-                self.show_tree = true;
-                if self.focus_mode {
-                    self.set_focus_mode(false);
-                }
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("session-search")));
+                self.go_home(ctx);
             }
         }
         if !self.focus_mode {

@@ -1041,12 +1041,12 @@ impl Drop for VncTab {
 }
 
 impl TabSession for VncTab {
-    fn ui(&mut self, ui: &mut egui::Ui, _host: &TabHost) {
+    fn ui(&mut self, ui: &mut egui::Ui, host: &TabHost) {
         #[cfg(windows)]
         crate::wincursor::release(self.cursor_on); // until it turns out to be over the screen
         self.pump();
 
-        theme::tool_row(ui, |ui| {
+        let tools = |ui: &mut egui::Ui| {
             for (fill, name) in [(true, "Fit"), (false, "Actual size")] {
                 if theme::tool(ui, self.fill == fill, name).clicked() {
                     self.fill = fill;
@@ -1065,12 +1065,17 @@ impl TabSession for VncTab {
                     theme::small(ui, "Standard VNC").on_hover_text("This mode doesn't encrypt the screen or what you type. That is fine on your own network, and over Tailscale or a VPN, which encrypt everything.");
                 }
             }
-        });
+        };
+        if host.tools() {
+            theme::tool_row(ui, tools);
+        }
 
         if let Some(n) = self.speed.note.take() {
             self.push_log(n);
         }
-        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let rect = host.area(ui);
+        // Not a counted name: the buttons above come and go in full screen.
+        let resp = ui.interact(rect, ui.id().with("remote screen"), Sense::click_and_drag());
         ui.painter_at(rect).rect_filled(rect, 0.0, theme::REMOTE);
 
         let shared = match (&self.shared, &self.status) {
@@ -1203,8 +1208,8 @@ impl TabSession for VncTab {
                     if c.native.as_ref().is_none_or(|n| n.scale != scale * ppp) {
                         c.native = crate::wincursor::NativeCursor::new(&c.shape, scale * ppp);
                     }
-                    self.cursor_on = _host.parent_hwnd;
-                    c.native.as_ref().filter(|_| _host.parent_hwnd != 0).map(|n| n.show(_host.parent_hwnd)).is_some()
+                    self.cursor_on = host.parent_hwnd;
+                    c.native.as_ref().filter(|_| host.parent_hwnd != 0).map(|n| n.show(host.parent_hwnd)).is_some()
                 };
                 #[cfg(not(windows))]
                 let native = false;
@@ -1521,7 +1526,7 @@ mod tests {
             modifiers: m,
             ..Default::default()
         };
-        let host = TabHost { parent_hwnd: 0, pixels_per_point: 1.0 };
+        let host = TabHost { parent_hwnd: 0, pixels_per_point: 1.0, full: None };
         let _ = ctx.run(raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| tab.ui(ui, &host));
         });
@@ -1734,7 +1739,7 @@ mod live_window {
             }
         }
         fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-            let host = TabHost { parent_hwnd: self.hwnd, pixels_per_point: ctx.pixels_per_point() };
+            let host = TabHost { parent_hwnd: self.hwnd, pixels_per_point: ctx.pixels_per_point(), full: None };
             egui::CentralPanel::default().show(ctx, |ui| self.tab.ui(ui, &host));
             if std::env::var_os("RR_MOUSE").is_some() { ctx.request_repaint(); } // a mouse that never stops
             let Some(sh) = &self.tab.shared else { return };

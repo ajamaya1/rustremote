@@ -966,15 +966,14 @@ impl Drop for SshTab {
 }
 
 impl TabSession for SshTab {
-    fn ui(&mut self, ui: &mut egui::Ui, _host: &TabHost) {
+    fn ui(&mut self, ui: &mut egui::Ui, host: &TabHost) {
         self.sh.hidden.store(ui.input(|i| i.viewport().minimized) == Some(true), Ordering::SeqCst);
         let font = FontId::monospace(FONT_SIZE);
         let (cw, ch) = ui.fonts(|f| (f.glyph_width(&font, 'M').max(1.0), f.row_height(&font).max(1.0)));
         if let Some(n) = *lock(&self.sh.notice) {
             theme::bar(ui, |ui| theme::warn(ui, n));
         }
-        let rect = ui.available_rect_before_wrap();
-        ui.allocate_rect(rect, Sense::hover());
+        let rect = host.area(ui);
         let resp = ui.interact(rect, self.id, Sense::click_and_drag());
         let origin = rect.min + vec2(PAD, PAD);
 
@@ -1505,7 +1504,7 @@ pub mod term_speed {
         let size = vec2(1700.0, 950.0);
         let draw = |t: &mut SshTab| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
-            let host = TabHost { parent_hwnd: 0, pixels_per_point: 1.0 };
+            let host = TabHost { parent_hwnd: 0, pixels_per_point: 1.0, full: None };
             let out = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &host));
             });

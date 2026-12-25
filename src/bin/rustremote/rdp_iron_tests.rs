@@ -353,7 +353,7 @@ fn frame_at(ctx: &Context, window: egui::ViewportId, t: &mut RdpTab, events: Vec
         ..Default::default()
     };
     let _ = ctx.run(raw, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: ppp }));
+        egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: ppp, full: None }));
     });
 }
 

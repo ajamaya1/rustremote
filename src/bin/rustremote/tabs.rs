@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Context, ViewportId};
+use eframe::egui::{Context, Rect, Sense, Ui, Vec2, ViewportId};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabStatus {
@@ -109,6 +109,32 @@ pub struct TabHost {
     pub parent_hwnd: isize,
     /// Physical pixels per egui point (for positioning native child windows).
     pub pixels_per_point: f32,
+    /// Set in full screen where the bar at the top comes and goes.
+    pub full: Option<Full>,
+}
+
+/// The session fills the screen. While the bar is there the session only moves
+/// down, past the bottom edge: another size would change the remote screen.
+#[derive(Clone, Copy, Debug)]
+pub struct Full {
+    /// The whole screen, in points.
+    pub size: Vec2,
+    /// The bar is there now, and the session's own buttons belong below it.
+    pub bar: bool,
+}
+
+impl TabHost {
+    /// Show the session's own buttons above it?
+    pub fn tools(&self) -> bool {
+        self.full.is_none_or(|f| f.bar)
+    }
+
+    /// Takes the place of the session itself: what is left, or a whole screen.
+    pub fn area(&self, ui: &mut Ui) -> Rect {
+        let left = ui.available_rect_before_wrap();
+        ui.allocate_rect(left, Sense::hover());
+        self.full.map_or(left, |f| Rect::from_min_size(left.min, f.size))
+    }
 }
 
 pub trait TabSession {

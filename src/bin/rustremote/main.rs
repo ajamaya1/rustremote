@@ -34,7 +34,11 @@ mod vnc_tab;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod winrdp;
 #[cfg(windows)]
+mod wincover;
+#[cfg(windows)]
 mod wincursor;
+#[cfg(windows)]
+mod winkeys;
 #[cfg(windows)]
 mod wintitle;
 mod winsec;

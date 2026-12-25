@@ -70,6 +70,8 @@ struct Own {
     drawn: Instant,
     /// The look its title bar was last told about.
     look: Option<egui::ThemePreference>,
+    /// The bar at the top edge in full screen.
+    edge: super::full_screen::Edge,
     #[cfg(windows)]
     hwnd: isize,
 }
@@ -227,6 +229,8 @@ fn on_a_screen(_: &Place) -> bool {
 impl Drop for Own {
     fn drop(&mut self) {
         no_more_turns(self.id);
+        #[cfg(windows)]
+        crate::winkeys::forget(self.hwnd);
     }
 }
 
@@ -280,14 +284,16 @@ impl Own {
 
     /// Its Win32 handle, for the pointer shape. egui doesn't tell.
     #[cfg(windows)]
-    fn handle(&mut self, i: &ViewportInfo, ppp: f32) -> isize {
+    fn handle(&mut self, ctx: &egui::Context, i: &ViewportInfo) -> isize {
+        let ppp = ctx.pixels_per_point();
         if let (0, Some(inner), Some(title)) = (self.hwnd, i.inner_rect, &i.title) {
             self.hwnd = window_at((inner.min.to_vec2() * ppp).to_pos2(), inner.size() * ppp, title);
+            crate::winkeys::watch(self.hwnd, ctx);
         }
         self.hwnd
     }
     #[cfg(not(windows))]
-    fn handle(&mut self, _: &ViewportInfo, _: f32) -> isize {
+    fn handle(&mut self, _: &egui::Context, _: &ViewportInfo) -> isize {
         0
     }
 
@@ -375,10 +381,25 @@ pub(super) fn draw(ctx: &egui::Context, id: ViewportId) {
     theme::title_bar(ctx, &mut own.look);
     let t = theme::of(ctx);
     let Some(mut inner) = own.inner.take() else { return };
-    if crate::vault::is_unlocked() {
-        let host = TabHost { parent_hwnd: own.handle(&info, ctx.pixels_per_point()), pixels_per_point: ctx.pixels_per_point() };
+    let (window, unlocked) = (own.handle(ctx, &info), crate::vault::is_unlocked());
+    #[cfg(windows)]
+    crate::wincover::set(window, !unlocked, t.locked);
+    if unlocked {
+        let full = if info.fullscreen != Some(true) {
+            own.edge.end();
+            None
+        } else if theme::mac_skin() {
+            None // the bar stays
+        } else {
+            let running = matches!(inner.status(), TabStatus::Connected | TabStatus::Reconnecting(_));
+            Some(own.edge.full(ctx, window, 78.0, !running))
+        };
+        let host = TabHost { parent_hwnd: window, pixels_per_point: ctx.pixels_per_point(), full };
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.page)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            if !host.tools() {
+                return inner.ui(ui, &host);
+            }
             let (status, note) = (inner.status(), inner.note());
             let edge = egui::Margin { left: 16, right: 8, top: 4, bottom: 4 };
             egui::Frame::new().inner_margin(edge).show(ui, |ui| own.bar(ui, &status, note, info.fullscreen == Some(true)));
@@ -470,6 +491,23 @@ impl App {
         }
     }
 
+    /// The app's own keys, pressed in a session's window.
+    #[cfg(windows)]
+    pub(super) fn own_window_keys(&mut self, ctx: &egui::Context) {
+        use crate::winkeys::{take, AppKey};
+        for id in self.tabs.iter().filter_map(|t| t.inner.window()).collect::<Vec<_>>() {
+            let Some(window) = find(id).map(|o| o.borrow().hwnd) else { continue };
+            for k in take(window) {
+                let full = ctx.input_for(id, |i| i.viewport().fullscreen) == Some(true);
+                match k {
+                    AppKey::FullScreen if full || self.gate.is_unlocked() => ctx.send_viewport_cmd_to(id, ViewportCommand::Fullscreen(!full)),
+                    AppKey::Home => self.raise_main(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     fn raise(&self, id: ViewportId) {
         self.ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
         self.ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
@@ -521,6 +559,7 @@ impl App {
                 placing: PLACING,
                 drawn: Instant::now(),
                 look: None,
+                edge: Default::default(),
                 #[cfg(windows)]
                 hwnd: 0,
             }));

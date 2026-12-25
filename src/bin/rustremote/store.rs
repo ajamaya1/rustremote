@@ -277,11 +277,13 @@ pub struct Settings {
     pub rdp_args_via_stdin: bool,
     /// Open sessions as tabs inside the main window (false = separate windows).
     pub open_in_tabs: bool,
+    /// Leave the app's windows out of screenshots and shared screens (Windows).
+    pub hide_from_capture: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { rdp_engine: RdpEngine::Windows, freerdp_path: String::new(), rdp_args_via_stdin: true, open_in_tabs: true }
+        Self { rdp_engine: RdpEngine::Windows, freerdp_path: String::new(), rdp_args_via_stdin: true, open_in_tabs: true, hide_from_capture: false }
     }
 }
 
