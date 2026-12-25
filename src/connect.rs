@@ -7,6 +7,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 
 use crate::login::Limit;
+use crate::via;
 
 /// "host" -> 5900, "host:1" -> 5901, "host:5905" -> 5905, "host::5900" -> 5900,
 /// "[v6addr]:1" also accepted.
@@ -40,10 +41,18 @@ pub fn connect(host: &str, port: u16) -> Result<TcpStream> {
 /// `connect`, which ends when `limit` says so: a name can have any number of
 /// addresses that don't answer.
 pub fn connect_within(host: &str, port: u16, limit: &Limit) -> Result<TcpStream> {
-    let addrs: Vec<_> = (host, port)
-        .to_socket_addrs()
-        .with_context(|| format!("could not resolve {host}"))?
-        .collect();
+    // Through the Tailscale device inside the iPad app, where there is one.
+    let through = |any_name| {
+        let r = via::connect(host, port, limit.left().min(Duration::from_secs(30)), any_name)?;
+        Some(r.with_context(|| format!("could not connect to {host}:{port}")))
+    };
+    if let Some(r) = through(false) {
+        return r;
+    }
+    let addrs: Vec<_> = match (host, port).to_socket_addrs() {
+        Ok(a) => a.collect(),
+        Err(e) => return through(true).unwrap_or_else(|| Err(e).with_context(|| format!("could not resolve {host}"))),
+    };
     // Generous timeout: cellular links can take a while to wake up. Try each
     // address (IPv6/IPv4) in turn.
     let mut last_err = None;
@@ -75,6 +84,9 @@ pub fn connect_within(host: &str, port: u16, limit: &Limit) -> Result<TcpStream>
 /// user opted in for this session. Checked on the address actually reached,
 /// before any login is sent.
 pub fn check_peer(stream: &TcpStream, allow_public: bool) -> Result<()> {
+    if via::peer(stream).is_some() {
+        return Ok(()); // inside the Tailscale network, and encrypted there
+    }
     check_addresses(stream.peer_addr()?.ip(), stream.local_addr()?.ip(), allow_public)
 }
 
@@ -86,9 +98,10 @@ fn check_addresses(ip: std::net::IpAddr, local: std::net::IpAddr, allow_public: 
     // Tailscale when the connection actually leaves from a Tailscale address.
     if let Some(range) = tailscale_range(ip) {
         if tailscale_range(local) != Some(range) {
+            let fix = if cfg!(target_os = "ios") { "Sign in to Tailscale in the list" } else { "Turn Tailscale on" };
             return Err(anyhow!(
                 "security check: Tailscale is off. {ip} is a Tailscale address, but this connection would go over \
-                 the ordinary network, where someone else can answer for it. Turn Tailscale on. To override, turn \
+                 the ordinary network, where someone else can answer for it. {fix}. To override, turn \
                  on \"Allow unencrypted VNC over the internet\" for this session"
             ));
         }
@@ -106,7 +119,7 @@ fn check_addresses(ip: std::net::IpAddr, local: std::net::IpAddr, allow_public: 
 
 /// Which of Tailscale's two ranges an address is in: 100.64.0.0/10 or
 /// fd7a:115c:a1e0::/48.
-fn tailscale_range(ip: std::net::IpAddr) -> Option<u8> {
+pub(crate) fn tailscale_range(ip: std::net::IpAddr) -> Option<u8> {
     match ip.to_canonical() {
         std::net::IpAddr::V4(a) => {
             let [first, second, ..] = a.octets();
@@ -184,10 +197,17 @@ fn tune_socket(stream: &TcpStream) {
     }
 }
 
-/// The connection's current round trip, as measured by the system from the
-/// traffic itself.
-#[cfg(windows)]
+/// The connection's current round trip.
 pub fn link_rtt(s: &TcpStream) -> Option<Duration> {
+    match via::peer(s) {
+        Some(ip) => via::rtt(ip),
+        None => measured_rtt(s),
+    }
+}
+
+/// As measured by the system from the traffic itself.
+#[cfg(windows)]
+fn measured_rtt(s: &TcpStream) -> Option<Duration> {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{WSAIoctl, SIO_TCP_INFO, TCP_INFO_v0};
     // SAFETY: the call fills a plain-data struct of the size given.
@@ -199,7 +219,7 @@ pub fn link_rtt(s: &TcpStream) -> Option<Duration> {
     }
 }
 #[cfg(target_vendor = "apple")]
-pub fn link_rtt(s: &TcpStream) -> Option<Duration> {
+fn measured_rtt(s: &TcpStream) -> Option<Duration> {
     use std::os::fd::AsRawFd;
     const TCP_CONNECTION_INFO: libc::c_int = 0x106;
     // struct tcp_connection_info: 4 bytes, then 32-bit fields; the 11th is
@@ -211,7 +231,7 @@ pub fn link_rtt(s: &TcpStream) -> Option<Duration> {
     (r == 0 && len >= 48).then(|| Duration::from_millis(info[11] as u64))
 }
 #[cfg(not(any(windows, target_vendor = "apple")))]
-pub fn link_rtt(_: &TcpStream) -> Option<Duration> {
+fn measured_rtt(_: &TcpStream) -> Option<Duration> {
     None
 }
 

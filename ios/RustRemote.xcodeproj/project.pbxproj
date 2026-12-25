@@ -145,6 +145,7 @@
 			name = "Build the Rust core";
 			outputPaths = (
 				"$(OBJROOT)/core/$(PLATFORM_NAME)/librustremote.a",
+				"$(OBJROOT)/core/$(PLATFORM_NAME)/libtailnode.a",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -320,7 +321,7 @@
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(OBJROOT)/core/$(PLATFORM_NAME)";
-				OTHER_LDFLAGS = "-lrustremote -lz -framework AudioToolbox -framework AVFAudio -framework VideoToolbox -framework CoreMedia -framework CoreVideo";
+				OTHER_LDFLAGS = "-lrustremote -ltailnode -lz -lresolv -framework AudioToolbox -framework AVFAudio -framework VideoToolbox -framework CoreMedia -framework CoreVideo";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ajamaya.rustremote;
 				PRODUCT_NAME = RustRemote;
 				SUPPORTS_MACCATALYST = NO;
@@ -337,7 +338,7 @@
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(OBJROOT)/core/$(PLATFORM_NAME)";
-				OTHER_LDFLAGS = "-lrustremote -lz -framework AudioToolbox -framework AVFAudio -framework VideoToolbox -framework CoreMedia -framework CoreVideo";
+				OTHER_LDFLAGS = "-lrustremote -ltailnode -lz -lresolv -framework AudioToolbox -framework AVFAudio -framework VideoToolbox -framework CoreMedia -framework CoreVideo";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ajamaya.rustremote;
 				PRODUCT_NAME = RustRemote;
 				SUPPORTS_MACCATALYST = NO;

@@ -199,52 +199,31 @@ fn an_export_from_the_desktop_comes_in() {
     assert_eq!(take(rr_import_apply(n, false)).0, RR_ERROR, "locking forgets it");
 }
 
-extern "C" fn tailscale(seen: *mut c_void, url: RrStr, post: RrStr, bearer: RrStr, _: u32, answer: *mut c_void) -> u16 {
-    let seen = unsafe { &mut *seen.cast::<Vec<String>>() };
-    let t = |s: RrStr| String::from_utf8(unsafe { bytes(s) }.to_vec()).unwrap();
-    seen.push(format!("{} {} {}", t(url), t(post), t(bearer)));
-    let body = if post.data.is_null() {
-        r#"{"devices":[{"addresses":["100.64.0.1","fd7a:115c:a1e0::1"],"name":"phone.t.ts.net","hostname":"phone","os":"iOS","user":"me"},
-            {"addresses":["100.64.0.5"],"name":"studio.t.ts.net","hostname":"Studio","os":"macOS","user":"me","connectedToControl":true}]}"#
-    } else {
-        r#"{"access_token":"pass","expires_in":3600}"#
-    };
-    assert!(unsafe { rr_answer_add(answer, s(body)) });
-    200
+#[test]
+fn tailscale_computers_are_listed() {
+    let list = |t: &str| ok(unsafe { rr_tailnet_list(s(t)) });
+    let said = r#"{"seq":3,"state":"Running","url":"","problem":"","name":"ipad","status":{"BackendState":"Running","Self":{"UserID":1},"Peer":{
+        "a":{"HostName":"Studio","DNSName":"studio.t.ts.net.","OS":"macOS","TailscaleIPs":["100.64.0.5"],"Online":true,"UserID":1},
+        "b":{"HostName":"phone","DNSName":"phone.t.ts.net.","OS":"iOS","TailscaleIPs":["100.64.0.6"],"Online":true,"UserID":1},
+        "c":{"HostName":"b\u202eox\u0000\r\n","DNSName":"","OS":"windows","TailscaleIPs":["100.64.0.7"],"Online":false,"UserID":2}}}}"#;
+    let l = list(said);
+    let c = l.as_array().unwrap().iter().find(|c| c["host"] == "100.64.0.5").unwrap();
+    assert_eq!((&c["name"], &c["protocol"], &c["online"], &c["mine"]), (&json!("Studio"), &json!("Vnc"), &json!(true), &json!(true)));
+    let c = l.as_array().unwrap().iter().find(|c| c["host"] == "100.64.0.7").unwrap();
+    assert_eq!((&c["name"], &c["protocol"], &c["online"], &c["mine"]), (&json!("box"), &json!("Rdp"), &json!(false), &json!(false)));
+    assert_eq!(l.as_array().unwrap().len(), 2, "not the phone: {l}");
+    for t in ["", "{", "[]", r#"{"state":"NeedsLogin"}"#, r#"{"status":null}"#, r#"{"status":5}"#, r#"{"status":{"Peer":{"a":{"TailscaleIPs":["8.8.8.8"]}}}}"#] {
+        assert_eq!(list(t), json!([]), "{t}");
+    }
 }
 
 #[test]
-fn tailscale_computers_are_listed_and_forgotten() {
-    let _h = home();
-    create(MASTER, FAST).unwrap();
-    let mut seen: Vec<String> = Vec::new();
-    let mut ask = |by_hand| {
-        ok(unsafe { rr_tailnet_refresh(s(r#"["fd7a:115c:a1e0::1"]"#), by_hand, tailscale, (&raw mut seen).cast()) });
-        (ok(rr_tailnet_state()), seen.len())
-    };
-    assert_eq!(ask(true), (json!({ "has_key": false, "problem": null, "computers": [] }), 0));
-    assert!(take(unsafe { rr_tailnet_set_key(s("tskey-api-x-y")) }).1.contains("whole Tailscale network"));
-    ok(unsafe { rr_tailnet_set_key(s(" tskey-client-kFAKE-notreal\n")) });
-    let (state, asked) = ask(false);
-    assert_eq!(asked, 2, "a pass, then the list");
-    let c = &state["computers"][0];
-    assert_eq!((&c["name"], &c["host"], &c["protocol"], &c["online"], &c["mine"]), (&json!("Studio"), &json!("100.64.0.5"), &json!("Vnc"), &json!(true), &json!(true)));
-    assert!(!state.to_string().contains("tskey"));
-
-    // A computer that is also on the Wi-Fi, or saved, is there once.
-    let known = json!([c["known_as"][1], " Attic.local "]).to_string();
+fn a_computer_nearby_is_listed_once() {
+    let known = json!(["studio.t.ts.net", "studio", " Attic.local "]).to_string();
     let near = |name: &str, ip: &str| json!({ "name": name, "service": "_rfb._tcp", "host": format!("{name}.local."), "ips": [ip], "port": 5900 });
     let heard = json!([near("Studio", "10.0.0.5"), near("attic", "10.0.0.6"), near("Den", "10.0.0.7")]).to_string();
     let found = ok(unsafe { rr_nearby(s(&heard), s(&known)) });
     assert_eq!(found, json!([{ "name": "Den", "ip": "10.0.0.7", "host": "den.local", "ways": [{ "protocol": "Vnc", "port": 5900 }] }]));
-    assert_eq!(ask(false).1, 2, "still fresh");
-    rr_vault_lock();
-    assert_eq!(take(rr_tailnet_state()).0, RR_LOCKED);
-    ok(unsafe { rr_vault_open(s(MASTER), NONE) });
-    let state = ok(rr_tailnet_state());
-    assert_eq!((&state["has_key"], &state["computers"]), (&json!(true), &json!([])));
-    ok(unsafe { rr_tailnet_set_key(NONE) });
-    assert_eq!(ok(rr_tailnet_state())["has_key"], false);
 }
 
 // ---------------------------------------------------------- a made-up Mac ---

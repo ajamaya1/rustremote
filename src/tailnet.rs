@@ -124,6 +124,51 @@ pub fn shown(name: &str) -> String {
     out.into_iter().take(60).collect::<String>().trim_matches(|c: char| c.is_whitespace() || joiner(c)).to_string()
 }
 
+// ---------------------------------------------- "tailscale status --json"
+
+/// What the Tailscale program says, and the device inside the iPad app too.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Status {
+    #[serde(default)]
+    backend_state: String,
+    #[serde(default)]
+    peer: Option<std::collections::HashMap<String, Peer>>,
+    #[serde(rename = "Self", default)]
+    this: Peer,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct Peer {
+    host_name: String,
+    #[serde(rename = "DNSName")]
+    dns_name: String,
+    #[serde(rename = "OS")]
+    os: String,
+    #[serde(rename = "TailscaleIPs")]
+    ips: Option<Vec<IpAddr>>,
+    online: bool,
+    #[serde(rename = "UserID")]
+    user: u64,
+}
+
+/// The state in Tailscale's own words ("Running", "NeedsLogin" and others), and
+/// the computers. `None` if it makes no sense.
+pub fn status(json: &[u8]) -> Option<(String, Vec<Computer>)> {
+    let s: Status = serde_json::from_slice(json).ok()?;
+    let me = s.this.user;
+    let facts = s.peer.unwrap_or_default().into_values().map(|p| Facts {
+        host_name: p.host_name,
+        dns_name: p.dns_name,
+        os: p.os,
+        ips: p.ips.unwrap_or_default(),
+        online: p.online,
+        mine: me != 0 && p.user == me,
+    });
+    Some((s.backend_state, computers(facts)))
+}
+
 // ---------------------------------------------------------------- web API
 
 /// The only two addresses ever asked.

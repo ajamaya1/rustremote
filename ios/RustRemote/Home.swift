@@ -74,7 +74,7 @@ struct SessionList: View {
     }
 
     /// Nothing at all yet: the list makes room for a first step.
-    private var isNew: Bool { model.sessions.isEmpty && !model.tailnet.hasKey && model.nearby.computers.isEmpty }
+    private var isNew: Bool { model.sessions.isEmpty && !model.tailnet.isLinked && model.nearby.computers.isEmpty }
 
     /// Folder names stay on this device only as long as they are closed ones,
     /// and as numbers: the list itself is secret.
@@ -140,7 +140,7 @@ struct SessionList: View {
         }
         // The chosen row's colour: soft grey, not the app's accent.
         .tint(Look.selected)
-        .refreshable { model.askTailscale(byHand: true) }
+        .refreshable { model.tailscale.wake() }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .background(Look.side)
@@ -149,7 +149,7 @@ struct SessionList: View {
                 VStack(spacing: 14) {
                     Text("No sessions yet").foregroundStyle(Look.ink2)
                     Button("New session") { isAdding = true }.buttonStyle(MainButton())
-                    Button("Sign in to Tailscale", action: model.signInToTailscale).foregroundStyle(Look.accentInk).frame(minHeight: 44)
+                    TailscaleSignIn().frame(minHeight: 44)
                 }
             } else if !search.trimmed.isEmpty, folders.isEmpty, found.isEmpty, nearby.isEmpty {
                 Text("Nothing found").foregroundStyle(Look.ink3)
@@ -168,13 +168,6 @@ struct SessionList: View {
         .onChange(of: model.offersPasskey) { _, asks in if !asks { model.nearby.start() } }
         .onAppear { if !model.offersPasskey { model.nearby.start() } }
         .onDisappear { model.nearby.stop() }
-        .task {
-            // The core decides whether it is time to.
-            while !Task.isCancelled {
-                model.askTailscale()
-                try? await Task.sleep(for: .seconds(30))
-            }
-        }
         .searchable(text: $search, isPresented: $isSearching, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
         .background { ListShortcuts(search: { isSearching = true }, settings: { isInSettings = true }) }
         .navigationTitle("Sessions")

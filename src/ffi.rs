@@ -25,8 +25,9 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::net::Shared;
 use crate::remote::{self, Login, Mods, Press, Remote, Shape, Tell, View};
 use crate::store::{Credential, Protocol, Session, Store};
-use crate::tailnet::{self, Tailnet};
+use crate::tailnet;
 use crate::vault::{self, Import, KdfParams, OpenError, Vault};
+use crate::via::{self, RrNode};
 use crate::{audit, connect, hp, login, passkey, policy, rfb, secrets, session, store, unlock};
 
 // ------------------------------------------------------------- replies ---
@@ -331,8 +332,6 @@ pub extern "C" fn rr_vault_lock() {
             was_open
         };
         lock(&IMPORTS).clear();
-        *lock(&TAILNET) = None;
-        *lock(&LISTED) = Value::Null;
         if was_open {
             audit::log("vault.locked", "reason=app");
         }
@@ -647,113 +646,31 @@ pub extern "C" fn rr_import_close(id: u64) {
 
 // ----------------------------------------------------------- Tailscale ---
 
-/// The last list. None: nothing asked yet, or being asked right now for the
-/// first time.
-static TAILNET: Mutex<Option<Tailnet>> = Mutex::new(None);
-/// What the app sees while a new list is on its way.
-static LISTED: Mutex<Value> = Mutex::new(Value::Null);
-static ASKING: Mutex<()> = Mutex::new(());
-/// Goes up when the key changes, so that an answer for the old one is dropped.
-static KEYS: AtomicU64 = AtomicU64::new(0);
-
-/// Sends one request and returns the HTTP status, or 0 for no answer. `post`
-/// is null for a GET, `bearer` is null without one. The body goes to
-/// `rr_answer_add`, during the call only. See `tailnet::Web` for the rules.
-pub type RrWeb = extern "C" fn(context: *mut c_void, url: RrStr, post: RrStr, bearer: RrStr, timeout_seconds: u32, answer: *mut c_void) -> u16;
-
-struct AppWeb(RrWeb, *mut c_void);
-
-impl tailnet::Web for AppWeb {
-    fn send(&mut self, r: &tailnet::Request, answer: &mut tailnet::Answer) -> Option<u16> {
-        let some = |b: Option<&[u8]>| b.map_or(RrStr { data: std::ptr::null(), len: 0 }, |b| RrStr { data: b.as_ptr(), len: b.len() });
-        let status = (self.0)(
-            self.1,
-            some(Some(r.url.as_bytes())),
-            some(r.post),
-            some(r.bearer.map(str::as_bytes)),
-            r.timeout.as_secs() as u32,
-            std::ptr::from_mut(answer).cast(),
-        );
-        Some(status).filter(|s| *s != 0)
-    }
-}
-
-/// A part of the answer to an `RrWeb` request. False: stop, it is too big.
+/// Connects to Tailscale computers through the device inside the app, or no
+/// longer (null). `always`: also when the Tailscale app is on, for tests.
 ///
 /// # Safety
-/// `answer` is what the running `RrWeb` call was given, used by one thread at
-/// a time, and `part` is readable during the call.
+/// `node` is null or readable during the call, and its calls work from any
+/// thread for as long as the app runs.
 #[no_mangle]
-pub unsafe extern "C" fn rr_answer_add(answer: *mut c_void, part: RrStr) -> bool {
-    quiet(|| answer.cast::<tailnet::Answer>().as_mut().is_some_and(|a| a.add(bytes(part))))
+pub unsafe extern "C" fn rr_tailnet_through(node: *const RrNode, always: bool) {
+    quiet(|| via::set(node.as_ref().copied(), always));
 }
 
-/// Saves the Tailscale key in the vault, or removes it if the text is empty.
+/// The computers in what the device inside the app said: `[{"name", "host",
+/// "known_as", "protocol", "online", "mine"}]`, by the same rules as on the
+/// desktop. Empty while it isn't connected.
 ///
 /// # Safety
 /// The text is readable during the call.
 #[no_mangle]
-pub unsafe extern "C" fn rr_tailnet_set_key(key: RrStr) -> RrReply {
+pub unsafe extern "C" fn rr_tailnet_list(said: RrStr) -> RrReply {
     reply(|| {
-        let key = text(key)?;
-        let key = key.trim();
-        vault::with(|_| ()).ok_or_else(locked)?;
-        if key.is_empty() {
-            secrets::delete(tailnet::VAULT_KEY)?;
-        } else {
-            tailnet::check_key(key).map_err(|p| Fail(RR_ERROR, p.to_string()))?;
-            secrets::set(tailnet::VAULT_KEY, key)?;
-        }
-        let _g = vault::guard();
-        KEYS.fetch_add(1, Ordering::AcqRel);
-        *lock(&TAILNET) = None;
-        *lock(&LISTED) = Value::Null;
-        Ok(Value::Null)
-    })
-}
-
-/// `{"has_key", "problem", "computers": [{"name", "host", "known_as",
-/// "protocol", "online", "mine"}]}`. Quick; `rr_tailnet_refresh` updates it.
-#[no_mangle]
-pub extern "C" fn rr_tailnet_state() -> RrReply {
-    reply(|| {
-        let has_key = vault::with(|v| v.has_secret(tailnet::VAULT_KEY)).ok_or_else(locked)?;
-        let l = lock(&LISTED);
-        let list = l.get("computers").cloned().unwrap_or_else(|| json!([]));
-        Ok(json!({ "has_key": has_key, "problem": l["problem"], "computers": if has_key { list } else { json!([]) } }))
-    })
-}
-
-/// Asks Tailscale again if the list is old, or `by_hand`. `own` is a JSON list
-/// of this device's addresses. Slow. Does nothing while another one runs.
-///
-/// # Safety
-/// The text is readable during the call; `web` is called with `context` before
-/// it returns, on the same thread.
-#[no_mangle]
-pub unsafe extern "C" fn rr_tailnet_refresh(own: RrStr, by_hand: bool, web: RrWeb, context: *mut c_void) -> RrReply {
-    reply(|| {
-        let own: Vec<String> = serde_json::from_str(&text(own)?).unwrap_or_default();
-        let own: Vec<std::net::IpAddr> = own.iter().filter_map(|a| a.parse().ok()).collect();
-        let Ok(_one) = ASKING.try_lock() else { return Ok(Value::Null) };
-        let now = || (LOCKS.load(Ordering::Acquire), KEYS.load(Ordering::Acquire));
-        let then = now();
-        if !vault::with(|v| v.has_secret(tailnet::VAULT_KEY)).ok_or_else(locked)? {
-            return Ok(Value::Null);
-        }
-        let mut net = lock(&TAILNET).take().unwrap_or_default();
-        let key = || secrets::get(tailnet::VAULT_KEY).map(Zeroizing::new);
-        net.refresh(&mut AppWeb(web, context), key, &own, std::time::SystemTime::now(), by_hand);
-        let computers: Vec<Value> = net.computers().iter().map(|c| {
+        let said: Value = serde_json::from_str(&text(said)?).unwrap_or_default();
+        let list = tailnet::status(said["status"].to_string().as_bytes()).map_or(Vec::new(), |(_, all)| all);
+        Ok(list.iter().map(|c| {
             json!({ "name": c.name, "host": c.ip, "known_as": c.known_as, "protocol": Protocol::from(c.kind), "online": c.online, "mine": c.mine })
-        }).collect();
-        // Not if the vault was locked, or the key changed, in the meantime.
-        let _g = vault::guard();
-        if now() == then {
-            *lock(&LISTED) = json!({ "problem": net.problem().map(|p| p.to_string()), "computers": computers });
-            *lock(&TAILNET) = Some(net);
-        }
-        Ok(Value::Null)
+        }).collect())
     })
 }
 

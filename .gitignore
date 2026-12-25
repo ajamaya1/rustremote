@@ -23,3 +23,6 @@
 # Written by each build
 /sbom.cdx.json
 /SHA256SUMS.txt
+# The app's Tailscale device (ios/Tailscale), should it be built here
+/ios/Tailscale/**/*.a
+/ios/Local.xcconfig

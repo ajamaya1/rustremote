@@ -1,0 +1,4 @@
+- iPad: **Sign in to Tailscale** once, on Tailscale's own page, and your computers appear. No key to make, and the Tailscale app isn't needed.
+- iPad: one tap connects through Tailscale, for VNC, Remote Desktop, SSH and live video. If the Tailscale app is on, that is used instead.
+- iPad: LabCommander shows as a device in your Tailscale account. It only connects out, and sends no activity logs. **Sign out of Tailscale** in Settings removes it.
+- For developers: building the iPad app now needs Tailscale's library and Go, see `docs/BUILDING-TAILSCALE.md`.
