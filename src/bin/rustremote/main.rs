@@ -10,6 +10,7 @@ mod cloudpc;
 mod conpty;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
+mod nearby;
 mod passkey;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;

@@ -1,6 +1,7 @@
 //! The computers on your Tailscale network, for the side panel. Asks the
 //! Tailscale program that is already installed and signed in; nothing is
-//! stored, and no account or key is needed.
+//! stored, and no account or key is needed. Which computers are listed, and
+//! how, is decided in `rustremote::tailnet`, shared with the iPad app.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -8,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use rustremote::tailnet::{self, Computer, Facts, Kind};
 use serde::Deserialize;
 
 use crate::store::{Protocol, Session};
@@ -72,42 +74,31 @@ fn parse(json: &[u8]) -> Option<State> {
         _ => return Some(State::Off),
     }
     let me = s.this.user;
-    let mut v: Vec<Device> = s.peer.unwrap_or_default().into_values().filter_map(|p| device(p, me)).collect();
-    v.sort_by_key(|d| (!d.online, d.name.to_lowercase()));
-    Some(State::On(v))
+    let facts = s.peer.unwrap_or_default().into_values().map(|p| Facts {
+        host_name: p.host_name,
+        dns_name: p.dns_name,
+        os: p.os,
+        ips: p.ips.unwrap_or_default(),
+        online: p.online,
+        mine: me != 0 && p.user == me,
+    });
+    Some(State::On(tailnet::computers(facts).into_iter().map(Device::from).collect()))
 }
 
-/// `None` for phones, TVs and anything else that can't be controlled.
-fn device(p: Peer, me: u64) -> Option<Device> {
-    let protocol = match p.os.to_ascii_lowercase().as_str() {
-        "macos" => Protocol::Vnc,
-        "windows" => Protocol::Rdp,
-        "linux" | "freebsd" | "openbsd" => Protocol::Ssh,
-        _ => return None,
-    };
-    let ips = p.ips.unwrap_or_default();
-    let ip = ips.iter().find(|i| i.is_ipv4()).or(ips.first())?.to_string();
-    let full = p.dns_name.trim_end_matches('.').to_lowercase();
-    let short = full.split('.').next().unwrap_or("").to_string();
-    let mut known_as: Vec<String> = ips.iter().map(|i| i.to_string()).collect();
-    if !short.is_empty() {
-        known_as.extend([format!("{short}.local"), full, short.clone()]);
+impl From<Computer> for Device {
+    fn from(c: Computer) -> Self {
+        Device { name: c.name, known_as: c.known_as, ip: c.ip, protocol: c.kind.into(), online: c.online, mine: c.mine }
     }
-    let mut name = shown(&p.host_name);
-    if name.is_empty() {
-        name = shown(&short);
-    }
-    if name.is_empty() {
-        name = ip.clone();
-    }
-    Some(Device { name, known_as, ip, protocol, online: p.online, mine: me != 0 && p.user == me })
 }
 
-/// A computer can call itself anything: no line breaks, invisible characters or
-/// ones that reverse the text around them, and not too long.
-fn shown(name: &str) -> String {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
-    name.chars().filter(|c| !hidden(*c)).take(60).collect::<String>().trim().to_string()
+impl From<Kind> for Protocol {
+    fn from(k: Kind) -> Self {
+        match k {
+            Kind::Vnc => Protocol::Vnc,
+            Kind::Rdp => Protocol::Rdp,
+            Kind::Ssh => Protocol::Ssh,
+        }
+    }
 }
 
 impl Device {
