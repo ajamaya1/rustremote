@@ -100,6 +100,8 @@ struct SessionList: View {
                 }
             }
         }
+        // The chosen row's colour: soft grey, not the app's accent.
+        .tint(Look.selected)
         .refreshable { model.askTailscale(byHand: true) }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
@@ -153,7 +155,6 @@ struct SessionList: View {
         // Beside the list there is room to choose first. On a phone a tap
         // opens the session at once, so there is nothing to tap twice.
         .modifier(DoubleTap(isOn: width == .regular) { model.toggle(s) })
-        .listRowBackground(isChosen ? RoundedRectangle(cornerRadius: 10).fill(Look.selected) : nil)
         .contextMenu {
             Button(connection == nil ? "Connect" : "Disconnect", systemImage: connection == nil ? "play" : "stop") { model.toggle(s) }
             if s.isSaved {
