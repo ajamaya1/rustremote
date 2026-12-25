@@ -25,7 +25,9 @@ fn alone(test: &str) {
 fn unlock(app: &mut App) {
     let dir = store::data_dir().join(store::new_id());
     std::fs::create_dir_all(&dir).unwrap();
-    vault::install(Vault::create(&dir, &store::new_id().repeat(2), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap());
+    let mut v = Vault::create(&dir, &store::new_id().repeat(2), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap();
+    v.set_lock_with_windows(false).unwrap(); // the test computer's screen may be locked
+    vault::install(v);
     app.gate.set_unlocked();
 }
 
