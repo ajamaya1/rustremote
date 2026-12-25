@@ -278,6 +278,12 @@ impl TestServer {
     ) -> Self {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let (cert, password) = (cert.clone(), password.to_string());
+        // On a busy Mac the port of a server that just ended can take a moment to be free.
+        let t = Instant::now();
+        while std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+            assert!(t.elapsed() < Duration::from_secs(10), "port {port} stays taken");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let thread = std::thread::Builder::new()
             .stack_size(8 << 20)
             .spawn(move || {
