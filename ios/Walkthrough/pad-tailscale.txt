@@ -62,6 +62,8 @@ type|walkthrough only
 tap|Unlock
 sleep|6
 shot|tailscale-05-still-connected
+tap|Session
+sleep|1
 tap|Disconnect
 sleep|1
 narrow|on
