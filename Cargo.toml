@@ -61,16 +61,16 @@ windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_WinR
 
 [target.'cfg(not(windows))'.dependencies]
 libc = "0.2"
-
-[target.'cfg(not(any(windows, target_os = "ios")))'.dependencies]
-keyring = { version = "3", features = ["apple-native"] }
 # Outside Windows, RDP uses IronRDP (pure Rust). Only what the app uses is
 # compiled in: no drive, printer, smart card, camera or microphone sharing.
 tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
 ironrdp = { version = "0.19", features = ["client", "rustls", "client-sound", "client-clipboard", "client-gateway", "connector", "input", "cliprdr", "graphics", "session", "pdu"] }
+ironrdp-tls = "0.3"
+
+[target.'cfg(not(any(windows, target_os = "ios")))'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
 ironrdp-cliprdr-native = "0.10"
 ironrdp-egfx = "0.6"
-ironrdp-tls = "0.3"
 rfd = { version = "0.15", default-features = false }
 
 # Windows 365 on a Mac: Apple's own web view (WebKit), part of macOS.
@@ -99,6 +99,8 @@ overflow-checks = true
 # Unchanged except that its "opus" feature is off by default; see vendor/.
 [patch.crates-io]
 ironrdp-rdpsnd-native = { path = "vendor/ironrdp-rdpsnd-native" }
+# On iOS the system checks certificates (it has no list to load); otherwise unchanged.
+ironrdp-tls = { path = "vendor/ironrdp-tls" }
 
 [target.'cfg(windows)'.dev-dependencies]
 winit = { version = "0.30", default-features = false }

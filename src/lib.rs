@@ -17,6 +17,8 @@ pub mod net;
 pub mod osc_cap;
 pub mod passkey;
 pub mod prompt;
+#[cfg(not(windows))]
+pub mod rdp_core;
 pub mod rfb;
 pub mod secrets;
 pub mod session;
