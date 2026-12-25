@@ -1,56 +1,45 @@
 # Connecting to a Mac
 
-RustRemote uses the Mac's built-in **Screen Sharing** (VNC). This works from Windows and from another Mac.
+Control a Mac's screen using its built-in **Screen Sharing** (VNC), from Windows or from another Mac.
 
 ## Set up the Mac you want to control
 
 1. Open **System Settings → General → Sharing**.
 2. Turn on **Screen Sharing**, then click the **(i)** next to it.
-3. Allow your user. You can then log in with your Mac username and password.
-4. Optional: turn on "VNC viewers may control screen with password" to use a simple VNC password (8 characters at most). Then leave the username in RustRemote blank.
+3. Allow your user.
+4. Optional: turn on "VNC viewers may control screen with password" for a simple password (8 characters at most).
 
 ## Set up the session
 
 1. **New session** → **VNC**.
-2. Enter the Mac's name or IP address.
-3. Username: your **Mac account name** (or blank for a VNC password).
+2. Type the Mac's name or IP address.
+3. **Username**: your Mac account name. Leave it empty for a VNC password.
+4. Click **Connect**.
 
 ## Two ways of showing the screen
 
-**Standard VNC (classic).** Works with any Mac. Choose **Connection**: **Auto** (best for most people), **LAN (best quality)**, **Broadband / VPN**, **Cellular / high latency (16-bit colour)** or **Very slow (256 colours)**.
+- **Standard VNC.** Works with any Mac. Under **VNC options**, **Connection** can be **Auto (measure latency and adapt)**, **LAN (best quality)**, **Broadband / VPN**, **Cellular / high latency (16-bit colour)** or **Very slow (256 colours)**.
+- **[Live video](Live-video).** Smoother and encrypted, for newer Macs. It is on by default.
 
-**Live video (high performance).** Smooth, encrypted 60 pictures a second. It is on by default (**VNC options → Live video**) and needs **all** of this:
-
-- you connect from a **Mac** with Apple silicon, or from a **Windows** PC with an NVIDIA graphics card (RTX 20 series or newer) or Microsoft's **HEVC Video Extensions** (many PCs have them; otherwise get them from the Microsoft Store). Without a graphics card that can decode this video, the processor does it, which can stutter when the whole screen moves,
-- the Mac you connect to has Apple silicon, macOS 14 or newer and one screen,
-- you log in with a Mac account,
-- UDP ports 5900 and 5901 are open between the two, and not used by another live session on your computer. If you connect from a Mac, nobody can be viewing that Mac's own screen live over the same network at that moment. Having Screen Sharing turned on is fine.
-
-If it can't start, the tab tells you why. It does **not** switch to standard mode by itself: turn off **Live video** in the session. There's no sound yet.
+Standard VNC doesn't encrypt the screen or what you type. That is fine on your own network. Away from home use [Tailscale](Tailscale), a VPN or an [SSH](SSH) port forward.
 
 ## Other options
 
-- **View only (don't send keyboard/mouse)**
-- **Share clipboard (both ways)**. Only plain Western (Latin-1) text.
-- **Use Ctrl as Command (Windows key becomes Control)** (Windows). Alt acts as Option.
-- **Allow unencrypted VNC over the internet (not recommended)**. Leave it off.
-- **Allow the old Mac login (can't check that it's really your Mac)**. Leave it off, unless an older Mac is refused without it.
-
-> Standard VNC doesn't encrypt the screen or what you type. Away from home, use a VPN such as [Tailscale](Tailscale), or an [SSH](SSH) port forward.
-
-## "This computer can't prove it is your Mac"
-
-RustRemote only gives your Mac login to a Mac that proves it already knows your account. If you see this message, check the address first. If it really is an older Mac on your own network, turn off **Live video** and turn on **Allow the old Mac login**.
-
-## "Tailscale is off"
-
-The session uses a Tailscale address, but Tailscale isn't running on this computer. Turn it on and try again.
+- **View only**
+- **Share clipboard** (plain Western text only)
+- **Use Ctrl as Command** (Windows)
+- **Allow unencrypted VNC over the internet**: leave it off.
+- **Allow the old Mac login**: leave it off, unless an older Mac is refused without it.
 
 ## Buttons above the screen
 
-- **⌘ Tab**, **🔍 Spotlight**, **▦ Mission Control**, **⌥⌘⎋ Force Quit**
-- **⌘ Mac commands ▾**: apps and windows, system actions, screenshots, Control-key shortcuts and a **Custom shortcut**
-- **⌨ Type clipboard text**: types your clipboard as keystrokes, handy where paste doesn't work (login screens)
 - **Fit** or **Actual size**
+- **Switch app**, **Spotlight**, **Mission Control**, **Force Quit**
+- **Mac commands**: more shortcuts, a **Custom shortcut**, and **Type clipboard text** for login screens where paste doesn't work
 
-If the connection drops, RustRemote keeps the tab open and tries to reconnect for up to 10 minutes.
+## If it doesn't work
+
+- **"this computer can't prove it is your Mac":** check the address first. If it really is an older Mac on your own network, turn off **Live video** and turn on **Allow the old Mac login**.
+- **"Tailscale is off":** turn Tailscale on and try again.
+- **The connection drops:** the tab stays open and keeps trying to reconnect.
+- **No picture with Live video:** see [Live video](Live-video#if-it-doesnt-work).

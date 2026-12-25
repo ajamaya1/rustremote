@@ -1,6 +1,6 @@
 # The vault
 
-Everything is in one encrypted file. Vault settings are under **Settings → Vault**.
+One encrypted file holds everything, so your passwords stay safe. Its settings are under **Settings → Vault**.
 
 ## Ways to unlock
 
@@ -59,3 +59,9 @@ A passkey only works on the computer (or phone or key) it was made with. To move
 3. Click **Change password**.
 
 Copies of the vault you made yourself earlier still open with the old password.
+
+## If it doesn't work
+
+- **Too many wrong passwords:** wait the time shown, then try again.
+- **Hello or Touch ID fails:** use your master password or recovery code.
+- **After a Mac update macOS asks to use the keychain:** allow it, or use your password.
