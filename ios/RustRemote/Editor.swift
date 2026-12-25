@@ -146,10 +146,10 @@ struct Fields: View {
                 }
             }
             if session.credentialId == nil {
-                line("User name") { TextField("User name", text: $session.username, prompt: Text("Ask when connecting")).exact().softField() }
+                line("User name") { TextField("User name", text: $session.username, prompt: Text("Ask when connecting")).exact().softField().accessibilityLabel("User name") }
                 line("Password") {
                     HStack {
-                        SecureField("Password", text: $password, prompt: Text(session.hasPassword ? "Saved" : "Ask when connecting")).secret()
+                        SecureField("Password", text: $password, prompt: Text(session.hasPassword ? "Saved" : "Ask when connecting")).secret().accessibilityLabel("Password")
                         if session.hasPassword {
                             Button("Forget") {
                                 model.forgetPassword(session)

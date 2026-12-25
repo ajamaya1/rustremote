@@ -253,7 +253,9 @@ fn explain_failure(e: &ConnectorError, refused: bool, o: &Options) -> End {
     }
     match e.kind() {
         ConnectorErrorKind::Credssp(_) | ConnectorErrorKind::AccessDenied => {
-            End::failed(FailureKind::Login, format!("The PC did not accept the login. {LOGIN_TIP} ({text})"), false)
+            // A plain wrong password needs no details; an expired one or a locked account does.
+            let details = if low.contains("0xc000006d") { String::new() } else { format!(" ({text})") };
+            End::failed(FailureKind::Login, format!("The PC did not accept the login. {LOGIN_TIP}{details}"), false)
         }
         ConnectorErrorKind::Negotiation(_) | ConnectorErrorKind::EntraAuth(_) | ConnectorErrorKind::Rdstls(_) => {
             End::failed(FailureKind::Refused, format!("The PC refused this kind of connection. ({text})"), false)
