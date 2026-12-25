@@ -31,6 +31,12 @@ struct Time {
 }
 
 #[repr(C)]
+struct Size {
+    w: i32,
+    h: i32,
+}
+
+#[repr(C)]
 struct Callback {
     call: extern "C" fn(*mut c_void, *mut c_void, Status, u32, Ref, Time, Time),
     context: *mut c_void,
@@ -54,7 +60,7 @@ extern "C" {
     fn CMVideoFormatDescriptionCreateFromH264ParameterSets(
         alloc: Ref, n: usize, sets: *const *const u8, sizes: *const usize, length_size: i32, out: *mut Ref,
     ) -> Status;
-    fn CMVideoFormatDescriptionGetDimensions(format: Ref) -> [i32; 2];
+    fn CMVideoFormatDescriptionGetDimensions(format: Ref) -> Size;
     fn CMFormatDescriptionGetExtension(format: Ref, key: Ref) -> Ref;
     fn CMBlockBufferCreateWithMemoryBlock(
         alloc: Ref, block: *mut c_void, len: usize, block_alloc: Ref, source: *const c_void, offset: usize, data_len: usize, flags: u32,
@@ -268,7 +274,7 @@ impl AppleH264 {
         check(r, "H.264 format")?;
         let format = Owned::new(format, "H.264 format")?;
         // SAFETY: a valid format description.
-        let [w, h] = unsafe { CMVideoFormatDescriptionGetDimensions(format.0) };
+        let Size { w, h } = unsafe { CMVideoFormatDescriptionGetDimensions(format.0) };
         // The size is the server's: don't let it use up the memory.
         rustremote::decode::check_screen(w.max(0) as usize, h.max(0) as usize).map_err(|e| DecoderError::msg(e.to_string()))?;
         // SAFETY: valid objects; the extension is borrowed from `format`.
