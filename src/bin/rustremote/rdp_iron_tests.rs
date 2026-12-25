@@ -2,7 +2,8 @@
 //! a throwaway certificate and password.
 
 use super::*;
-use crate::store::Protocol;
+use crate::audit;
+use crate::store::{Protocol, RdpOptions};
 use ironrdp::connector::DesktopSize;
 use ironrdp::displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp::pdu::input::fast_path::KeyboardFlags;

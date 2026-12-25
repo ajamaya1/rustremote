@@ -184,13 +184,18 @@ fn set_id(bits: &[u8]) -> Option<u32> {
 /// Keeps `set`, in place of an older one with the same number. True if that changed anything.
 fn keep(sets: &mut Vec<(u32, Vec<u8>)>, id: Option<u32>, set: &[u8]) -> bool {
     let Some(id) = id else { return false };
-    match sets.iter_mut().find(|(i, _)| *i == id) {
-        Some((_, old)) if old == set => return false,
-        Some((_, old)) => *old = set.to_vec(),
-        None if sets.len() < MAX_SETS => sets.push((id, set.to_vec())),
-        None => return false,
+    if let Some((_, old)) = sets.iter_mut().find(|(i, _)| *i == id) {
+        let new = old != set;
+        if new {
+            *old = set.to_vec();
+        }
+        return new;
     }
-    true
+    let room = sets.len() < MAX_SETS;
+    if room {
+        sets.push((id, set.to_vec()));
+    }
+    room
 }
 
 // ------------------------------------------------------------ the decoder --
