@@ -20,6 +20,7 @@
 
 **Looking after it**
 - [Updates](Updates)
+- [New name](New-name)
 - [Import and export](Import-and-export)
 - [Group policy](Group-policy)
 - [Security](Security)

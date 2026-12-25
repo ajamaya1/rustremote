@@ -86,6 +86,6 @@ sh deploy/sign-sums.sh "$out" || stop "signing failed"
 git push origin "$commit:refs/heads/main"
 # A draft until every file is up, so nobody is offered half a release.
 "$GH" release create "v$V" -R "$REPO" --draft --target "$commit" --title "LabCommander $V" \
-    --notes "Windows and Mac. In the app, click Check for updates. New here? Take the file that starts with LabCommander. The ones that start with RustRemote are the same app, for updating from 0.6.9 and older." "$out"/*
+    --notes "Windows and Mac. In the app, click Check for updates. New here? Take the file that starts with LabCommander. The ones that start with RustRemote are the same app, for updating from 0.6.9 and older. If RustRemote 0.6.8 on Windows says \"unexpected characters in a file path\", download the LabCommander .msi and open it." "$out"/*
 "$GH" release edit "v$V" -R "$REPO" --draft=false --latest
 echo "LabCommander $V is posted for Windows and Mac."
