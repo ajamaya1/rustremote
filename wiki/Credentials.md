@@ -1,34 +1,31 @@
 # Credentials
 
-There are two ways to give a session its login.
+Keep one login and use it for many sessions. Change it once and they all follow.
 
-## A login for one session
-
-In the edit screen, leave **Credential** set to **Enter below (this session only)**, and fill in **Username**, **Domain** (RDP only) and **Password**.
-
-## A shared credential
-
-Use this when many computers have the same login. Change it once and they all follow.
+## A shared login
 
 1. Click the key at the top (**New credential**).
 2. Fill in **Name**, **Username**, **Domain** (if needed) and **Password**.
 3. Click **Save**.
-4. In a session, choose it from the **Credential** list.
+4. In a session, pick it in **Credential**.
 
-Your credentials are listed under **Credentials** on the left. Deleting one removes its password, and sessions that used it go back to their own login.
+They are listed under **Credentials** on the left. Deleting one removes its password; sessions that used it go back to their own login.
+
+To give one session its own login, leave **Credential** on **Enter below (this session only)**.
 
 ## Saved passwords
 
-A saved password shows as **•••••••• (saved, type to replace)**. Click **Forget** to remove it. Passwords are stored only inside [the vault](The-vault).
+A saved password shows **Saved, type to replace**. **Forget** removes it. Passwords are only stored in [the vault](The-vault).
 
 ## When you're asked to log in
 
-If no password is saved, a **Log in to …** box appears when you connect.
+1. A **Log in to …** box appears if no password is saved.
+2. Type the username and password.
+3. Tick **Remember password** to skip this next time. (Not for Quick connect, or if your company turned saving off.)
+4. Click **Connect**.
 
-1. Type the username and password.
-2. Tick **Remember password** if you want to skip this next time. (Not offered for Quick connect, or if your company has turned password saving off.)
-3. Click **Connect**.
+SSH with a key file doesn't ask.
 
-Wrong password saved? Right-click the session → **Connect as…**, or right-click the tab → **Reconnect as…**.
+## If it doesn't work
 
-**SSH with a key file:** you won't be asked for a password.
+Wrong password saved? Right-click the session → **Connect as…**, or the tab → **Reconnect as…**.

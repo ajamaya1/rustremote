@@ -1,12 +1,14 @@
 # Troubleshooting
 
+Fixes for common problems. Each feature page has its own list too.
+
 ## Typing goes nowhere after using an RDP session
 
 This was a problem in old versions, fixed in **0.6.5**. [Update](Updates). If it happens on a newer version, click inside the window where you want to type, and report it.
 
-## "RustRemote is already running"
+## "… is already running"
 
-Only one copy can use your data at a time. Switch to the open window. If you can't find it, end RustRemote in Task Manager (Mac: Activity Monitor or Force Quit) and start it again.
+Only one copy can use your data at a time. Switch to the open window. If you can't find it, end the app in Task Manager (Mac: Activity Monitor or Force Quit) and start it again.
 
 ## "Update failed: try again"
 
@@ -23,7 +25,7 @@ Hold the mouse over the button to see why.
 
 ## Live video won't start
 
-Check the list in [Connecting to a Mac](Connecting-to-a-Mac). The usual causes: no suitable NVIDIA card and no "HEVC Video Extensions" from the Microsoft Store (Windows), no Mac account name, a Mac with two screens, or blocked UDP ports 5900/5901. "UDP port 5901 is in use" means that another live session uses it, or that someone is viewing your own Mac's screen right now. Turn off **Live video** to use standard mode.
+See [Live video](Live-video#if-it-doesnt-work). Turn off **Live video** to use standard mode.
 
 ## A Mac is refused that worked before 0.6.9
 
@@ -38,7 +40,7 @@ Try `.\user` for a local account, or your full email for a Microsoft account. Ri
 - Is the other computer on and awake?
 - Is Remote Desktop, Screen Sharing or SSH turned on there?
 - Are you on the same network, or using [Tailscale](Tailscale) or a VPN?
-- **Mac:** System Settings → Privacy & Security → Local Network: is RustRemote allowed?
+- **Mac:** System Settings → Privacy & Security → Local Network: is the app allowed?
 
 ## VNC to an internet address is refused
 

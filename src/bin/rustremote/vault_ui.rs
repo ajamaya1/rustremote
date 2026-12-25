@@ -425,7 +425,7 @@ impl VaultGate {
                         let r = v.set_lock_off(true);
                         audit::log("vault.lock_off", if r.is_ok() { "enabled=yes" } else { "enabled=failed" });
                         if let Err(e) = r {
-                            *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("The vault was created, but its lock couldn't be turned off ({e:#}). The recovery code unlocks it."));
+                            *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("The vault was created. {} The recovery code unlocks it.", sentence(&e)));
                         }
                         return Ok(v);
                     }
@@ -769,6 +769,11 @@ pub fn settings_section(ui: &mut egui::Ui) {
     }
 }
 
+/// An error as a sentence, to go on after it.
+fn sentence(e: &anyhow::Error) -> String {
+    format!("{}.", format!("{e:#}").trim_end_matches('.'))
+}
+
 const NO_LOCK_RISK: &str = "Anyone using this computer while you're signed in, and any program running as you, can then use your saved passwords.";
 
 /// Asks for the password or, if `allow_hello`, Windows Hello. True once confirmed.
@@ -810,7 +815,7 @@ fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool
 fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &rustremote::policy::Policies) {
     let mut win = v.windows_unlock_enabled() && !policy.no_windows_unlock;
     let can = !policy.no_windows_unlock && !v.passkey_required();
-    let name = if cfg!(windows) { "Unlock with Windows on this PC" } else { "Unlock with this Mac's keychain" };
+    let name = if cfg!(windows) { "Unlock with Windows on this PC" } else { "Unlock with this Mac" };
     let about = if cfg!(target_os = "macos") { format!("No password prompt. Any program running under your account could then open the vault. {MAC_KEYCHAIN_NOTE}") } else { "No password prompt. Any program running under your account could then open the vault.".into() };
     let r = ui.add_enabled_ui(can, |ui| theme::switch_row(ui, name, &about, &mut win)).inner;
     if r.on_disabled_hover_text(if policy.no_windows_unlock { MANAGED } else { "Turn off \"Require the passkey\" first." }).changed() {
@@ -932,7 +937,7 @@ fn told(ui: &mut egui::Ui, msg: &Option<(String, bool)>) {
     }
 }
 
-const MANAGED: &str = "Your organization's policy doesn't allow this.";
+use rustremote::policy::MANAGED;
 
 /// Returns true if "Lock now" was pressed (caller drops the vault).
 pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
