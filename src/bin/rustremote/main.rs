@@ -66,6 +66,8 @@ fn main() {
         }
     };
     launch::forget_leftover_passwords();
+    #[cfg(target_os = "macos")]
+    rustremote::mac_menu::before_start();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

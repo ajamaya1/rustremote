@@ -84,8 +84,10 @@ mod mac {
         unsafe { window.setReleasedWhenClosed(false) };
         window.setContentView(Some(&view));
 
-        menu::install(mtm, &view, || {});
+        // In the order of the app: the toolkit has started when it is our turn.
+        menu::before_start();
         app.finishLaunching();
+        menu::install(mtm, &view, || {});
         window.makeFirstResponder(Some(&view));
         window.orderFront(None);
         // AppKit adds items of its own a little later.

@@ -194,15 +194,20 @@ pub fn take_edits() -> Vec<Edit> {
 const CMD: NSEventModifierFlags = NSEventModifierFlags::Command;
 const SHIFT: NSEventModifierFlags = NSEventModifierFlags::Shift;
 
-/// Puts the menu bar in place. `wake` must make the app draw a frame.
-pub fn install(mtm: MainThreadMarker, view: &NSView, wake: impl Fn() + 'static) {
-    let app = NSApplication::sharedApplication(mtm);
-    // AppKit adds these two to every Edit menu, with shortcuts that would no
-    // longer reach a connected computer. The window tab items don't apply here.
+/// AppKit adds items of its own to an Edit menu (dictation, emoji), with
+/// shortcuts that would no longer reach a connected computer. It decides that
+/// while the app starts, so this must be called before that.
+pub fn before_start() {
     let yes = NSNumber::new_bool(true);
     let off = ["NSDisabledDictationMenuItem", "NSDisabledCharacterPaletteMenuItem"].map(NSString::from_str);
     // SAFETY: plain settings with a yes/no value, for this run only.
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&NSDictionary::from_slices(&[&*off[0], &*off[1]], &[yes.as_ref(), yes.as_ref()])) };
+}
+
+/// Puts the menu bar in place. `wake` must make the app draw a frame.
+pub fn install(mtm: MainThreadMarker, view: &NSView, wake: impl Fn() + 'static) {
+    let app = NSApplication::sharedApplication(mtm);
+    // No "Show Tab Bar" and the like: this app has its own tabs.
     NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
 
     let target: Retained<Target> = {
