@@ -241,6 +241,12 @@ fn renaming_and_deleting(mut s: Studio) {
 }
 
 fn keyboard_only(mut s: Studio) {
+    let n = s.app.store.sessions.len();
+    s.key(Key::N, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(s.app.edit_cred.is_some() && s.app.store.sessions.len() == n);
+    s.key(Key::Comma, Modifiers::COMMAND);
+    assert!(s.app.selection == Selection::Settings);
+    s.app.select(Selection::None);
     s.key(Key::F, Modifiers::COMMAND);
     s.typed("ma");
     s.key(Key::ArrowDown, NONE);
@@ -487,6 +493,11 @@ fn locking(mut s: Studio) {
     secrets::set(&secrets::session_key(&id), "secret").unwrap();
     s.app.apply(Action::Delete(vec![id]));
     assert!(s.app.list.undo.is_some());
+    // The button and the key lock at once, and an edit isn't lost.
+    s.tap("Office PC");
+    s.app.edit_session.as_mut().unwrap().notes = "half typed".into();
+    s.key(Key::L, Modifiers::COMMAND);
+    assert!(!vault::is_unlocked());
     s.app.wipe();
     assert!(s.app.list.undo.is_none() && s.app.list.typed.is_empty() && s.app.status.0.is_empty());
 }

@@ -124,6 +124,7 @@ enum Action {
     Favorite(Vec<String>, bool),
     /// Forget the key this session's computer is known by. Asks first.
     ForgetKey(String),
+    Lock,
     /// What the button beside the message brings back.
     Undo,
 }
@@ -1224,7 +1225,7 @@ impl App {
     /// New session, new credential, quick connect, settings; on the Mac this
     /// runs from right to left.
     fn main_tools(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let mut order = [0, 1, 2, 3];
+        let mut order = [0, 1, 2, 3, 4];
         if theme::mac_skin() {
             order.reverse();
         }
@@ -1241,6 +1242,12 @@ impl App {
                     }
                 }
                 2 => self.quick_connect(ui, actions),
+                4 => {
+                    // With the lock off there is nothing to lock.
+                    if !crate::vault::with(|v| v.lock_off()).unwrap_or(true) && theme::icon_button(ui, Icon::Lock, &format!("Lock the vault ({}+L)", mod_key()), false).clicked() {
+                        actions.push(Action::Lock);
+                    }
+                }
                 _ => {
                     let on = self.active_tab.is_none() && self.selection == Selection::Settings;
                     if theme::icon_button(ui, Icon::Gear, "Settings", on).clicked() {
@@ -2475,6 +2482,10 @@ impl App {
             Action::Fold(name, closed) => self.fold(&name, closed),
             Action::FolderLogin(name, credential) => self.folder_login(&name, credential, false),
             Action::FolderLoginAll(name) => self.folder_login(&name, None, true),
+            Action::Lock => {
+                self.autosave();
+                crate::vault_ui::lock_by_user();
+            }
             Action::ForgetKey(id) => self.list.ask = Some(list::Ask::Forget(id, false)),
             Action::Favorite(ids, on) => self.favorite(&ids, on),
             Action::Undo => self.undo(),
@@ -2675,6 +2686,9 @@ impl App {
         let pressed = |m: egui::Modifiers, k: egui::Key| !asking && ctx.input_mut(|i| i.consume_key(m, k));
         if self.active_tab.is_none() {
             // Shortcuts on the Home screen (in a session, keys go to the computer).
+            // On the Mac the menu bar has these three. Shift+N before N.
+            let more = [(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::N, Action::NewCredential), (egui::Modifiers::COMMAND, egui::Key::L, Action::Lock), (egui::Modifiers::COMMAND, egui::Key::Comma, Action::Select(Selection::Settings))];
+            actions.extend(more.into_iter().filter_map(|(m, k, a)| pressed(m, k).then_some(a)));
             if pressed(egui::Modifiers::COMMAND, egui::Key::N) {
                 actions.push(Action::NewSession(None));
             }

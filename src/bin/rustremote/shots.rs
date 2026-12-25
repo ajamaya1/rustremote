@@ -396,6 +396,11 @@ const SCENES: &[Scene] = &[
         let id = s.app.store.credentials[0].id.clone();
         s.app.select(Selection::Credential(id));
     }),
+    ("forget-key", 760.0, |s| {
+        s.open("Build box", TabStatus::Closed(Some(crate::term_tab::Problem::HostKeyChanged.message().into())), None);
+        s.app.active_tab = Some(0);
+        s.app.again(0);
+    }),
     ("create-vault", 760.0, |s| s.app.gate.pretend_new()),
     ("quick-connect", 760.0, |s| {
         s.pick("Office PC");
