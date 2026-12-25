@@ -322,14 +322,22 @@ impl Test {
     /// Waits for the picture in this size and the right color everywhere.
     fn picture(&self, w: usize, h: usize) {
         let near = |p: u32| p >> 24 == 255 && p.to_be_bytes()[1..].iter().zip(&COLOR.to_be_bytes()[1..]).all(|(a, b)| a.abs_diff(*b) < 10);
+        let mut seen = String::new();
+        let began = Instant::now();
         self.until(&format!("the picture in {w}x{h}"), |t| {
             t.s.redraw();
-            let good = |f: Frame<'_>| {
+            let mut good = |f: Frame<'_>| {
+                let bad = f.pixels.iter().position(|p| !near(*p)).map(|i| (i % f.width, i / f.width, f.pixels[i]));
+                let now = format!("{}x{} {bad:x?}", f.width, f.height);
+                if now != seen {
+                    eprintln!("{:?}: {now}", began.elapsed());
+                    seen = now;
+                }
                 assert_eq!(f.pixels.len(), f.width * f.height);
                 assert!(f.dirty.iter().all(|r| r.x + r.width <= f.width && r.y + r.height <= f.height));
                 (f.width, f.height) == (w, h) && f.pixels.iter().all(|p| near(*p))
             };
-            t.s.take_frame(good).unwrap_or(false)
+            t.s.take_frame(&mut good).unwrap_or(false)
         });
     }
 }

@@ -534,6 +534,7 @@ pub fn run_session(o: Options, sh: Arc<Shared>) {
             attempt = 0;
         }
     };
+    let failure = failure.filter(|_| !sh.stopped()); // closed by the user: whatever came of it is no failure
     drop(o); // wipes the password before the app hears about the end
     match &failure {
         Some(f) => sh.log(format!("disconnected: {}", f.message)),
