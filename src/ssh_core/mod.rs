@@ -23,6 +23,7 @@ mod tests;
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,7 +35,7 @@ use tokio::task::JoinSet;
 use zeroize::Zeroizing;
 
 use login::{Hop, KeyState, Link};
-pub use screen::{Key as TermKey, Look, Mods, Run, Screen};
+pub use screen::{Color, Key as TermKey, Line, Mods, Run, Screen, Style};
 use screen::{clamp_size, key_bytes, paste_bytes, Terminal};
 
 const MAX_ATTEMPTS: u32 = 30;
@@ -428,6 +429,7 @@ impl Shared {
 /// A running session. Dropping it closes the connection.
 pub struct Session {
     sh: Arc<Shared>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// Starts a session. Err if a setting can't be used; all later trouble comes
@@ -451,7 +453,7 @@ fn start(options: Options, callbacks: impl Callbacks, timing: Timing) -> Result<
         app: Box::new(callbacks),
     });
     let shared = sh.clone();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("ssh".into())
         .spawn(move || {
             // A fault in here must not take the whole app down.
@@ -462,15 +464,13 @@ fn start(options: Options, callbacks: impl Callbacks, timing: Timing) -> Result<
             shared.set_status(Status::Closed(end));
         })
         .map_err(|e| format!("could not start: {e}"))?;
-    Ok(Session { sh })
+    Ok(Session { sh, thread: Some(thread) })
 }
 
 impl Session {
     /// Sends typed text as it is. False if it was dropped: there is no
     /// connection now, or the server has stopped reading.
     pub fn write(&self, data: &[u8]) -> bool {
-        // Typing goes back to the newest lines.
-        lock(&self.sh.term).to_newest();
         self.sh.send(data.to_vec(), MAX_WAITING)
     }
 
@@ -497,19 +497,6 @@ impl Session {
         });
     }
 
-    /// Looks `lines` further back (negative: forward again). A full-screen
-    /// program such as less gets arrow keys instead.
-    pub fn scroll(&self, lines: i32) {
-        let mut term = lock(&self.sh.term);
-        if !term.full_screen_program() {
-            return term.scroll(lines);
-        }
-        let key = if lines > 0 { TermKey::Up } else { TermKey::Down };
-        let bytes = key_bytes(key, Mods::default(), term.app_cursor()).unwrap_or_default();
-        drop(term);
-        self.sh.send(bytes.repeat(lines.unsigned_abs().min(10) as usize), MAX_WAITING);
-    }
-
     /// The screen as it is now.
     pub fn screen(&self) -> Screen {
         // First, so that what comes while copying is told again.
@@ -517,9 +504,11 @@ impl Session {
         lock(&self.sh.term).snapshot()
     }
 
-    /// The text between two places (row, column) on the screen, for copying.
-    pub fn text(&self, from: (u16, u16), to: (u16, u16)) -> String {
-        lock(&self.sh.term).text(from, to)
+    /// Lines that have left the top of the screen, by the numbers in
+    /// `Screen::history`. Gives those that are still kept, and the number of
+    /// the first of them.
+    pub fn history(&self, lines: Range<u64>) -> (u64, Vec<Line>) {
+        lock(&self.sh.term).history(lines)
     }
 
     pub fn status(&self) -> Status {
@@ -538,6 +527,15 @@ impl Session {
     /// Ends the connection. `Status::Closed` follows shortly.
     pub fn close(&self) {
         self.sh.stop.send_replace(true);
+    }
+
+    /// Ends the connection and waits until it is over. After this nothing is
+    /// called any more. Not for use inside a callback.
+    pub fn finish(mut self) {
+        self.close();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 

@@ -269,6 +269,7 @@ impl server::Handler for Peer {
                 s.exit_status_request(ch, 0)?;
                 s.close(ch)?;
             }
+            ("clear", _) => s.data(ch, "\x1b[2J")?,
             ("leave", _) => s.close(ch)?, // without a code
             ("big", n) => {
                 let n: usize = n.parse().unwrap();
@@ -393,8 +394,11 @@ impl Test {
     }
 
     fn screen(&self) -> String {
-        let s = self.s.screen();
-        s.lines.iter().map(|l| l.iter().map(|r| r.text.as_str()).collect::<String>().trim_end().to_string() + "\n").collect()
+        Self::text(&self.s.screen().lines)
+    }
+
+    fn text(lines: &[Line]) -> String {
+        lines.iter().map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>().trim_end().to_string() + "\n").collect()
     }
 
     fn shows(&mut self, t: &str) {
@@ -693,15 +697,23 @@ fn big_output_arrives_whole_and_in_order() {
         o.compression = compression;
         let mut t = go(&o, trusting);
         t.shows("\n$");
+        // Told once, however much comes, until somebody looks.
+        t.until("quiet", |t| t.rx.try_recv().is_err());
+        t.screen();
+        t.changes = 0;
+        t.s.write(b"big 10\r");
+        let later = Instant::now() + Duration::from_secs(1);
+        t.until("a second", |_| Instant::now() > later);
+        assert_eq!(t.changes, 1);
+        t.shows("done");
+        t.s.write(b"clear\r");
+        t.until("a clear screen", |t| !t.screen().contains("done"));
         t.s.write(b"big 300\r"); // 22 MB, with a question to answer on every line
         t.shows("done");
-        let s = t.s.screen();
-        assert_eq!(s.scrollback, 5000);
-        assert!(t.changes < 100_000);
-        t.s.scroll(200);
-        assert!(t.screen().lines().all(|l| l == "0123456789".repeat(7)));
-        t.s.write(b"x"); // typing goes back to the newest lines
-        t.shows("done");
+        let history = t.s.screen().history;
+        assert!(history.end > 309_900 && history.end - history.start == 5000, "{history:?}");
+        let (_, lines) = t.s.history(history);
+        assert!(lines.len() == 5000 && Test::text(&lines).lines().all(|l| l == "0123456789".repeat(7)));
     }
 }
 
@@ -731,9 +743,10 @@ fn closing_while_a_question_is_open() {
             break id;
         }
     };
-    drop(s);
-    let rest: Vec<Event> = rx.iter().collect(); // ends when the callbacks are dropped
+    s.finish();
+    let rest: Vec<Event> = rx.try_iter().collect();
     assert!(matches!(&rest[..], [.., Event::Status(Status::Closed(None))]));
+    assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)), "the callbacks are gone");
     assert_eq!((id, srv.saw("password")), (1, 0));
 }
 
@@ -761,7 +774,7 @@ fn hostile_servers_before_the_login() {
     // Another kind of server.
     try_one(|mut s| drop(s.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n")), &[Problem::Lost, Problem::NotSsh]);
     // Says nothing.
-    try_one(|s| std::mem::forget(s), &[Problem::Timeout]);
+    try_one(std::mem::forget, &[Problem::Timeout]);
     // Never stops talking, with and without lines.
     try_one(|mut s| while s.write_all(b"hello\r\n").is_ok() {}, &[Problem::NotSsh]);
     try_one(|mut s| while s.write_all(&[b'a'; 4096]).is_ok() {}, &[Problem::NotSsh]);

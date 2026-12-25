@@ -1,30 +1,41 @@
 //! The terminal: what the server sent, as a screen that can be drawn, and the
-//! bytes a key press sends. The looks and keys are those of the desktop tab.
+//! bytes a key press sends. The keys are those of the desktop tab.
 
 use std::num::NonZeroU16;
+use std::ops::Range;
 
-const SCROLLBACK: usize = 5000;
+pub use vt100::Color;
+
+/// Lines kept after they left the top of the screen.
+const HISTORY: usize = 5000;
 /// Answers waiting to go back to the server. A server that keeps asking gets no more.
 const MAX_REPLIES: usize = 4096;
-const FG: [u8; 3] = [0xcc; 3];
-const BG: [u8; 3] = [0x1c; 3];
 
 /// A copy of the screen at one moment.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
     pub cols: u16,
     pub rows: u16,
-    /// Top to bottom, one entry per row. Each row is a list of stretches of
-    /// text that look the same, left to right.
-    pub lines: Vec<Vec<Run>>,
-    /// Row and column. None while it is hidden or you look at older lines.
+    /// Top to bottom, one per row.
+    pub lines: Vec<Line>,
+    /// Row and column. None while it is hidden.
     pub cursor: Option<(u16, u16)>,
-    /// How many lines back you are looking, out of how many there are.
-    pub scrolled: usize,
-    pub scrollback: usize,
+    /// Lines are numbered from the very first one. These have left the top of
+    /// the screen and can be had from `Session::history`; the screen's first
+    /// line has the number `history.end`. A taller screen takes lines back
+    /// from here, so `end` can also become smaller.
+    pub history: Range<u64>,
     /// A full-screen program (less, vim) is running. It has no older lines, so
-    /// `scroll` sends it arrow keys.
+    /// scrolling should send it arrow keys.
     pub full_screen_program: bool,
+}
+
+/// Stretches of text that look the same, left to right.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Line {
+    pub runs: Vec<Run>,
+    /// The text runs on in the next line, so copying shouldn't break it there.
+    pub continues: bool,
 }
 
 /// Text that starts at column `col` and fills `cells` columns. A wide
@@ -34,17 +45,19 @@ pub struct Run {
     pub col: u16,
     pub cells: u16,
     pub text: String,
-    pub look: Look,
+    pub style: Style,
 }
 
-/// Red, green, blue; bright, faint and swapped colours are already worked in.
+/// The desktop shows bold text in the colours 0 to 7 as 8 to 15.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Look {
-    pub fg: [u8; 3],
-    pub bg: [u8; 3],
+pub struct Style {
+    pub fg: Color,
+    pub bg: Color,
     pub bold: bool,
+    pub dim: bool,
     pub italic: bool,
     pub underline: bool,
+    pub inverse: bool,
 }
 
 /// Keys that don't simply type text.
@@ -132,11 +145,19 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
-/// Fixed answers to the questions programs ask a terminal. fish and vim wait for them.
 #[derive(Default)]
-struct Replies(Vec<u8>);
+struct Extra {
+    /// Fixed answers to the questions programs ask a terminal. fish and vim wait for them.
+    replies: Vec<u8>,
+    /// Lines that are gone because there were more than `HISTORY`.
+    dropped: u64,
+}
 
-impl vt100::Callbacks for Replies {
+impl vt100::Callbacks for Extra {
+    fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate_screen: bool) {
+        self.dropped += u64::from(!alternate_screen);
+    }
+
     fn unhandled_csi(&mut self, screen: &mut vt100::Screen, i1: Option<u8>, _: Option<u8>, params: &[&[u16]], c: char) {
         let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
         let reply = match (i1, c, first) {
@@ -149,14 +170,14 @@ impl vt100::Callbacks for Replies {
             (None, 'c', 0) => "\x1b[?62;22c".to_string(),
             _ => return,
         };
-        if self.0.len() + reply.len() <= MAX_REPLIES {
-            self.0.extend_from_slice(reply.as_bytes());
+        if self.replies.len() + reply.len() <= MAX_REPLIES {
+            self.replies.extend_from_slice(reply.as_bytes());
         }
     }
 }
 
 pub struct Terminal {
-    parser: vt100::Parser<Replies>,
+    parser: vt100::Parser<Extra>,
 }
 
 /// The sizes the desktop tab allows.
@@ -170,13 +191,13 @@ fn nz(n: u16) -> NonZeroU16 {
 
 impl Terminal {
     pub fn new(cols: u16, rows: u16) -> Self {
-        Self { parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Replies::default()) }
+        Self { parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), HISTORY, Extra::default()) }
     }
 
     /// Takes in what the server sent; returns what to answer.
     pub fn process(&mut self, data: &[u8]) -> Vec<u8> {
         self.parser.process(data);
-        std::mem::take(&mut self.parser.callbacks_mut().0)
+        std::mem::take(&mut self.parser.callbacks_mut().replies)
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
@@ -191,110 +212,62 @@ impl Terminal {
         self.parser.screen().bracketed_paste()
     }
 
-    pub fn full_screen_program(&self) -> bool {
-        self.parser.screen().alternate_screen()
-    }
-
-    /// Scrolls `lines` towards older ones (negative: newer).
-    pub fn scroll(&mut self, lines: i32) {
-        let now = self.parser.screen().scrollback();
-        let step = lines.unsigned_abs() as usize;
-        let to = if lines > 0 { now.saturating_add(step) } else { now.saturating_sub(step) };
-        self.parser.screen_mut().set_scrollback(to.min(SCROLLBACK));
-    }
-
-    pub fn to_newest(&mut self) {
-        self.parser.screen_mut().set_scrollback(0);
-    }
-
-    /// The text from one (row, column) to another, both included, in either order.
-    pub fn text(&self, a: (u16, u16), b: (u16, u16)) -> String {
-        let ((r1, c1), (r2, c2)) = (a.min(b), a.max(b));
-        let (rows, cols) = self.parser.screen().size();
-        let (r1, r2) = (r1.min(rows.get() - 1), r2.min(rows.get() - 1));
-        let (c1, end) = (c1.min(cols.get()), c2.saturating_add(1).min(cols.get()));
-        self.parser.screen().contents_between(r1, c1, r2, end).trim_end().to_string()
-    }
-
     pub fn snapshot(&self) -> Screen {
         let s = self.parser.screen();
-        let (rows, cols) = (s.size().0.get(), s.size().1.get());
-        let lines = (0..rows)
-            .map(|r| {
-                let mut line: Vec<Run> = Vec::new();
-                for col in 0..cols {
-                    let Some(cell) = s.cell(r, col).filter(|c| !c.is_wide_continuation()) else { continue };
-                    let (look, text) = (look(cell), if cell.has_contents() { cell.contents() } else { " " });
-                    match line.last_mut() {
-                        // A wide character's run never grows.
-                        Some(run) if !cell.is_wide() && run.look == look && run.cells != WIDE && run.col + run.cells == col => {
-                            run.text.push_str(text);
-                            run.cells += 1;
-                        }
-                        _ => line.push(Run { col, cells: if cell.is_wide() { WIDE } else { 1 }, text: text.into(), look }),
-                    }
-                }
-                for run in &mut line {
-                    if run.cells == WIDE {
-                        run.cells = 2;
-                    }
-                }
-                line
-            })
-            .collect();
-        let visible = s.scrollback() == 0 && !s.hide_cursor();
+        let (rows, cols) = s.size();
+        let dropped = self.parser.callbacks().dropped;
         Screen {
-            cols,
-            rows,
-            lines,
-            cursor: visible.then(|| s.cursor_position()),
-            scrolled: s.scrollback(),
-            scrollback: s.scrollback_len(),
+            cols: cols.get(),
+            rows: rows.get(),
+            lines: (0..rows.get()).map(|r| line(s, r)).collect(),
+            cursor: (!s.hide_cursor()).then(|| s.cursor_position()),
+            history: dropped..dropped + s.scrollback_len() as u64,
             full_screen_program: s.alternate_screen(),
         }
     }
+
+    /// The lines with these numbers, as far as they are kept, and the number
+    /// of the first.
+    pub fn history(&mut self, wanted: Range<u64>) -> (u64, Vec<Line>) {
+        let dropped = self.parser.callbacks().dropped;
+        let s = self.parser.screen_mut();
+        let kept = s.scrollback_len();
+        let index = |n: u64| usize::try_from(n.saturating_sub(dropped)).unwrap_or(kept).min(kept);
+        let (from, to) = (index(wanted.start), index(wanted.end));
+        let rows = usize::from(s.size().0.get());
+        let mut lines = Vec::new();
+        let mut at = from;
+        while at < to {
+            s.set_scrollback(kept - at); // `at` is now the top row
+            let n = rows.min(to - at);
+            lines.extend((0..n as u16).map(|r| line(s, r)));
+            at += n;
+        }
+        s.set_scrollback(0);
+        (dropped + from as u64, lines)
+    }
 }
 
-/// Marks a wide character's run while a line is put together.
-const WIDE: u16 = u16::MAX;
-
-fn look(cell: &vt100::Cell) -> Look {
-    let mut fg = colour(cell.fgcolor(), FG, cell.bold());
-    let mut bg = colour(cell.bgcolor(), BG, false);
-    if cell.inverse() {
-        std::mem::swap(&mut fg, &mut bg);
-    }
-    if cell.dim() {
-        for (f, b) in fg.iter_mut().zip(bg) {
-            *f = ((*f as u16 * 6 + b as u16 * 4) / 10) as u8;
+fn line(s: &vt100::Screen, row: u16) -> Line {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut after_wide = false;
+    for col in 0..s.size().1.get() {
+        let Some(cell) = s.cell(row, col).filter(|c| !c.is_wide_continuation()) else { continue };
+        let (style, text) = (style(cell), if cell.has_contents() { cell.contents() } else { " " });
+        match runs.last_mut() {
+            Some(run) if !after_wide && !cell.is_wide() && run.style == style => {
+                run.text.push_str(text);
+                run.cells += 1;
+            }
+            _ => runs.push(Run { col, cells: 1 + u16::from(cell.is_wide()), text: text.into(), style }),
         }
+        after_wide = cell.is_wide();
     }
-    Look { fg, bg, bold: cell.bold(), italic: cell.italic(), underline: cell.underline() }
+    Line { runs, continues: s.row_wrapped(row) }
 }
 
-fn colour(c: vt100::Color, default: [u8; 3], bold: bool) -> [u8; 3] {
-    const BASE: [u32; 16] = [
-        0x1c1c1c, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666, 0xf14c4c, 0x23d18b,
-        0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
-    ];
-    let i = match c {
-        vt100::Color::Default => return default,
-        vt100::Color::Rgb(r, g, b) => return [r, g, b],
-        vt100::Color::Idx(i) if bold && i < 8 => i + 8,
-        vt100::Color::Idx(i) => i,
-    };
-    match i {
-        0..=15 => {
-            let [_, r, g, b] = BASE[i as usize].to_be_bytes();
-            [r, g, b]
-        }
-        16..=231 => {
-            let v = |n: u8| if n == 0 { 0 } else { 55 + 40 * n };
-            let n = i - 16;
-            [v(n / 36), v((n / 6) % 6), v(n % 6)]
-        }
-        _ => [8 + 10 * (i - 232); 3],
-    }
+fn style(c: &vt100::Cell) -> Style {
+    Style { fg: c.fgcolor(), bg: c.bgcolor(), bold: c.bold(), dim: c.dim(), italic: c.italic(), underline: c.underline(), inverse: c.inverse() }
 }
 
 #[cfg(test)]
@@ -302,8 +275,8 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn row(s: &Screen, r: usize) -> String {
-        s.lines[r].iter().map(|x| x.text.as_str()).collect::<String>().trim_end().to_string()
+    fn text(l: &Line) -> String {
+        l.runs.iter().map(|x| x.text.as_str()).collect::<String>().trim_end().to_string()
     }
 
     #[test]
@@ -336,34 +309,61 @@ mod tests {
     }
 
     #[test]
-    fn runs_colours_and_wide_characters() {
+    fn runs_styles_and_wide_characters() {
         let mut t = Terminal::new(20, 3);
         t.process("ab\x1b[1;31mcd\x1b[0m\u{4f60}\u{597d}e".as_bytes());
         let s = t.snapshot();
-        let l = &s.lines[0];
-        assert_eq!((l[0].text.as_str(), l[0].col, l[0].cells), ("ab", 0, 2));
-        assert_eq!((l[1].text.as_str(), l[1].look.fg, l[1].look.bold), ("cd", [0xf1, 0x4c, 0x4c], true));
+        let l = &s.lines[0].runs;
+        assert_eq!((l[0].text.as_str(), l[0].col, l[0].cells, l[0].style.fg), ("ab", 0, 2, Color::Default));
+        assert_eq!((l[1].text.as_str(), l[1].style.fg, l[1].style.bold), ("cd", Color::Idx(1), true));
         assert_eq!((l[2].text.as_str(), l[2].col, l[2].cells), ("\u{4f60}", 4, 2));
         assert_eq!((l[3].text.as_str(), l[3].col, l[3].cells), ("\u{597d}", 6, 2));
         assert_eq!((l[4].text.trim_end(), l[4].col, l[4].cells), ("e", 8, 12));
         assert_eq!(s.cursor, Some((0, 9)));
-        assert_eq!(t.text((0, 3), (0, 0)), "abcd");
-        t.text((9, 999), (0, 0));
+        t.process(b"\x1b[?25l");
+        assert_eq!(t.snapshot().cursor, None);
     }
 
     #[test]
-    fn scrolls_back_and_stays_in_bounds() {
+    fn history_keeps_its_numbers() {
         let mut t = Terminal::new(10, 2);
         for i in 0..9 {
             t.process(format!("{i}\r\n").as_bytes());
         }
-        t.scroll(3);
+        let numbers = |t: &mut Terminal, r| {
+            let (first, lines) = t.history(r);
+            (first, lines.iter().map(text).collect::<Vec<_>>())
+        };
+        assert_eq!(t.snapshot().history, 0..8);
+        assert_eq!(numbers(&mut t, 0..99).1, ["0", "1", "2", "3", "4", "5", "6", "7"]);
+        assert_eq!(numbers(&mut t, 3..6), (3, vec!["3".into(), "4".into(), "5".into()]));
+        assert_eq!(text(&t.snapshot().lines[0]), "8", "looking back doesn't move the screen");
+        // A taller screen takes lines back, a lower one gives them again.
+        t.resize(10, 5);
         let s = t.snapshot();
-        assert_eq!((s.scrolled, row(&s, 0).as_str(), s.cursor), (3, "5", None));
-        t.scroll(i32::MAX);
-        assert_eq!(row(&t.snapshot(), 0), "0");
-        t.scroll(i32::MIN);
-        assert_eq!(t.snapshot().scrolled, 0);
+        assert_eq!((s.history.clone(), text(&s.lines[0])), (0..5, "5".to_string()));
+        t.resize(10, 2);
+        assert_eq!(t.snapshot().history, 0..8);
+        // More than is kept: the numbers go on.
+        for i in 9..6000 {
+            t.process(format!("{i}\r\n").as_bytes());
+        }
+        let h = t.snapshot().history;
+        assert_eq!(h, 999..5999);
+        assert_eq!(numbers(&mut t, 0..1000), (999, vec!["999".to_string()]));
+        assert_eq!(numbers(&mut t, 5998..u64::MAX).1, ["5998"]);
+        #[allow(clippy::reversed_empty_ranges)]
+        for r in [7000..8000, 5500..5400, 3..3] {
+            assert!(numbers(&mut t, r).1.is_empty());
+        }
+    }
+
+    #[test]
+    fn long_lines_are_marked() {
+        let mut t = Terminal::new(4, 3);
+        t.process(b"abcdef\r\ng");
+        let s = t.snapshot();
+        assert_eq!([0, 1, 2].map(|i| s.lines[i].continues), [true, false, false]);
     }
 
     #[test]
@@ -381,20 +381,21 @@ mod tests {
         /// Whatever a server sends, the screen can be drawn and is whole.
         #[test]
         fn any_bytes_make_a_whole_screen(
-            parts in prop::collection::vec((prop::collection::vec(any::<u8>(), 0..200), "(\x1b\\[[0-9;]{0,12}[@-~]|[ -~]|\u{4f60}){0,40}", any::<(u16, u16, i32)>()), 0..8)
+            parts in prop::collection::vec((prop::collection::vec(any::<u8>(), 0..200), "(\x1b\\[[0-9;]{0,12}[@-~]|[ -~]|\u{4f60}){0,40}", any::<(u16, u16, u64)>()), 0..8)
         ) {
             let mut t = Terminal::new(80, 24);
-            for (raw, text, (cols, rows, lines)) in parts {
+            for (raw, codes, (cols, rows, from)) in parts {
                 t.process(&raw);
-                t.process(text.as_bytes());
+                t.process(codes.as_bytes());
                 let (cols, rows) = clamp_size(cols, rows);
                 t.resize(cols, rows);
-                t.scroll(lines);
+                t.history(from..from.saturating_add(1000));
+                t.history(0..u64::MAX);
                 let s = t.snapshot();
                 prop_assert_eq!(s.lines.len(), rows as usize);
                 for l in &s.lines {
                     let mut at = 0;
-                    for r in l {
+                    for r in &l.runs {
                         prop_assert!(r.col >= at && r.cells > 0);
                         at = r.col + r.cells;
                     }
