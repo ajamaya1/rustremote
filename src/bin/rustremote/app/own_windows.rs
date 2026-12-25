@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo};
 
-use super::{dot, App, OpenTab};
+use super::{address, App, OpenTab, SHORT};
 use crate::store::{Protocol, Session};
 use crate::tabs::{no_more_turns, take_turn, TabHost, TabSession, TabStatus, BEAT};
+use crate::theme::{self, Button, Icon, Kind, NAME};
 
 /// A window not drawn for this long is minimised or fully covered.
 const UNSEEN: Duration = Duration::from_millis(1500);
@@ -57,6 +58,8 @@ struct Own {
     /// None only for a moment, while the session moves.
     inner: Option<Box<dyn TabSession>>,
     name: String,
+    /// Where it goes to, to show beside its state.
+    address: String,
     /// The saved session it belongs to.
     session: String,
     /// Fixed when the window is made: a change would move the window.
@@ -65,6 +68,8 @@ struct Own {
     place: Option<Place>,
     placing: u8,
     drawn: Instant,
+    /// The look its title bar was last told about.
+    look: Option<egui::ThemePreference>,
     #[cfg(windows)]
     hwnd: isize,
 }
@@ -77,6 +82,9 @@ struct Windows {
     made: u64,
     /// Last input in any of them.
     used: Option<Instant>,
+    /// The one that has the keyboard.
+    #[cfg(any(target_os = "macos", test))]
+    keyboard: Option<ViewportId>,
     icon: Option<Arc<egui::IconData>>,
 }
 
@@ -93,6 +101,13 @@ pub(super) fn last_used() -> Option<Duration> {
     WINDOWS.with_borrow_mut(|w| w.used.take()).map(|t| t.elapsed())
 }
 
+/// The session's window that has the keyboard, for the Mac's menu bar.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn with_keyboard() -> Option<ViewportId> {
+    let id = WINDOWS.with_borrow(|w| w.keyboard)?;
+    find(id).map(|_| id)
+}
+
 /// Stands in for a session that is in its own window.
 struct InWindow(ViewportId, Rc<RefCell<Own>>);
 
@@ -104,7 +119,8 @@ impl InWindow {
 
 impl TabSession for InWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _: &TabHost) {
-        ui.centered_and_justified(|ui| ui.weak("This session is in its own window."));
+        ui.add_space(ui.available_height() * 0.4);
+        theme::centred(ui, "This session is in its own window.");
     }
     /// Its window draws it, unless that is minimised.
     fn hidden(&mut self) {
@@ -126,6 +142,9 @@ impl TabSession for InWindow {
             t.disconnect();
         }
     }
+    fn note(&self) -> Option<&'static str> {
+        self.with(|t| t.note()).flatten()
+    }
     fn log(&self) -> Vec<String> {
         self.with(|t| t.log()).unwrap_or_default()
     }
@@ -140,26 +159,22 @@ pub(super) fn keep(old: Option<&OpenTab>, s: &Session, mut inner: Box<dyn TabSes
         let mut o = own.borrow_mut();
         o.inner = Some(inner);
         o.name.clone_from(&s.name);
+        o.address = address(s);
     }
     Box::new(InWindow(id, own))
 }
 
 /// The menu of a tab: true if the session should change places.
 pub(super) fn menu(ui: &mut egui::Ui, t: &OpenTab) -> bool {
-    let clicked = if t.inner.window().is_some() {
-        ui.button("Back to a tab").clicked()
-    } else {
-        let can = can_move(&t.session);
-        let r = ui.add_enabled(can, egui::Button::new("Move to its own window"));
-        if !can {
-            ui.weak(if cfg!(windows) { "On Windows, RDP and Windows 365\nsessions stay in tabs." } else { "Windows 365 sessions stay in tabs." });
-        }
-        r.clicked()
-    };
-    if clicked {
-        ui.close_menu();
+    if t.inner.window().is_some() {
+        return theme::menu_item(ui, "Back to a tab");
     }
-    clicked
+    let can = can_move(&t.session);
+    let picked = ui.add_enabled_ui(can, |ui| theme::menu_item(ui, "Move to its own window")).inner;
+    if !can {
+        theme::small(ui, if cfg!(windows) { "On Windows, RDP and Windows 365 sessions stay in tabs." } else { "Windows 365 sessions stay in tabs." });
+    }
+    picked
 }
 
 /// This thread's window with this content area (in pixels) and title; 0 if none.
@@ -217,7 +232,7 @@ impl Drop for Own {
 
 impl Own {
     fn title(&self, locked: bool) -> String {
-        if locked { "Locked - RustRemote".into() } else { format!("{} - RustRemote", self.name) }
+        if locked { format!("Locked - {NAME}") } else { format!("{} - {NAME}", self.name) }
     }
 
     /// At most 250 redraws a second, like the main window.
@@ -276,26 +291,42 @@ impl Own {
         0
     }
 
-    /// The line above the session.
-    fn bar(&mut self, ui: &mut egui::Ui, status: &TabStatus, full: bool) {
-        ui.horizontal(|ui| {
-            dot(ui, Some(App::status_color(status)));
-            let text = App::status_text(status);
-            let short: String = if text.chars().count() > 60 { text.chars().take(57).chain("…".chars()).collect() } else { text.clone() };
-            ui.colored_label(App::status_color(status), short).on_hover_text(text);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Back to a tab").on_hover_text("Show this session in the main window again").clicked() {
-                    self.ask = Some(Ask::BackToTab);
+    /// The line above the session, like the one in the main window.
+    fn bar(&mut self, ui: &mut egui::Ui, status: &TabStatus, note: Option<&str>, full: bool) {
+        let text = App::status_text(status);
+        let ended = matches!(status, TabStatus::Closed(_));
+        ui.set_height(32.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if ui.add(Button::new(Kind::Quiet, "Back to a tab").icon(Icon::Back)).on_hover_text("Show this session in the main window again").clicked() {
+                self.ask = Some(Ask::BackToTab);
+            }
+            // A session that ended needs the room for other buttons.
+            let name = if full { "Exit full screen" } else { "Full screen" };
+            if (full || !ended) && ui.add(Button::new(Kind::Quiet, name).icon(if full { Icon::Window } else { Icon::Full })).clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+            }
+            if ended {
+                if theme::button(ui, Kind::Quiet, "Reconnect as…").on_hover_text("Type the username/password again").clicked() {
+                    self.ask = Some(Ask::ReconnectAs);
                 }
-                if ui.small_button(if full { "Exit full screen" } else { "⛶ Full screen" }).clicked() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+                if ui.add(Button::new(Kind::Quiet, "Reconnect").icon(Icon::Sync)).clicked() {
+                    self.ask = Some(Ask::Reconnect);
                 }
-                if matches!(status, TabStatus::Closed(_)) {
-                    if ui.small_button("Reconnect as…").on_hover_text("Type the username/password again").clicked() {
-                        self.ask = Some(Ask::ReconnectAs);
-                    }
-                    if ui.small_button("⟳ Reconnect").clicked() {
-                        self.ask = Some(Ask::Reconnect);
+            }
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                theme::dot_label(ui, App::light(status));
+                // A long reason has its own line below.
+                let words = if text.chars().count() > SHORT { text.split(':').next().unwrap_or_default() } else { &text };
+                let long = |s: &str| ui.fonts(|f| f.layout_no_wrap(s.into(), egui::FontId::proportional(14.0), theme::AS_IS).size().x) + 8.0;
+                let fits = long(words) + long(&self.address) + note.map_or(0.0, |n| long(n) + 16.0) <= ui.available_width();
+                theme::announce(&ui.add(egui::Label::new(words).truncate()).on_hover_text(&text));
+                if fits {
+                    theme::quiet(ui, &self.address);
+                    if let Some(n) = note {
+                        theme::chip(ui, n);
                     }
                 }
             });
@@ -303,19 +334,32 @@ impl Own {
     }
 
     fn locked(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.35).max(20.0));
-            ui.heading("RustRemote is locked");
-            ui.add_space(8.0);
-            if ui.button("Unlock in the main window").clicked() {
+        ui.add_space(((ui.available_height() - 190.0) * 0.42).max(16.0));
+        theme::column(ui, theme::GATE, 24.0, |ui| {
+            theme::big_logo(ui);
+            theme::centred_title(ui, &format!("{NAME} is locked"));
+            ui.add_space(16.0);
+            if ui.add(theme::wide_button(ui, "Unlock in the main window")).clicked() {
                 self.ask = Some(Ask::MainWindow);
             }
         });
     }
 }
 
+/// Notes which window has the keyboard, and tells the menu bar soon.
+#[cfg(any(target_os = "macos", test))]
+fn keyboard_at(ctx: &egui::Context, id: ViewportId, here: bool) {
+    let changed = WINDOWS.with_borrow_mut(|w| {
+        let now = if here { Some(id) } else { w.keyboard.filter(|k| *k != id) };
+        std::mem::replace(&mut w.keyboard, now) != now
+    });
+    if changed {
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+}
+
 /// Draws one session's window.
-fn draw(ctx: &egui::Context, id: ViewportId) {
+pub(super) fn draw(ctx: &egui::Context, id: ViewportId) {
     let Some(own) = find(id) else { return }; // it is about to close
     let Ok(mut own) = own.try_borrow_mut() else { return };
     let own = &mut *own;
@@ -324,21 +368,35 @@ fn draw(ctx: &egui::Context, id: ViewportId) {
     if used {
         WINDOWS.with_borrow_mut(|w| w.used = Some(Instant::now()));
     }
+    #[cfg(any(target_os = "macos", test))]
+    keyboard_at(ctx, id, info.focused == Some(true));
     take_turn(id, info.minimized == Some(true));
     own.follow(ctx, &info);
+    theme::title_bar(ctx, &mut own.look);
+    let t = theme::of(ctx);
     let Some(mut inner) = own.inner.take() else { return };
     if crate::vault::is_unlocked() {
         let host = TabHost { parent_hwnd: own.handle(&info, ctx.pixels_per_point()), pixels_per_point: ctx.pixels_per_point() };
-        egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).inner_margin(0)).show(ctx, |ui| {
-            let margin = egui::Margin { left: 6, right: 6, top: 4, bottom: 4 };
-            egui::Frame::new().inner_margin(margin).show(ui, |ui| own.bar(ui, &inner.status(), info.fullscreen == Some(true)));
-            ui.add(egui::Separator::default().spacing(0.0));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(t.page)).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (status, note) = (inner.status(), inner.note());
+            let edge = egui::Margin { left: 16, right: 8, top: 4, bottom: 4 };
+            egui::Frame::new().inner_margin(edge).show(ui, |ui| own.bar(ui, &status, note, info.fullscreen == Some(true)));
+            let text = App::status_text(&status);
+            if text.chars().count() > SHORT {
+                egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 8 }).show(ui, |ui| {
+                    theme::wrap(ui);
+                    theme::quiet(ui, text);
+                });
+            }
+            let r = ui.available_rect_before_wrap();
+            ui.painter().line_segment([r.left_top(), r.right_top()], egui::Stroke::new(1.0_f32, t.line));
             inner.ui(ui, &host);
         });
     } else {
         // No picture, and no key or click reaches the computer.
         inner.hidden();
-        egui::CentralPanel::default().show(ctx, |ui| own.locked(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(t.locked)).show(ctx, |ui| own.locked(ui));
     }
     own.inner = Some(inner);
     if info.close_requested() {
@@ -418,6 +476,9 @@ impl App {
     }
 
     fn raise_main(&self) {
+        // Closed, not minimised: egui can't bring it back.
+        #[cfg(target_os = "macos")]
+        rustremote::mac_menu::show_window();
         self.raise(ViewportId::ROOT);
     }
 
@@ -452,12 +513,14 @@ impl App {
                 id,
                 inner: None,
                 name: t.session.name.clone(),
+                address: address(&t.session),
                 session: t.session.id.clone(),
                 builder,
                 ask: None,
                 place,
                 placing: PLACING,
                 drawn: Instant::now(),
+                look: None,
                 #[cfg(windows)]
                 hwnd: 0,
             }));

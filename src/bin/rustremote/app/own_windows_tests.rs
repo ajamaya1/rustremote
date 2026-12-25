@@ -206,6 +206,15 @@ fn windows_scenario() {
     d.main();
     assert!(d.windows[&id].commands.contains(&ViewportCommand::Focus));
 
+    // The Mac's menu bar has to know who has the keyboard.
+    let focus = |f| ViewportInfo { focused: Some(f), ..Default::default() };
+    d.window(id, focus(true), vec![]);
+    assert_eq!(with_keyboard(), Some(id));
+    d.window(id, focus(false), vec![]);
+    assert_eq!(with_keyboard(), None);
+    d.window(id, focus(true), vec![]);
+    take(&notes);
+
     // Typing there counts as using the app.
     assert!(last_used().is_none(), "the main window has just asked");
     d.window(id, Default::default(), typed("b"));
@@ -241,6 +250,7 @@ fn windows_scenario() {
     take(&notes);
     d.main();
     assert!(d.windows.is_empty() && d.app.active_tab == Some(1));
+    assert_eq!(with_keyboard(), None);
     assert_eq!(take(&notes), ["hidden", "moved to the main window", "drawn as a tab"]);
 
     // Closing the window ends the session, also while locked, without asking.
@@ -569,7 +579,8 @@ impl eframe::App for Real {
             6 => t > 0.7 && {
                 assert!(self.inject.is_none() && self.slow.lock().unwrap().is_empty());
                 self.focus = Some(self.id(0));
-                assert!(ctx.fonts(|f| f.has_glyphs(&egui::FontId::proportional(14.0), "↗⛶⟳")));
+                assert_eq!(with_keyboard(), Some(self.id(1)), "until the next one is drawn");
+                assert!(ctx.fonts(|f| f.has_glyphs(&egui::FontId::proportional(14.0), "↗")));
                 #[cfg(windows)]
                 {
                     let h: std::collections::BTreeSet<isize> = (0..3).map(|i| find(self.id(i)).unwrap().borrow().hwnd).collect();
@@ -593,7 +604,8 @@ impl eframe::App for Real {
                 assert!(self.fast.lock().unwrap().is_empty(), "nothing typed gets through");
                 unlock(&mut self.app);
                 // Only the minimised main window can lock the vault later on.
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                // On a Mac it is closed, which leaves the app running.
+                ctx.send_viewport_cmd(if cfg!(target_os = "macos") { ViewportCommand::Close } else { ViewportCommand::Minimized(true) });
                 true
             },
             10 => t > 1.5 && {
@@ -605,6 +617,8 @@ impl eframe::App for Real {
                 #[cfg(windows)]
                 // SAFETY: a query.
                 assert_ne!(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(self.app.parent_hwnd) }, 0);
+                #[cfg(target_os = "macos")]
+                assert!(!main_is_open(), "closed");
                 let n = self.drawn[&ViewportId::ROOT].0;
                 assert!(n >= 4, "the main window still looks after the rest: {n}");
                 // Closing works meanwhile.
@@ -621,6 +635,8 @@ impl eframe::App for Real {
             },
             14 => self.save("4-one-back", 2) && {
                 assert!(connected(&self.app));
+                #[cfg(target_os = "macos")]
+                assert!(main_is_open(), "it came back for the tab");
                 let id = self.id(1);
                 ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(Pos2::new(140.0, 120.0)));
                 ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(Vec2::new(700.0, 420.0)));
@@ -687,6 +703,8 @@ impl eframe::App for Real {
                 self.rates("slow to draw");
                 assert!(!cfg!(windows) || (self.drawn.len() == 3 && self.drawn.values().all(|d| d.0 >= 3)));
                 self.heavy = None;
+                #[cfg(target_os = "macos")]
+                crate::app::mac_app::closing_quits();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 true
             },
@@ -704,8 +722,17 @@ impl eframe::App for Real {
     }
 }
 
+/// Is the main window on screen? egui doesn't know about closed ones.
+#[cfg(target_os = "macos")]
+fn main_is_open() -> bool {
+    let app = objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
+    app.windows().iter().any(|w| w.isVisible() && w.title().to_string() == MAIN)
+}
+
+const MAIN: &str = "RustRemote window test";
+
 /// Not run by itself: opens real windows for half a minute and saves pictures
-/// to RR_SHOTS. Needs a throwaway RUSTREMOTE_DATA_DIR.
+/// to RR_WINDOWS. Needs a throwaway RUSTREMOTE_DATA_DIR.
 #[test]
 #[ignore]
 fn real_windows() {
@@ -715,11 +742,11 @@ fn real_windows() {
 }
 
 /// macOS only opens windows from the main thread, where tests never run: with
-/// RR_SHOTS set, this runs instead of all tests, before `main`.
+/// RR_WINDOWS set, this runs instead of all tests, before `main`.
 #[cfg(target_os = "macos")]
 mod on_main_thread {
     extern "C" fn run() {
-        if std::env::var_os("RR_SHOTS").is_some() {
+        if std::env::var_os("RR_WINDOWS").is_some() {
             super::with_real_windows();
             std::process::exit(0);
         }
@@ -730,7 +757,7 @@ mod on_main_thread {
 }
 
 fn with_real_windows() {
-    let (Some(out), Some(_)) = (std::env::var_os("RR_SHOTS"), std::env::var_os("RUSTREMOTE_DATA_DIR")) else { return };
+    let (Some(out), Some(_)) = (std::env::var_os("RR_WINDOWS"), std::env::var_os("RUSTREMOTE_DATA_DIR")) else { return };
     let (fast, slow) = (Notes::default(), Notes::default());
     let mut servers = Vec::new();
     for (n, colour, ms) in [(&fast, [40, 90, 160], 5), (&slow, [150, 60, 40], 2000)] {
@@ -740,7 +767,7 @@ fn with_real_windows() {
         std::thread::spawn(move || serve(l, colour, Duration::from_millis(ms), n));
     }
     let o = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_title("RustRemote window test").with_inner_size([1150.0, 720.0]),
+        viewport: ViewportBuilder::default().with_title(MAIN).with_inner_size([1150.0, 720.0]),
         vsync: !cfg!(windows),
         #[cfg(windows)]
         event_loop_builder: Some(Box::new(|b| {

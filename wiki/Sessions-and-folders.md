@@ -4,7 +4,7 @@ A **session** is a saved computer: its address, login and options.
 
 ## Add one
 
-Click **➕ New session**, or press **Ctrl+N** (Mac: **Cmd+N**) on the Home screen.
+Click **New session**, or press **Ctrl+N** (Mac: **Cmd+N**) on the Home screen.
 
 ## The edit screen
 
@@ -18,10 +18,10 @@ Click a session that isn't connected to edit it. You'll find its **Name**, **Fol
 
 ## Folders
 
-1. Type a name in the **Folder** box (for example `Home` or `Office`), or choose one with **pick…**.
+1. Type a name in the **Folder** box (for example `Home` or `Office`), or choose one with the arrow beside it.
 2. Or right-click a session → **📁 Move to folder** → a folder, or **New folder…**.
 
-Right-click a folder for **▶ Connect all**, **⏹ Disconnect all**, **➕ New session here** and **✏ Rename folder…**. Sessions without a folder appear under **Ungrouped**.
+Right-click a folder for **Connect all**, **Disconnect all**, **New session here** and **Rename folder…**. Sessions without a folder appear under **No folder**.
 
 ## Finding a session
 
@@ -34,11 +34,11 @@ Press **Ctrl+F** (Mac: **Cmd+F**) on the Home screen and start typing. It search
 | Double-click a session | Connect. Double-click again to disconnect. |
 | Middle-click a connected session | Disconnect |
 | Click a connected session | Show its tab |
-| Right-click a session | **▶ Connect**, **🔑 Connect as…** (type a different login), **👁 Show**, **⏹ Disconnect**, **⟳ Reconnect**, **✏ Edit** and more |
+| Right-click a session | **Connect**, **Connect as…** (type a different login), **Show**, **Disconnect**, **Reconnect**, **Edit** and more |
 
 The dot shows the state: green = connected, yellow = connecting, orange = reconnecting, red = ended with an error, empty ring = not connected.
 
-**Mac:** no middle button on your trackpad or mouse? Double-click, or right-click → **⏹ Disconnect**.
+**Mac:** no middle button on your trackpad or mouse? Double-click, or right-click → **Disconnect**.
 
 ## A session in its own window
 
@@ -49,13 +49,21 @@ Windows 365 sessions stay in tabs. On Windows, RDP sessions do too: see [Separat
 ## Duplicate and delete
 
 - **Duplicate:** right-click → **⧉ Duplicate**. You get a copy with "(copy)" in its name. Its saved password isn't copied.
-- **Delete:** right-click → **🗑 Delete…**, then click **Click again to delete** on the screen that opens. (From the edit screen: **🗑 Delete**, then **Click again to delete**.) The saved password is deleted too.
+- **Delete:** right-click → **Delete…**, then click **Click again to delete** on the screen that opens. (From the edit screen: **Delete**, then **Click again to delete**.) The saved password is deleted too.
 
 ## Tabs
 
-- Click a tab to switch. **✖** or a middle-click closes it.
+- Click a tab to switch. Its cross or a middle-click closes it.
 - Right-click a tab for **Reconnect**, **Reconnect as…**, **Show log**, **Edit session** and **Close**.
-- **⛶ Full screen** shows only the session. **🗗 Exit full screen** brings everything back.
-- **◀ / ▶** hides or shows the session list.
+- **Full screen** shows only the session. **Exit full screen** brings everything back.
+- The button at the top left hides or shows the session list.
 
 While you're inside a session, your keys go to the other computer, so Home screen shortcuts don't apply.
+
+## On a Mac: menus, closing and quitting
+
+- The menu bar has New Session, Import, Export, Settings, Lock Vault, full screen and more. The menus also work inside a session; their shortcuts don't, because those keys go to the other computer. Only **Cmd+Q**, **Cmd+H** and **Option+Cmd+H** always stay with your Mac.
+- **Edit** → **Copy** and **Paste** inside a session do what Cmd+C and Cmd+V do there.
+- Closing the window doesn't end anything: RustRemote and its open sessions keep running. Click its Dock icon to get the window back.
+- **Quit** ends open sessions, so it asks first.
+- The window comes back where you left it.

@@ -5395,6 +5395,7 @@ dependencies = [
  "sha2 0.10.9",
  "socket2 0.5.10",
  "tokio",
+ "ttf-parser",
  "vt100",
  "webview2-com",
  "windows 0.58.0",

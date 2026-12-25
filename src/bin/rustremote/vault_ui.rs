@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui;
 use zeroize::Zeroize;
 
 use crate::audit;
 use crate::passkey;
 use crate::store::{self, Store};
+use crate::theme::{self, Button, Kind};
 use crate::winsec::{self, SYSTEM};
 use crate::vault::{self, check_new_password, KdfParams, NewKey, Vault, MIN_PASSWORD_LEN};
 
@@ -34,7 +35,7 @@ pub fn take_notice() -> Option<String> {
 
 /// Locks the vault. If an edit couldn't be saved, that is told after the next
 /// unlock.
-fn save_and_lock(g: &mut Option<Vault>) {
+pub fn save_and_lock(g: &mut Option<Vault>) {
     if let Err(e) = vault::lock_in(g) {
         *NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Your last edit was lost: it couldn't be saved when the vault locked ({e:#})."));
     }
@@ -178,15 +179,23 @@ impl VaultGate {
         Self { methods: vault::methods(&dir), recovering: false, how: if passkey::unavailable().is_none() { Unlock::Hello } else { Unlock::Password }, code: None, code_saved: false, offered: false, locked_at: Instant::now(), dir, mode, pw: String::new(), pw2: String::new(), error: None, pending: None, auto_tried: false, focus_pending: true, last_activity: Instant::now(), last_seen: SystemTime::now(), show_pw: false, fails: 0, wait_until: Instant::now() }
     }
 
+    /// For pictures: open, or locked with a passkey. Asks for nothing.
+    #[cfg(test)]
+    pub fn pretend(&mut self, open: bool) {
+        (self.auto_tried, self.offered) = (true, true);
+        self.mode = if open { Mode::Unlocked } else { Mode::Unlock };
+        self.methods = vault::Methods { passkey: true, password: true };
+    }
+    /// For pictures: the first start.
+    #[cfg(test)]
+    pub fn pretend_new(&mut self) {
+        (self.mode, self.how) = (Mode::Create { migrating: false }, Unlock::Password);
+    }
+
     /// For measurements, with a vault that is already open.
     #[cfg(all(test, windows))]
     pub fn already_unlocked(&mut self) {
         self.mode = Mode::Unlocked;
-    }
-
-    #[cfg(all(test, windows))]
-    pub fn pick_no_lock(&mut self) {
-        self.how = Unlock::Never;
     }
 
     /// For tests that installed a vault themselves.
@@ -217,11 +226,19 @@ impl VaultGate {
         self.error = None;
     }
 
-    /// Call once per frame before drawing the normal UI. Returns the Store the
-    /// moment the vault gets unlocked/created. While locked it draws the gate
-    /// in the CentralPanel; the caller should then skip its own UI
-    /// (`!gate.is_unlocked()`).
+    #[cfg(test)]
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Store> {
+        let got = self.poll(ctx);
+        if !self.is_unlocked() {
+            self.draw(ctx, false);
+        }
+        got
+    }
+
+    /// Call once per frame before drawing anything. Returns the Store the
+    /// moment the vault gets unlocked/created. While it is locked
+    /// (`!gate.is_unlocked()`), draw nothing of what is in it, but `draw`.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<Store> {
         if self.is_unlocked() {
             return None;
         }
@@ -280,21 +297,37 @@ impl VaultGate {
             self.start_passkey_unlock(ctx);
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.12).max(20.0));
-                ui.set_max_width(420.0);
-                ui.heading("RustRemote");
-                ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
-                ui.add_space(8.0);
-                match self.mode {
-                    Mode::Create { migrating } => self.create_screen(ui, ctx, migrating),
-                    Mode::Unlock => self.unlock_screen(ui, ctx),
-                    Mode::Unlocked => {}
-                }
+        None
+    }
+
+    /// The lock screen, in the middle of the window. `running`: sessions are
+    /// still open behind it. It doesn't say which.
+    pub fn draw(&mut self, ctx: &egui::Context, running: bool) {
+        let t = theme::of(ctx);
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(t.locked)).show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                // As high as it was drawn last, to be in the middle.
+                let id = ui.id().with("height");
+                let height = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(420.0);
+                let all = ui.available_height();
+                ui.add_space(((all - height) * 0.42).max(16.0));
+                let wide = if matches!(self.mode, Mode::Create { .. }) { 440.0 } else { theme::GATE };
+                theme::column(ui, wide, 24.0, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    let top = ui.cursor().top();
+                    match self.mode {
+                        Mode::Create { migrating } => self.create_screen(ui, ctx, migrating),
+                        Mode::Unlock => self.unlock_screen(ui, ctx, running),
+                        Mode::Unlocked => {}
+                    }
+                    let now = ui.cursor().top() - top;
+                    if (now - height).abs() > 1.0 {
+                        ui.data_mut(|d| d.insert_temp(id, now));
+                        ctx.request_repaint();
+                    }
+                });
             });
         });
-        None
     }
 
     fn start_windows_unlock(&mut self, ctx: &egui::Context) {
@@ -324,10 +357,10 @@ impl VaultGate {
         self.wait_until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
     }
 
-    fn password_field(&mut self, ui: &mut egui::Ui, which: u8, hint: &str, enabled: bool) -> egui::Response {
+    fn password_field(&mut self, ui: &mut egui::Ui, which: u8, name: &str, width: f32, enabled: bool) -> egui::Response {
         let focus = which == 0 && self.focus_pending && enabled;
         let text = if which == 0 { &mut self.pw } else { &mut self.pw2 };
-        let r = ui.add_enabled(enabled, egui::TextEdit::singleline(text).password(!self.show_pw).hint_text(hint).desired_width(320.0));
+        let r = ui.add_enabled_ui(enabled, |ui| theme::password(ui, text, name, "", width, &mut self.show_pw)).inner;
         if focus {
             r.request_focus();
             self.focus_pending = false;
@@ -336,56 +369,52 @@ impl VaultGate {
     }
 
     fn create_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, migrating: bool) {
-        ui.label(RichText::new("Create your vault").size(18.0));
-        ui.add_space(6.0);
+        theme::centred_title(ui, "Create your vault");
         if migrating {
             ui.label("Found an existing sessions.json from an earlier version: your sessions, credentials and saved passwords (from Windows Credential Manager) will be imported into the encrypted vault. The old sessions.json is kept as sessions.json.migrated.");
         } else {
-            ui.label("All sessions, credentials and passwords are stored in one encrypted file.");
+            theme::centred(ui, "Your sessions and passwords are kept in one encrypted file.");
         }
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         let idle = self.busy().is_none();
         let hello_ok = passkey::unavailable().is_none();
-        ui.label(RichText::new("How do you want to unlock it?").strong());
+        theme::strong(ui, "How do you want to unlock it?", 14.0);
         ui.add_enabled_ui(idle, |ui| {
             let (name, how) = if cfg!(windows) { ("Windows Hello", "face, fingerprint or PIN") } else { ("Touch ID", "or your Mac's login password") };
-            ui.add_enabled_ui(hello_ok, |ui| ui.radio_value(&mut self.how, Unlock::Hello, format!("{name} ({how}): nothing to type")))
-                .response
+            ui.add_enabled_ui(hello_ok, |ui| theme::radio(ui, &mut self.how, Unlock::Hello, &format!("{name} ({how}): nothing to type")))
+                .inner
                 .on_disabled_hover_text(passkey::unavailable().unwrap_or(""));
-            ui.radio_value(&mut self.how, Unlock::Password, "A master password");
+            theme::radio(ui, &mut self.how, Unlock::Password, "A master password");
             if vault::lock_off_allowed() {
-                ui.radio_value(&mut self.how, Unlock::Never, "No lock: it is always open for me on this computer");
+                theme::radio(ui, &mut self.how, Unlock::Never, "No lock: it is always open for me on this computer");
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(12.0);
+        let label = if migrating { "Create vault and import" } else { "Create vault" };
 
         let mut submit = false;
         if self.how != Unlock::Password {
             let never = self.how == Unlock::Never;
             let code = self.code.get_or_insert_with(new_code).clone();
             let quick = if cfg!(windows) { "Windows Hello" } else { "Touch ID" };
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new("Your recovery code").strong());
-                ui.label(if never {
-                    "It opens the vault on another computer, or if your account on this one is reset. Write it down and keep it away from this computer. It is shown only now."
-                } else {
-                    "It opens the vault when your passkey can't, for example on a new computer. Write it down and keep it away from this computer. It is shown only now."
-                });
-                if !never {
-                    ui.weak(format!("You'll unlock with {quick}; this code is the way in without it."));
-                }
-                ui.label("It is also your master password. Keep it, even if you later turn on \"Require the passkey\" and get a second code.");
-                ui.add(egui::Label::new(RichText::new(code.as_str()).monospace().size(18.0)).selectable(true));
-                ui.checkbox(&mut self.code_saved, "I have saved the recovery code");
+            theme::strong(ui, "Your recovery code", 14.0);
+            theme::code(ui, code.as_str());
+            ui.label(if never {
+                "It opens the vault on another computer, or if your account on this one is reset. Write it down and keep it away from this computer. It is shown only now."
+            } else {
+                "It opens the vault when your passkey can't, for example on a new computer. Write it down and keep it away from this computer. It is shown only now."
             });
-            if never {
-                ui.colored_label(AMBER, NO_LOCK_RISK);
+            if !never {
+                theme::small(ui, format!("You'll unlock with {quick}; this code is the way in without it."));
             }
+            theme::small(ui, "It is also your master password. Keep it, even if you later turn on \"Require the passkey\" and get a second code.");
+            if never {
+                theme::warn(ui, NO_LOCK_RISK);
+            }
+            ui.add_space(4.0);
+            theme::check(ui, &mut self.code_saved, "I have saved the recovery code");
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(ui.available_width() / 2.0 - 60.0);
-                submit = ui.add_enabled(idle && self.code_saved, egui::Button::new(if migrating { "Create vault and import" } else { "Create vault" })).clicked();
-            });
+            submit = ui.add_enabled(idle && self.code_saved, theme::wide_button(ui, label)).clicked();
             if submit {
                 let dir = self.dir.clone();
                 let working = if never { "Creating vault..." } else if cfg!(windows) { "Creating vault... then follow the Windows Hello dialog" } else { "Creating vault... then follow the Touch ID dialog" };
@@ -414,22 +443,17 @@ impl VaultGate {
             return;
         }
 
-        ui.colored_label(Color32::from_rgb(230, 170, 60), "There is NO way to recover a forgotten master password. If you lose it, the vault's contents are gone for good.");
-        ui.add_space(10.0);
-        let r1 = self.password_field(ui, 0, &format!("Master password (min {MIN_PASSWORD_LEN} characters)"), idle);
-        ui.add_space(4.0);
-        let r2 = self.password_field(ui, 1, "Confirm master password", idle);
-        ui.checkbox(&mut self.show_pw, "Show password");
-        ui.weak("Four or more unrelated words are strong and easy to remember. Pasting from a password manager works too.");
+        let name = format!("Master password (at least {MIN_PASSWORD_LEN} characters)");
+        theme::above(ui, &name);
+        let r1 = self.password_field(ui, 0, &name, f32::INFINITY, idle);
+        theme::above(ui, "Confirm master password");
+        let r2 = self.password_field(ui, 1, "Confirm master password", f32::INFINITY, idle);
+        theme::small(ui, "Four or more unrelated words are strong and easy to remember. Pasting from a password manager works too.");
+        theme::warn(ui, "There is NO way to recover a forgotten master password. If you lose it, the vault's contents are gone for good.");
         let enter = (r1.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(8.0);
 
-        ui.horizontal(|ui| {
-            ui.add_space(ui.available_width() / 2.0 - 60.0);
-            if ui.add_enabled(idle, egui::Button::new(if migrating { "Create vault and import" } else { "Create vault" })).clicked() {
-                submit = true;
-            }
-        });
+        submit |= ui.add_enabled(idle, theme::wide_button(ui, label)).clicked();
         if (enter && idle) || submit {
             if let Err(e) = check_new_password(&self.pw) {
                 self.error = Some(e.to_string());
@@ -450,48 +474,68 @@ impl VaultGate {
         self.status_lines(ui);
     }
 
-    fn unlock_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(RichText::new("Vault locked").size(18.0));
-        ui.add_space(10.0);
+    fn unlock_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, running: bool) {
+        let mac = theme::mac_skin();
+        if !mac {
+            theme::big_logo(ui);
+        }
+        theme::centred_title(ui, "Vault locked");
+        theme::centred(ui, if running { "Open sessions keep running." } else { "Unlock it to see your sessions." });
+        ui.add_space(18.0);
         let waiting = self.waiting();
         let idle = self.busy().is_none() && waiting.is_none();
+        let code_needed = !self.methods.password;
+        let typing = !code_needed || self.recovering;
         if self.methods.passkey {
-            let label = if cfg!(windows) { "Unlock with Windows Hello" } else { "Unlock with Touch ID" };
-            if ui.add_enabled(idle, egui::Button::new(RichText::new(label).size(16.0))).on_hover_text("Or another passkey of this vault").clicked() {
+            let label = if mac { "Unlock with Touch ID" } else { "Unlock with Windows Hello" };
+            if ui.add_enabled_ui(idle, |ui| theme::passkey_button(ui, label)).inner.on_hover_text("Or another passkey of this vault").clicked() {
                 self.start_passkey_unlock(ctx);
             }
-            ui.add_space(10.0);
-        }
-        let code_needed = !self.methods.password;
-        if code_needed && !self.recovering {
-            if ui.add_enabled(idle, egui::Button::new("Use the recovery code instead")).clicked() {
-                self.recovering = true;
-                self.focus_pending = true;
+            if typing {
+                theme::between(ui, "or");
             }
+        }
+        if !typing {
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                if ui.add_enabled(idle, Button::new(Kind::Link, "Use the recovery code instead")).clicked() {
+                    self.recovering = true;
+                    self.focus_pending = true;
+                }
+            });
             self.status_lines(ui);
             return;
         }
         if code_needed {
             ui.label("You need both: your master password (if you never chose one, it is the recovery code you got when the vault was created) and the recovery code from turning on \"Require the passkey\".");
         }
-        let hint = if code_needed { "Master password (or first recovery code)" } else { "Master password or recovery code" };
-        let r = self.password_field(ui, 0, hint, self.busy().is_none());
-        let mut enter = r.lost_focus();
-        if code_needed {
-            enter |= self.password_field(ui, 1, "\"Require the passkey\" recovery code", self.busy().is_none()).lost_focus();
-        }
-        ui.checkbox(&mut self.show_pw, "Show password");
-        let enter = enter && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.add_space(8.0);
-        let mut win = false;
-        let mut go = false;
+        let name = if code_needed { "Master password (or first recovery code)" } else { "Master password or recovery code" };
+        let busy = self.busy().is_none();
+        let (mut go, mut win) = (false, false);
+        // One main button: with a passkey, that is the one above.
+        let kind = if self.methods.passkey { Kind::Normal } else { Kind::Main };
+        theme::above(ui, name);
+        let mut enter = false;
         ui.horizontal(|ui| {
-            ui.add_space(ui.available_width() / 2.0 - 110.0);
-            go = ui.add_enabled(idle, egui::Button::new("Unlock")).clicked();
-            if vault::windows_unlock_available(&self.dir) {
-                win = ui.add_enabled(idle, egui::Button::new(format!("Unlock with {SYSTEM}"))).clicked();
+            let button = Button::new(kind, "Unlock");
+            let room = if code_needed { 0.0 } else { button.wide(ui) + 8.0 };
+            enter = self.password_field(ui, 0, name, ui.available_width() - room, busy).lost_focus();
+            if !code_needed {
+                go = ui.add_enabled(idle, button).clicked();
             }
         });
+        if code_needed {
+            let second = "\"Require the passkey\" recovery code";
+            theme::above(ui, second);
+            enter |= self.password_field(ui, 1, second, f32::INFINITY, busy).lost_focus();
+            ui.add_space(8.0);
+            go = ui.add_enabled(idle, theme::wide_button(ui, "Unlock")).clicked();
+        }
+        let enter = enter && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if vault::windows_unlock_available(&self.dir) {
+            ui.add_space(8.0);
+            ui.vertical_centered(|ui| win = ui.add_enabled(idle, Button::new(Kind::Link, &format!("Unlock with {SYSTEM}"))).clicked());
+        }
         if win {
             self.start_windows_unlock(ctx);
         } else if (enter || go) && idle {
@@ -518,7 +562,7 @@ impl VaultGate {
             }
         }
         if let Some(d) = waiting {
-            ui.label(format!("Too many wrong passwords. Try again in {} s.", d.as_secs() + 1));
+            theme::warn(ui, format!("Too many wrong passwords. Try again in {} s.", d.as_secs() + 1));
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.status_lines(ui);
@@ -527,14 +571,10 @@ impl VaultGate {
     fn status_lines(&mut self, ui: &mut egui::Ui) {
         ui.add_space(10.0);
         if let Some(l) = self.busy() {
-            ui.horizontal(|ui| {
-                ui.add_space(ui.available_width() / 2.0 - 90.0);
-                ui.spinner();
-                ui.label(l);
-            });
+            theme::working(ui, l);
         }
         if let Some(e) = &self.error {
-            ui.colored_label(Color32::from_rgb(235, 90, 90), e);
+            theme::result(ui, e, true);
         }
     }
 
@@ -629,6 +669,12 @@ struct ChangePw {
     /// Turning the lock off: waiting for the user to confirm.
     off_ask: bool,
     off_msg: Option<(String, bool)>,
+    /// The boxes for a new master password are open.
+    changing: bool,
+    /// Show what is typed in them.
+    shown: bool,
+    /// Another number of minutes than the list offers.
+    other_minutes: bool,
 }
 
 /// A new passkey, and the challenge it was made for.
@@ -729,10 +775,10 @@ const NO_LOCK_RISK: &str = "Anyone using this computer while you're signed in, a
 fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool, allow_hello: bool) -> bool {
     let mut ok = false;
     let hello = allow_hello && !v.passkeys().is_empty() && passkey::unavailable().is_none();
-    ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(&mut st.pk_pw).password(true).hint_text("Master password or recovery code").desired_width(260.0));
+    ui.horizontal_wrapped(|ui| {
+        let r = theme::password(ui, &mut st.pk_pw, "Master password or recovery code", "Master password or recovery code", 290.0, &mut st.shown);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if ui.button("Continue").clicked() || enter {
+        if theme::button(ui, Kind::Main, "Continue").clicked() || enter {
             ok = is_master(v, &st.pk_pw);
             st.pk_pw.zeroize();
             if !ok {
@@ -740,10 +786,10 @@ fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool
             }
         }
         let label = if cfg!(windows) { "Confirm with Windows Hello" } else { "Confirm with Touch ID" };
-        if hello && st.hello_job.is_none() && ui.button(label).clicked() {
+        if hello && st.hello_job.is_none() && theme::button(ui, Kind::Normal, label).clicked() {
             st.hello_job = Some(prove(ui));
         }
-        if ui.button("Cancel").clicked() {
+        if theme::button(ui, Kind::Quiet, "Cancel").clicked() {
             *cancelled = true;
             st.forget_confirmation();
         }
@@ -755,10 +801,7 @@ fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool
         }
     }
     if st.hello_job.is_some() {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label("Follow the system dialog...");
-        });
+        theme::working(ui, "Follow the system dialog…");
     }
     ok
 }
@@ -766,7 +809,11 @@ fn confirm(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw, cancelled: &mut bool
 /// When the vault locks, while its lock is on.
 fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &rustremote::policy::Policies) {
     let mut win = v.windows_unlock_enabled() && !policy.no_windows_unlock;
-    if ui.add_enabled(!policy.no_windows_unlock && !v.passkey_required(), egui::Checkbox::new(&mut win, if cfg!(windows) { "Unlock with Windows on this PC (no password prompt)" } else { "Unlock with this Mac's keychain (no password prompt)" })).changed() {
+    let can = !policy.no_windows_unlock && !v.passkey_required();
+    let name = if cfg!(windows) { "Unlock with Windows on this PC" } else { "Unlock with this Mac's keychain" };
+    let about = if cfg!(target_os = "macos") { format!("No password prompt. Any program running under your account could then open the vault. {MAC_KEYCHAIN_NOTE}") } else { "No password prompt. Any program running under your account could then open the vault.".into() };
+    let r = ui.add_enabled_ui(can, |ui| theme::switch_row(ui, name, &about, &mut win)).inner;
+    if r.on_disabled_hover_text(if policy.no_windows_unlock { MANAGED } else { "Turn off \"Require the passkey\" first." }).changed() {
         st.asking = win;
         st.msg = None;
         if !win {
@@ -779,57 +826,113 @@ fn lock_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, policy: &r
             });
         }
     }
-    if cfg!(target_os = "macos") {
-        ui.weak(MAC_KEYCHAIN_NOTE);
-    }
     if st.asking {
-        ui.weak("Any program running under your account could then open the vault. Enter the master password to turn it on:");
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut st.old).password(true).hint_text("Master password").desired_width(260.0));
-            if ui.button("Turn on").clicked() {
-                let r = if is_master(v, &st.old) { v.set_windows_unlock(true) } else { Err(anyhow::anyhow!("The master password is wrong.")) };
-                audit::log("vault.windows_unlock", if r.is_ok() { "enabled=yes" } else { "enabled=refused" });
-                st.asking = r.is_err();
-                st.old.zeroize();
-                st.msg = Some(match r {
-                    Ok(()) => (format!("Unlocking with {SYSTEM} is on, for this user only."), false),
-                    Err(e) => (format!("{e:#}"), true),
-                });
-            }
-            if ui.button("Cancel").clicked() {
-                st.asking = false;
-                st.old.zeroize();
-            }
+        more(ui, |ui| {
+            theme::warn(ui, "Any program running under your account could then open the vault.");
+            ui.label("Enter the master password to turn it on:");
+            ui.horizontal_wrapped(|ui| {
+                theme::password(ui, &mut st.old, "Master password", "Master password", 290.0, &mut st.shown);
+                if theme::button(ui, Kind::Main, "Turn on").clicked() {
+                    let r = if is_master(v, &st.old) { v.set_windows_unlock(true) } else { Err(anyhow::anyhow!("The master password is wrong.")) };
+                    audit::log("vault.windows_unlock", if r.is_ok() { "enabled=yes" } else { "enabled=refused" });
+                    st.asking = r.is_err();
+                    st.old.zeroize();
+                    st.msg = Some(match r {
+                        Ok(()) => (format!("Unlocking with {SYSTEM} is on, for this user only."), false),
+                        Err(e) => (format!("{e:#}"), true),
+                    });
+                }
+                if theme::button(ui, Kind::Quiet, "Cancel").clicked() {
+                    st.asking = false;
+                    st.old.zeroize();
+                }
+            });
         });
     }
+    theme::line(ui);
 
-    ui.horizontal(|ui| {
-        ui.label("Auto-lock after");
-        let mut m = v.auto_lock_minutes();
-        let drag = ui.add(egui::DragValue::new(&mut m).range(if policy.max_auto_lock.is_some() { 1 } else { 0 }..=policy.max_auto_lock.unwrap_or(1440)).suffix(" min"));
-        if drag.changed() {
-            if let Err(e) = v.set_auto_lock_minutes(m) {
-                st.msg = Some((format!("{e:#}"), true));
-            }
-        }
-        if drag.drag_stopped() || drag.lost_focus() {
-            v.log_auto_lock();
-        }
-        match policy.max_auto_lock {
-            Some(m) => ui.weak(format!("(your organization allows up to {m})")),
-            None => ui.weak("(0 = never)"),
-        };
-    });
-    if v.auto_lock_minutes() == 0 || v.auto_lock_minutes() > 15 {
-        ui.colored_label(Color32::from_rgb(230, 170, 60), "Security guidelines recommend 15 minutes or less.");
-    }
+    auto_lock(ui, v, st, policy.max_auto_lock);
+    theme::line(ui);
     let mut lw = v.lock_with_windows();
-    if ui.add_enabled(!policy.lock_with_windows, egui::Checkbox::new(&mut lw, format!("Lock the vault when {} is locked (open sessions keep running)", if cfg!(windows) { "Windows" } else { "the screen" }))).changed() {
+    let name = if cfg!(windows) { "Lock the vault when Windows is locked" } else { "Lock the vault when the screen is locked" };
+    let r = ui.add_enabled_ui(!policy.lock_with_windows, |ui| theme::switch_row(ui, name, "Open sessions keep running.", &mut lw)).inner;
+    if r.on_disabled_hover_text(MANAGED).changed() {
         if let Err(e) = v.set_lock_with_windows(lw) {
             st.msg = Some((format!("{e:#}"), true));
         }
     }
+    theme::line(ui);
 }
+
+/// After how many minutes without use the vault locks. `max`: set by policy.
+fn auto_lock(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, max: Option<u32>) {
+    let now = v.auto_lock_minutes();
+    let mut m = now;
+    let words = |m: u32| match m {
+        0 => "Never".to_string(),
+        1 => "1 minute".to_string(),
+        m => format!("{m} minutes"),
+    };
+    let mut about = max.map_or("When nobody uses the app.".to_string(), |m| format!("Your organization allows up to {m} minutes."));
+    if now == 0 || now > 15 {
+        about.push_str(" Security guidelines recommend 15 minutes or less.");
+    }
+    let (mut picked, mut logged) = (false, false);
+    let wide = if st.other_minutes { 210.0 } else { 150.0 };
+    theme::row(ui, "Auto-lock after", &about, 300.0, |ui| {
+        theme::pick_box(ui, "Auto-lock after", &if st.other_minutes { "Other".into() } else { words(now) }, wide, |ui| {
+            let mut list = vec![5, 15, 30, 60, 0];
+            if !list.contains(&now) {
+                list.insert(0, now);
+            }
+            for n in list.into_iter().filter(|n| max.is_none_or(|max| *n != 0 && *n <= max)) {
+                if theme::item(ui, !st.other_minutes && n == now, &words(n)).clicked() {
+                    (m, picked, st.other_minutes) = (n, true, false);
+                }
+            }
+            if theme::item(ui, st.other_minutes, "Other…").clicked() {
+                st.other_minutes = true;
+            }
+        });
+        if st.other_minutes {
+            let r = theme::number(ui, &mut m, 1..=max.unwrap_or(1440), "Minutes", "", 80.0);
+            // Written to the log once, not with every digit.
+            if r.lost_focus() {
+                logged = true;
+            }
+            r.on_hover_text("Minutes");
+        }
+    });
+    if m != now {
+        if let Err(e) = v.set_auto_lock_minutes(m) {
+            st.msg = Some((format!("{e:#}"), true));
+        }
+    }
+    if logged || picked {
+        v.log_auto_lock();
+    }
+}
+
+/// What belongs to the row above it.
+fn more<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .inner_margin(egui::Margin { left: 4, right: 4, top: 2, bottom: 14 })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            theme::wrap(ui);
+            add(ui)
+        })
+        .inner
+}
+
+/// How something went, if there is anything to say.
+fn told(ui: &mut egui::Ui, msg: &Option<(String, bool)>) {
+    if let Some((m, failed)) = msg {
+        more(ui, |ui| theme::result(ui, m, *failed));
+    }
+}
+
+const MANAGED: &str = "Your organization's policy doesn't allow this.";
 
 /// Returns true if "Lock now" was pressed (caller drops the vault).
 pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
@@ -838,22 +941,18 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
     let mut lock = false;
 
-    ui.add_space(12.0);
-    ui.strong("Vault (encryption)");
-    ui.separator();
-    ui.label(format!("Encrypted file: {}", store::data_file().display()));
-
+    theme::section(ui, "Vault");
     let policy = rustremote::policy::get();
     if policy.any() {
-        ui.colored_label(Color32::from_rgb(230, 170, 60), "Some settings are managed by your organization.");
+        more(ui, |ui| theme::quiet(ui, "Some settings are managed by your organization."));
     }
+    let file = store::data_file().display().to_string();
+    theme::row(ui, "Encrypted file", &file, 110.0, |ui| lock = theme::button(ui, Kind::Normal, "Lock now").clicked());
+    theme::line(ui);
     let mut off = v.lock_off();
     let can = off || (vault::lock_off_allowed() && !v.passkey_required());
-    if ui
-        .add_enabled(can, egui::Checkbox::new(&mut off, "Turn off the vault lock (never ask me to unlock it on this computer)"))
-        .on_disabled_hover_text(if v.passkey_required() { "Turn off \"Require the passkey\" first." } else { "Your organization's policy doesn't allow this." })
-        .changed()
-    {
+    let row = ui.add_enabled_ui(can, |ui| theme::switch_row(ui, "Turn off the vault lock", "Never ask me to unlock it on this computer. The file itself stays encrypted.", &mut off)).inner;
+    if row.on_disabled_hover_text(if v.passkey_required() { "Turn off \"Require the passkey\" first." } else { MANAGED }).changed() {
         (st.pk_ask, st.pk_msg, st.off_msg, st.msg, st.asking) = (None, None, None, None, false);
         st.forget_confirmation();
         st.off_ask = off;
@@ -864,63 +963,77 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
         }
     }
     if st.off_ask {
-        ui.colored_label(AMBER, NO_LOCK_RISK);
-        if cfg!(target_os = "macos") {
-            ui.weak(MAC_KEYCHAIN_NOTE);
-        }
-        ui.weak("The file itself stays encrypted. Confirm that it's you, just this once:");
-        let mut cancelled = false;
-        if confirm(ui, v, &mut st, &mut cancelled, true) {
-            st.off_ask = false;
-            let r = v.set_lock_off(true);
-            finish(&mut st, r, "vault.lock_off", "enabled=yes", "The vault lock is off.");
-        } else if cancelled {
-            st.off_ask = false;
-        }
-        if st.pk_msg.is_some() {
-            st.off_msg = st.pk_msg.take();
-        }
+        more(ui, |ui| {
+            theme::warn(ui, NO_LOCK_RISK);
+            if cfg!(target_os = "macos") {
+                theme::small(ui, MAC_KEYCHAIN_NOTE);
+            }
+            ui.label("Confirm that it's you, just this once:");
+            let mut cancelled = false;
+            if confirm(ui, v, &mut st, &mut cancelled, true) {
+                st.off_ask = false;
+                let r = v.set_lock_off(true);
+                finish(&mut st, r, "vault.lock_off", "enabled=yes", "The vault lock is off.");
+            } else if cancelled {
+                st.off_ask = false;
+            }
+            if st.pk_msg.is_some() {
+                st.off_msg = st.pk_msg.take();
+            }
+        });
     }
-    if let Some((m, err)) = &st.off_msg {
-        ui.colored_label(if *err { Color32::from_rgb(235, 90, 90) } else { Color32::from_rgb(110, 200, 120) }, m);
-    }
+    told(ui, &st.off_msg);
+    theme::line(ui);
     if !v.lock_off() {
         lock_settings(ui, v, &mut st, policy);
     }
+    change_password(ui, v, &mut st);
+    told(ui, &st.msg);
     let old_list = vault::migrated_path(&store::data_dir());
     if old_list.exists() {
-        ui.horizontal(|ui| {
-            ui.colored_label(Color32::from_rgb(230, 170, 60), "An unencrypted copy of your old session list (no passwords) is still on disk.");
-            if ui.button("Delete it").on_hover_text("The vault already contains everything in it.").clicked() {
+        theme::row(ui, "Old session list", "An unencrypted copy (no passwords) is still on disk. The vault already contains everything in it.", 110.0, |ui| {
+            if theme::button(ui, Kind::Normal, "Delete it").clicked() {
                 match std::fs::remove_file(&old_list) {
                     Ok(()) => audit::log("vault.old_list_deleted", ""),
                     Err(e) => st.msg = Some((format!("Could not delete it: {e}"), true)),
                 }
             }
         });
+        theme::line(ui);
     }
 
     passkey_settings(ui, v, &mut st);
+    ui.add_space(14.0);
+    log_viewer(ui, v, &mut st);
+    lock
+}
 
-    ui.add_space(6.0);
-    ui.label("Change master password");
-    if SHORT_PASSWORD.load(Ordering::Relaxed) {
-        ui.colored_label(
-            Color32::from_rgb(230, 170, 60),
-            format!("Your current master password is shorter than the recommended {MIN_PASSWORD_LEN} characters."),
-        );
+fn change_password(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
+    let about = if SHORT_PASSWORD.load(Ordering::Relaxed) { format!("Yours is shorter than the recommended {MIN_PASSWORD_LEN} characters.") } else { String::new() };
+    let open = st.changing || st.job.is_some();
+    theme::row(ui, "Master password", &about, 110.0, |ui| {
+        if !open && theme::button(ui, Kind::Normal, "Change…").clicked() {
+            (st.changing, st.msg) = (true, None);
+        }
+    });
+    if open {
+        more(ui, |ui| new_password(ui, v, st));
     }
+    theme::line(ui);
+}
+
+/// The boxes for a new master password.
+fn new_password(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
     let working = st.job.is_some();
+    let new = format!("New password (at least {MIN_PASSWORD_LEN} characters)");
     ui.add_enabled_ui(!working, |ui| {
-        ui.add(egui::TextEdit::singleline(&mut st.old).password(true).hint_text("Current password or recovery code").desired_width(260.0));
-        ui.add(egui::TextEdit::singleline(&mut st.new).password(true).hint_text(format!("New password (min {MIN_PASSWORD_LEN})")).desired_width(260.0));
-        ui.add(egui::TextEdit::singleline(&mut st.confirm).password(true).hint_text("Confirm new password").desired_width(260.0));
+        for (text, name) in [(&mut st.old, "Current password or recovery code"), (&mut st.new, new.as_str()), (&mut st.confirm, "Confirm new password")] {
+            theme::above(ui, name);
+            theme::password(ui, text, name, "", 330.0, &mut st.shown);
+        }
     });
     if working {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label("Re-encrypting...");
-        });
+        theme::working(ui, "Re-encrypting…");
         let res = st.job.as_ref().map(|r| r.try_recv());
         match res {
             Some(Ok(r)) => {
@@ -928,6 +1041,7 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
                 match r.map_err(anyhow::Error::msg).and_then(|nk| v.apply_new_key(nk)) {
                     Ok(()) => {
                         st.wipe();
+                        st.changing = false;
                         SHORT_PASSWORD.store(false, Ordering::Relaxed);
                         audit::log("vault.password_changed", "");
                         st.msg = Some(("Master password changed.".into(), false));
@@ -938,7 +1052,17 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
             Some(Err(TryRecvError::Disconnected)) => st.job = None,
             _ => ui.ctx().request_repaint_after(Duration::from_millis(100)),
         }
-    } else if ui.button("Change password").clicked() {
+        return;
+    }
+    let mut go = false;
+    ui.horizontal(|ui| {
+        go = theme::button(ui, Kind::Main, "Change password").clicked();
+        if theme::button(ui, Kind::Quiet, "Cancel").clicked() {
+            st.wipe();
+            st.changing = false;
+        }
+    });
+    if go {
         if let Err(e) = check_new_password(&st.new) {
             st.msg = Some((e.to_string(), true));
         } else if st.new != st.confirm {
@@ -965,34 +1089,24 @@ pub fn settings_ui(ui: &mut egui::Ui, v: &mut Vault) -> bool {
             st.msg = None;
         }
     }
-    if let Some((m, err)) = &st.msg {
-        ui.colored_label(if *err { Color32::from_rgb(235, 90, 90) } else { Color32::from_rgb(110, 200, 120) }, m);
-    }
-
-    ui.add_space(6.0);
-    if ui.button("Lock now").clicked() {
-        lock = true;
-    }
-    ui.add_space(6.0);
-    log_viewer(ui, v, &mut st);
-    lock
 }
 
 /// A Mac ties a keychain entry to the exact build of an app without a paid signature.
 const MAC_KEYCHAIN_NOTE: &str = "After an update, macOS may ask for your login password to allow this. Keep your master password or recovery code: it always works.";
 
-const AMBER: Color32 = Color32::from_rgb(230, 170, 60);
-
 fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(if cfg!(windows) { "Windows Hello and passkeys" } else { "Touch ID and passkeys" }).strong());
-    ui.weak(if v.passkeys().is_empty() {
-        "Add one to unlock with your face, fingerprint or PIN instead of typing. It comes up by itself when RustRemote starts and when you come back after a lock."
+    theme::section(ui, if cfg!(windows) { "Windows Hello and passkeys" } else { "Touch ID and passkeys" });
+    let none = v.passkeys().is_empty();
+    ui.add_space(4.0);
+    theme::wrap(ui);
+    theme::small(ui, if none {
+        "Add one to unlock with your face, fingerprint or PIN instead of typing. It comes up by itself when the app starts and when you come back after a lock."
     } else {
-        "It comes up by itself when RustRemote starts and when you come back after a lock."
+        "It comes up by itself when the app starts and when you come back after a lock."
     });
-    if let (Some(why), true) = (passkey::unavailable(), v.passkeys().is_empty()) {
-        ui.weak(why);
+    ui.add_space(4.0);
+    if let (Some(why), true) = (passkey::unavailable(), none) {
+        theme::small(ui, why);
         return;
     }
     // The passkey dialog is done.
@@ -1019,41 +1133,52 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
     let idle = st.pk_job.is_none() && st.code.is_none() && st.renew.is_none();
     let mut ask = None;
     for (n, s) in v.passkeys().iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(format!("🔑 {}{}", s.name, if s.kind == passkey::KIND { "" } else { " (other kind of computer)" }));
-            if ui.add_enabled(idle, egui::Button::new("Remove")).clicked() {
+        let about = if s.kind == passkey::KIND { "" } else { "For another kind of computer." };
+        theme::row(ui, &s.name, about, 110.0, |ui| {
+            if ui.add_enabled(idle, Button::new(Kind::Normal, "Remove")).clicked() {
                 ask = Some(PasskeyChange::Remove(n));
             }
         });
+        theme::line(ui);
     }
     if passkey::unavailable().is_none() {
-        ui.horizontal(|ui| {
-            let (here, hint) = if cfg!(windows) { ("Add Windows Hello...", "Face, fingerprint or PIN on this PC") } else { ("Add this Mac...", "Touch ID or your Mac's login password") };
-            if ui.add_enabled(idle, egui::Button::new(here)).on_hover_text(hint).clicked() {
+        let (here, hint) = if cfg!(windows) { ("Windows Hello on this PC", "Face, fingerprint or PIN.") } else { ("This Mac", "Touch ID or your Mac's login password.") };
+        theme::row(ui, here, hint, 110.0, |ui| {
+            if ui.add_enabled(idle, Button::new(Kind::Normal, "Add…")).clicked() {
                 ask = Some(PasskeyChange::Add(passkey::Place::ThisComputer));
             }
-            if cfg!(windows) && ui.add_enabled(idle, egui::Button::new("Add iPhone, Android or security key...")).on_hover_text("Windows shows a QR code to scan with the phone's camera. Bluetooth must be on, on both.").clicked() {
+        });
+        theme::line(ui);
+        let phone = if cfg!(windows) { "Windows shows a QR code to scan with the phone's camera. Bluetooth must be on, on both." } else { "Windows only for now." };
+        theme::row(ui, "iPhone, Android or security key", phone, 110.0, |ui| {
+            if ui.add_enabled(idle && cfg!(windows), Button::new(Kind::Normal, "Add…")).clicked() {
                 ask = Some(PasskeyChange::Add(passkey::Place::PhoneOrKey));
             }
         });
+        theme::line(ui);
     }
-    if !v.passkeys().is_empty() {
+    if !none {
         let mut req = v.passkey_required();
         let works_here = v.has_local_passkey() && passkey::unavailable().is_none();
-        if ui
-            .add_enabled(idle && (req || works_here), egui::Checkbox::new(&mut req, "Require the passkey (the master password alone no longer opens the vault)"))
-            .on_disabled_hover_text("Add a passkey on this computer first.")
-            .changed()
-        {
+        let about = if req {
+            "Without a passkey, you need both the master password (or first recovery code) and the recovery code made when you turned this on. Older copies of the file (backups, synced folders) still open the old way."
+        } else {
+            "The master password alone no longer opens the vault."
+        };
+        let r = ui.add_enabled_ui(idle && (req || works_here), |ui| theme::switch_row(ui, "Require the passkey", about, &mut req)).inner;
+        if r.on_disabled_hover_text("Add a passkey on this computer first.").changed() {
             ask = Some(PasskeyChange::Require(req));
         }
-        if v.passkey_required() {
-            ui.weak("Without a passkey, you need both the master password (or first recovery code) and the recovery code made when you turned this on. Older copies of the file (backups, synced folders) still open the old way.");
-        }
-        if works_here && ui.add_enabled(idle, egui::Button::new("New recovery code...")).on_hover_text("If you lost your master password or first recovery code: confirm with your passkey and get a new one.").clicked() {
-            st.forget_confirmation();
-            (st.pk_ask, st.pk_msg, st.off_ask) = (None, None, false);
-            st.renew = Some(Renew::Confirming(prove(ui)));
+        theme::line(ui);
+        if works_here {
+            theme::row(ui, "New recovery code", "If you lost your master password or first recovery code: confirm with your passkey and get a new one.", 110.0, |ui| {
+                if ui.add_enabled(idle, Button::new(Kind::Normal, "Make one…")).clicked() {
+                    st.forget_confirmation();
+                    (st.pk_ask, st.pk_msg, st.off_ask) = (None, None, false);
+                    st.renew = Some(Renew::Confirming(prove(ui)));
+                }
+            });
+            theme::line(ui);
         }
     }
     if ask.is_some() {
@@ -1062,76 +1187,14 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
     }
 
     if let (Some(what), true) = (st.pk_ask, idle) {
-        let mut cancelled = false;
-        // Without the passkey, the master password is needed again. A vault
-        // made with Windows Hello has its first recovery code as that password:
-        // make sure the user still has it, so Windows Hello won't do here.
-        let need_password = needs_password(v, what);
-        if need_password {
-            if matches!(what, PasskeyChange::Remove(_)) {
-                ui.colored_label(AMBER, "This is the last passkey for this computer. After this, only your master password or first recovery code opens the vault here.");
-            }
-            ui.colored_label(AMBER, "Enter your master password. If you never chose one, it is the recovery code you got when the vault was created. You will still need it afterwards.");
-            ui.weak("Lost it? Cancel, and use \"New recovery code\" first.");
-        }
-        let ok = confirm(ui, v, st, &mut cancelled, !need_password);
-        if cancelled {
-            st.pk_ask = None;
-        }
-        if ok && st.pk_ask.is_some() {
-                (st.pk_ask, st.pk_msg) = (None, None);
-                match what {
-                    PasskeyChange::Add(place) => {
-                        let challenge = v.passkey_challenge();
-                        let (tx, rx) = channel();
-                        let ctx = ui.ctx().clone();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(passkey::create(&challenge, place).map(|c| (challenge, c)).map_err(|e| format!("{e:#}")));
-                            ctx.request_repaint();
-                        });
-                        st.pk_job = Some((place, rx));
-                    }
-                    PasskeyChange::Require(true) => {
-                        st.code = Some(vault::new_recovery_code());
-                        st.code_saved = false;
-                    }
-                    PasskeyChange::Require(false) => finish(st, v.require_passkey(None), "vault.passkey_required", "enabled=no", "The master password opens the vault again."),
-                    PasskeyChange::Remove(n) => {
-                        let required = v.passkey_required();
-                        let r = v.remove_passkey(n);
-                        let done = if required && !v.passkey_required() { "Passkey removed. \"Require the passkey\" is now off: the master password opens the vault." } else { "Passkey removed." };
-                        finish(st, r, "vault.passkey_removed", "", done);
-                    }
-                }
-        }
+        more(ui, |ui| ask_first(ui, v, st, what));
     }
     if st.pk_job.is_some() {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(if cfg!(windows) { "Follow the system's passkey dialog. It asks twice: to make the passkey, and to try it. With a phone, that means scanning twice." } else { "Follow the system's dialog." });
-        });
+        let words = if cfg!(windows) { "Follow the system's passkey dialog. It asks twice: to make the passkey, and to try it. With a phone, that means scanning twice." } else { "Follow the system's dialog." };
+        more(ui, |ui| theme::working(ui, words));
     }
     if let Some(code) = st.code.clone() {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new("Your recovery code").strong());
-            ui.label("Write it down and keep it away from this computer. It is shown only now.");
-            ui.add(egui::Label::new(RichText::new(code.as_str()).monospace().size(18.0)).selectable(true));
-            ui.colored_label(AMBER, "This code does NOT replace your master password or first recovery code. Keep both: without a passkey, the vault opens only with the two together. If you lose your passkeys and either one, nobody can open it.");
-            ui.checkbox(&mut st.code_saved, "I have saved this code, and I still have my master password or first recovery code");
-            ui.horizontal(|ui| {
-                if ui.add_enabled(st.code_saved && st.prove_job.is_none(), egui::Button::new("Require the passkey")).on_hover_text("Your passkey is tried first.").clicked() {
-                    // Turning the lock off changes the vault's key, so before the proof.
-                    match if v.lock_off() { v.set_lock_off(false) } else { Ok(()) } {
-                        Ok(()) => st.prove_job = Some(prove(ui)),
-                        Err(e) => st.pk_msg = Some((format!("{e:#}"), true)),
-                    }
-                }
-                if ui.button("Cancel").clicked() {
-                    st.code = None;
-                    st.prove_job = None;
-                }
-            });
-        });
+        more(ui, |ui| second_code(ui, v, st, &code));
     }
     match st.prove_job.as_ref().map(|r| r.try_recv()) {
         Some(Ok(proof)) => {
@@ -1145,17 +1208,80 @@ fn passkey_settings(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
         }
         Some(Err(TryRecvError::Disconnected)) => st.prove_job = None,
         Some(Err(TryRecvError::Empty)) => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Confirm with your passkey...");
-            });
+            more(ui, |ui| theme::working(ui, "Confirm with your passkey…"));
         }
         None => {}
     }
     renew_code(ui, v, st);
-    if let Some((m, err)) = &st.pk_msg {
-        ui.colored_label(if *err { Color32::from_rgb(235, 90, 90) } else { Color32::from_rgb(110, 200, 120) }, m);
+    told(ui, &st.pk_msg);
+}
+
+/// Confirms a change of the passkeys, then makes it.
+fn ask_first(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, what: PasskeyChange) {
+    let mut cancelled = false;
+    // Without the passkey, the master password is needed again. A vault
+    // made with Windows Hello has its first recovery code as that password:
+    // make sure the user still has it, so Windows Hello won't do here.
+    let need_password = needs_password(v, what);
+    if need_password {
+        if matches!(what, PasskeyChange::Remove(_)) {
+            theme::warn(ui, "This is the last passkey for this computer. After this, only your master password or first recovery code opens the vault here.");
+        }
+        theme::warn(ui, "Enter your master password. If you never chose one, it is the recovery code you got when the vault was created. You will still need it afterwards.");
+        theme::small(ui, "Lost it? Cancel, and use \"New recovery code\" first.");
     }
+    let ok = confirm(ui, v, st, &mut cancelled, !need_password);
+    if cancelled {
+        st.pk_ask = None;
+    }
+    if ok && st.pk_ask.is_some() {
+            (st.pk_ask, st.pk_msg) = (None, None);
+            match what {
+                PasskeyChange::Add(place) => {
+                    let challenge = v.passkey_challenge();
+                    let (tx, rx) = channel();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(passkey::create(&challenge, place).map(|c| (challenge, c)).map_err(|e| format!("{e:#}")));
+                        ctx.request_repaint();
+                    });
+                    st.pk_job = Some((place, rx));
+                }
+                PasskeyChange::Require(true) => {
+                    st.code = Some(vault::new_recovery_code());
+                    st.code_saved = false;
+                }
+                PasskeyChange::Require(false) => finish(st, v.require_passkey(None), "vault.passkey_required", "enabled=no", "The master password opens the vault again."),
+                PasskeyChange::Remove(n) => {
+                    let required = v.passkey_required();
+                    let r = v.remove_passkey(n);
+                    let done = if required && !v.passkey_required() { "Passkey removed. \"Require the passkey\" is now off: the master password opens the vault." } else { "Passkey removed." };
+                    finish(st, r, "vault.passkey_removed", "", done);
+                }
+            }
+    }
+}
+
+/// The recovery code that goes with "Require the passkey".
+fn second_code(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw, code: &str) {
+    theme::strong(ui, "Your recovery code", 14.0);
+    ui.label("Write it down and keep it away from this computer. It is shown only now.");
+    theme::code(ui, code);
+    theme::warn(ui, "This code does NOT replace your master password or first recovery code. Keep both: without a passkey, the vault opens only with the two together. If you lose your passkeys and either one, nobody can open it.");
+    theme::check(ui, &mut st.code_saved, "I have saved this code, and I still have my master password or first recovery code");
+    ui.horizontal(|ui| {
+        if ui.add_enabled(st.code_saved && st.prove_job.is_none(), Button::new(Kind::Main, "Require the passkey")).on_hover_text("Your passkey is tried first.").clicked() {
+            // Turning the lock off changes the vault's key, so before the proof.
+            match if v.lock_off() { v.set_lock_off(false) } else { Ok(()) } {
+                Ok(()) => st.prove_job = Some(prove(ui)),
+                Err(e) => st.pk_msg = Some((format!("{e:#}"), true)),
+            }
+        }
+        if theme::button(ui, Kind::Quiet, "Cancel").clicked() {
+            st.code = None;
+            st.prove_job = None;
+        }
+    });
 }
 
 const NOT_RENEWED: &str = "Nothing changed: your old master password or recovery code still works.";
@@ -1174,28 +1300,27 @@ fn renew_code(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
             Err(TryRecvError::Disconnected) => None,
             Err(TryRecvError::Empty) => {
                 let mut cancel = false;
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Confirm with your passkey...");
-                    cancel = ui.button("Cancel").clicked();
+                more(ui, |ui| {
+                    theme::working(ui, "Confirm with your passkey…");
+                    cancel = theme::button(ui, Kind::Quiet, "Cancel").clicked();
                 });
                 (!cancel).then_some(Renew::Confirming(rx))
             }
         },
         Some(Renew::Showing(code, proof, mut saved)) => {
             let (mut go, mut cancel) = (false, false);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new("Your new recovery code").strong());
+            more(ui, |ui| {
+                theme::strong(ui, "Your new recovery code", 14.0);
                 ui.label("Write it down and keep it away from this computer. It is shown only now.");
-                ui.add(egui::Label::new(RichText::new(code.as_str()).monospace().size(18.0)).selectable(true));
-                ui.colored_label(AMBER, "It replaces your master password (or first recovery code), which stops working once you press the button.");
+                theme::code(ui, code.as_str());
+                theme::warn(ui, "It replaces your master password (or first recovery code), which stops working once you press the button.");
                 if v.passkey_required() {
-                    ui.colored_label(AMBER, "The \"Require the passkey\" recovery code stays as it is. Keep both.");
+                    theme::warn(ui, "The \"Require the passkey\" recovery code stays as it is. Keep both.");
                 }
-                ui.checkbox(&mut saved, "I have saved this code");
+                theme::check(ui, &mut saved, "I have saved this code");
                 ui.horizontal(|ui| {
-                    go = ui.add_enabled(saved, egui::Button::new("Use this code")).clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    go = ui.add_enabled(saved, Button::new(Kind::Main, "Use this code")).clicked();
+                    cancel = theme::button(ui, Kind::Quiet, "Cancel").clicked();
                 });
             });
             if go {
@@ -1227,7 +1352,7 @@ fn renew_code(ui: &mut egui::Ui, v: &mut Vault, st: &mut ChangePw) {
             }
             Err(TryRecvError::Disconnected) => None,
             Err(TryRecvError::Empty) => {
-                ui.spinner();
+                theme::spinner(ui);
                 Some(Renew::Saving(rx, proof))
             }
         },
@@ -1247,16 +1372,19 @@ fn finish(st: &mut ChangePw, r: anyhow::Result<()>, event: &str, detail: &str, d
 /// Recent entries of the security log, with session ids shown as names.
 fn log_viewer(ui: &mut egui::Ui, v: &Vault, st: &mut ChangePw) {
     let dir = store::data_dir();
-    ui.collapsing("Security log", |ui| {
+    if !theme::fold(ui, "Security log") {
+        return;
+    }
+    more(ui, |ui| {
         let size = std::fs::metadata(audit::path(&dir)).map(|m| m.len()).unwrap_or(0);
         if st.log.as_ref().is_none_or(|(n, _, _)| *n != size) {
             let (entries, intact) = audit::read(&dir);
             st.log = Some((size, entries, intact));
         }
         let Some((_, entries, intact)) = &st.log else { return };
-        ui.weak(format!("{} (no passwords, host names or user names; times are UTC)", audit::path(&dir).display()));
+        theme::small(ui, format!("{} (no passwords, host names or user names; times are UTC)", audit::path(&dir).display()));
         if !intact {
-            ui.colored_label(Color32::from_rgb(235, 90, 90), "This log has been edited or damaged: its hash chain doesn't add up.");
+            theme::result(ui, "This log has been edited or damaged: its hash chain doesn't add up.", true);
         }
         egui::ScrollArea::vertical().max_height(220.0).id_salt("security-log").show(ui, |ui| {
             for e in entries.iter().rev().take(200) {

@@ -120,7 +120,7 @@ mod tests {
 mod sys {
     use super::*;
     use std::sync::atomic::Ordering;
-    use windows::core::{w, HRESULT, PCWSTR};
+    use windows::core::{w, HRESULT, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{BOOL, HWND};
     use windows::Win32::Networking::WindowsWebServices::*;
 
@@ -195,14 +195,15 @@ mod sys {
             lAlg: a,
         });
         let params = WEBAUTHN_COSE_CREDENTIAL_PARAMETERS { cCredentialParameters: algs.len() as u32, pCredentialParameters: algs.as_mut_ptr() };
-        let site = WEBAUTHN_RP_ENTITY_INFORMATION { dwVersion: 1, pwszId: SITE, pwszName: w!("RustRemote"), pwszIcon: PCWSTR::null() };
+        let (app, vault) = (HSTRING::from(rustremote::NAME), HSTRING::from(format!("{} vault", rustremote::NAME)));
+        let site = WEBAUTHN_RP_ENTITY_INFORMATION { dwVersion: 1, pwszId: SITE, pwszName: PCWSTR(app.as_ptr()), pwszIcon: PCWSTR::null() };
         let user = WEBAUTHN_USER_ENTITY_INFORMATION {
             dwVersion: 1,
             cbId: user_id.len() as u32,
             pbId: user_id.as_mut_ptr(),
-            pwszName: w!("RustRemote vault"),
+            pwszName: PCWSTR(vault.as_ptr()),
             pwszIcon: PCWSTR::null(),
-            pwszDisplayName: w!("RustRemote vault"),
+            pwszDisplayName: PCWSTR(vault.as_ptr()),
         };
         // SAFETY: plain data; every pointer refers to a local that outlives
         // the call, and the result is copied before it is freed.
