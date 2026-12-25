@@ -35,7 +35,7 @@ Most things work the same. These are the differences today:
 | Feature | Windows | Mac |
 |---|---|---|
 | RDP, VNC, SSH in tabs | Yes | Yes |
-| Live video from a Mac | Yes, with a suitable NVIDIA card | No |
+| Live video from a Mac | Yes, with a suitable NVIDIA card | Yes, with Apple silicon |
 | Windows 365 | Yes | No |
 | Use all monitors, H.264 graphics, RDP "Full screen" option | Yes | No |
 | "Send keys" menu in RDP | No | Yes |

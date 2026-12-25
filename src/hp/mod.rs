@@ -41,6 +41,9 @@ pub use videotoolbox::Pixels;
 
 use crate::net::{NetEvent, Shared};
 
+/// This version of the app has live video. If the computer can run it: `usable`.
+pub const SUPPORTED: bool = cfg!(any(windows, target_vendor = "apple"));
+
 /// Can live video run on this computer? If not: why.
 pub fn usable() -> Result<MakeDecoder, String> {
     static DECODER: OnceLock<Option<String>> = OnceLock::new();
