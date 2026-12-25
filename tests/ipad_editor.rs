@@ -12,7 +12,7 @@ fn text(t: &str) -> RrStr {
 
 /// The answer to a call, which must have worked.
 fn ok(r: RrReply) -> Value {
-    let body = unsafe { std::slice::from_raw_parts(r.body.data, r.body.len) }.to_vec();
+    let body = if r.body.data.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(r.body.data, r.body.len) }.to_vec() };
     unsafe { rr_bytes_free(r.body) };
     assert_eq!(r.status, RR_OK, "{}", String::from_utf8_lossy(&body));
     if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).unwrap() }

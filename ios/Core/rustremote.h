@@ -84,7 +84,7 @@ typedef struct {
     void (*udp_end)(int32_t number);
     int64_t (*rtt)(const char *host);
 } RrNode;
-void rr_tailnet_through(const RrNode *_Nullable node, bool always);
+void rr_tailnet_through(const RrNode *node, bool always);
 RrReply rr_tailnet_list(RrStr said);  // what lc_node_wait said
 RrReply rr_nearby(RrStr heard, RrStr known);
 

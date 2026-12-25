@@ -145,7 +145,13 @@ public final class PictureView: KeyInputView, CAMetalDisplayLinkDelegate, UIPoin
         }
         if let live = frame.live {
             let figures = picture.figures
+            #if targetEnvironment(simulator)
+            // It has no presented handler: count from here.
+            let now = CACurrentMediaTime()
+            figures.shown(live.arrived, at: now, now: now)
+            #else
             update.drawable.addPresentedHandler { figures.shown(live.arrived, at: $0.presentedTime, now: CACurrentMediaTime()) }
+            #endif
         }
         let done = renderer.draw(
             frame, viewport: controller.isSuspended ? Viewport() : viewport, background: background,

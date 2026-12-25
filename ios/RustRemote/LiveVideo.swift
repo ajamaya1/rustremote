@@ -1,3 +1,4 @@
+import os
 import Network
 import QuartzCore
 import RustRemoteCore
@@ -126,13 +127,13 @@ enum LiveMeasure {
         if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
         guard let file = FileHandle(forWritingAtPath: path) else { return }
         file.seekToEndOfFile()
-        var last = CACurrentMediaTime()
+        let last = OSAllocatedUnfairLock(initialState: CACurrentMediaTime())
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak picture] timer in
             guard let picture else { return timer.invalidate() }
             let f = picture.figures.take(), now = CACurrentMediaTime()
+            let before = last.withLock { l in defer { l = now }; return l }
             let line = String(format: "%.1f pictures a second, %.1f ms from network to display, 95%% within %.1f ms\n",
-                              Double(f.shown) / (now - last), f.middle * 1000, f.most * 1000)
-            last = now
+                              Double(f.shown) / (now - before), f.middle * 1000, f.most * 1000)
             file.write(Data(line.utf8))
         }
     }

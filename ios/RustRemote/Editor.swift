@@ -102,7 +102,7 @@ struct NewSession: View {
 
 /// The fields both share: grey names on the left, soft fields on the right.
 struct Fields: View {
-    @Environment(Model.self) private var model
+    @Environment(Model.self) var model
     @Binding var session: Session
     @Binding var password: String
     /// A private key for SSH, not saved yet.
