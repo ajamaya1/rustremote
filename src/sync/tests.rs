@@ -1663,9 +1663,11 @@ fn a_flood_of_calls_is_turned_away() {
     let a = App::new("flood", true, true);
     a.s().turn_on("A").unwrap();
     let at = a.at();
-    // Silent and babbling callers, far more than there are places.
+    // Silent and babbling callers, far more than there are places, and more
+    // than one address may make in a minute. They stay open here, and a Mac
+    // gives all tests together 256 files: not many more.
     let mut held: Vec<TcpStream> = Vec::new();
-    for n in 0..200 {
+    for n in 0..70 {
         if let Ok(mut s) = TcpStream::connect_timeout(&at, Duration::from_secs(2)) {
             if n % 2 == 0 {
                 let _ = s.write_all(&[b"RR1s".as_slice(), &[255; 300]].concat());
