@@ -878,11 +878,9 @@ impl Vault {
     }
 
     fn export_under(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
-        // Only what belongs to an item: other secrets are for this device alone,
-        // and an import leaves them out.
-        let sessions = self.store.sessions.iter().flat_map(|s| session_secrets(&s.id));
-        let mine: std::collections::BTreeSet<_> = sessions.chain(self.store.credentials.iter().map(|c| crate::secrets::credential_key(&c.id))).collect();
-        let secrets = self.secrets.iter().filter(|(k, _)| with_passwords && mine.contains(*k)).map(|(k, p)| (k.as_str(), p.as_str())).collect();
+        // Some secrets are for this device alone.
+        let travels = |k: &str| (k.starts_with("session:") || k.starts_with("credential:")) && k != rustremote::tailnet::VAULT_KEY;
+        let secrets = self.secrets.iter().filter(|(k, _)| with_passwords && travels(k)).map(|(k, p)| (k.as_str(), p.as_str())).collect();
         let store = Store { settings: Default::default(), ..self.store.clone() };
         let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
         secret_json(&p)

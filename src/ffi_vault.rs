@@ -25,7 +25,7 @@ fn master(typed: &str) -> Result<Zeroizing<String>, Fail> {
 }
 
 /// Changes the vault that was open when `locks` was read, and no later one.
-fn still_open<T>(locks: u64, f: impl FnOnce(&mut Vault) -> anyhow::Result<T>) -> Result<T, Fail> {
+pub(super) fn still_open<T>(locks: u64, f: impl FnOnce(&mut Vault) -> anyhow::Result<T>) -> Result<T, Fail> {
     let mut g = vault::guard();
     let v = g.as_mut().filter(|_| LOCKS.load(Ordering::Acquire) == locks).ok_or_else(locked)?;
     Ok(f(v)?)

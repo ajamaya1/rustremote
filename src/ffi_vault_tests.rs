@@ -193,7 +193,9 @@ fn the_log_speaks_plainly_and_names_sessions() {
     let id = ok(unsafe { rr_session_save(s(r#"{"name":"Office PC"}"#), s("pw")) })["id"].as_str().unwrap().to_string();
     ok(unsafe { rr_session_set_key(s(&id), s("-----BEGIN OPENSSH PRIVATE KEY-----\nmade up")) });
     ok(rr_vault_set_auto_lock(5));
-    let texts = || ok(rr_security_log())["entries"].as_array().unwrap().iter().map(|e| e["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let texts = || ok(rr_security_log())["entries"].as_array().unwrap().iter().map(|e| e["text"].as_str().unwrap().to_string())
+        // The weak setting for tests is put right when unlocking.
+        .filter(|t| t != "Vault encryption made stronger").collect::<Vec<_>>();
     assert_eq!(texts()[..3], ["Automatic lock set to 5 minutes", "SSH key saved for \"Office PC\"", "Password saved for \"Office PC\""]);
     assert_eq!(opens("wrong password", ""), RR_WRONG_PASSWORD);
     assert_eq!(opens(MASTER, ""), RR_OK);

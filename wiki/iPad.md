@@ -16,9 +16,14 @@ LabCommander on your iPad connects to your computers with VNC, RDP and SSH.
 1. On your computer, choose **Export…** (see [Import and export](Import-and-export)).
 2. Get the file onto the iPad (iCloud Drive or AirDrop).
 3. On the iPad: gear → **Import from your computer**.
-4. Type the file's password, **Open**, then **Add**. Turn on **Replace what is here** to overwrite matches.
+4. Type the file's password and tap **Open**. You see what will be added.
+5. Tap **Import**.
 
-The iPad can't export.
+The other way works too: gear → **Export**. See [Import and export](Import-and-export#on-an-ipad).
+
+## Your vault
+
+Password, Face ID, locking, recovery codes and backups are in [The vault](The-vault#on-an-ipad).
 
 ## Connect
 
@@ -62,7 +67,7 @@ Under **Key**, paste the private key, or choose **File**.
 
 ## Not on iPad
 
-Windows 365, export, separate windows, company rules, and quick connect.
+Windows 365, separate windows, a vault without a lock, and quick connect.
 
 ## If it doesn't work
 
