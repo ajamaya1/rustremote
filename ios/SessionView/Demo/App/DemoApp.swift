@@ -4,7 +4,8 @@ import UIKit
 
 /// A small app to try the package without a connection: a drawn desktop that answers
 /// clicks, and a pretend terminal that echoes what is typed. Launch arguments:
-/// `-page terminal`, `-trackpad`, `-keyboard`, `-capture`, `-locked`, `-selftest`.
+/// `-page terminal`, `-trackpad`, `-keyboard`, `-sticky`, `-zoomed`,
+/// `-select`, `-capture`, `-plainroot`, `-locked`, `-selftest`.
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(
@@ -23,7 +24,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = SessionHostingController(rootView: DemoRoot())
+        window.rootViewController = launched(with: "-plainroot")
+            ? UIHostingController(rootView: DemoRoot()) : SessionHostingController(rootView: DemoRoot())
         window.makeKeyAndVisible()
         self.window = window
     }
@@ -85,6 +87,17 @@ struct DemoRoot: View {
             // After the first layout, as a person would.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 if launched(with: "-keyboard") { controller.showsKeyboard = true }
+                if launched(with: "-sticky") {
+                    controller.setModifier(.control, .locked)
+                    controller.tapModifier(.shift)
+                }
+                if launched(with: "-zoomed") { SelfTest.zoom(3) }
+                if launched(with: "-select") { Task { await SelfTest.select() } }
+                if launched(with: "-capture") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        print("CAPTURED", desktop.controller.isPointerCaptured)
+                    }
+                }
                 if launched(with: "-locked") { controller.suspend() }
                 if launched(with: "-selftest") { Task { await SelfTest.run(desktop, shell) { page = $0 } } }
             }

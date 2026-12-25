@@ -163,6 +163,15 @@ enum SelfTest {
         check("back to the usual size: \(s.log)", c.terminalTextSize == 14)
     }
 
+    // MARK: For screenshots
+
+    static func zoom(_ factor: CGFloat) { find(PictureView.self)?.zoom(by: factor) }
+
+    static func select() async {
+        guard let v = find(TerminalView.self) else { return }
+        await touch(v, [CGPoint(x: 60, y: 316)], to: [CGPoint(x: 330, y: 334)], hold: 0.7)
+    }
+
     // MARK: Made-up events
 
     private final class FakeTouch: UITouch {

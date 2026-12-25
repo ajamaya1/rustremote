@@ -89,7 +89,13 @@ public class KeyInputView: UIView, UIKeyInput {
     @discardableResult
     public override func resignFirstResponder() -> Bool {
         let done = super.resignFirstResponder()
-        if done { controller.releaseEverything() }
+        if done {
+            controller.releaseEverything()
+            // Also how the on-screen keyboard's own hide key works. A touch brings
+            // real keys back; the keyboard button brings back the keyboard.
+            keyboardShown = false
+            if controller.showsKeyboard { controller.showsKeyboard = false }
+        }
         return done
     }
 
