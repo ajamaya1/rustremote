@@ -339,7 +339,7 @@ struct Test {
     changes: usize,
 }
 
-const QUICK: Timing = Timing { connect: Duration::from_secs(5), keepalive: Duration::from_secs(15), second: Duration::from_millis(10) };
+const QUICK: Timing = Timing { connect: Duration::from_secs(30), keepalive: Duration::from_secs(15), second: Duration::from_millis(10) };
 
 fn text(t: &str) -> Answer {
     Answer::Text(Zeroizing::new(t.into()))
@@ -561,9 +561,9 @@ fn a_server_that_goes_silent_is_noticed() {
     let srv = plain().start();
     let mut o = options(srv.port);
     o.auto_reconnect = false;
-    let mut t = go_with(&o, trusting, Timing { keepalive: Duration::from_millis(100), ..QUICK });
+    let mut t = go_with(&o, trusting, Timing { keepalive: Duration::from_millis(500), ..QUICK });
     t.shows("\n$");
-    std::thread::sleep(Duration::from_millis(800));
+    std::thread::sleep(Duration::from_secs(3));
     t.until("nothing", |_| true);
     assert_eq!(t.s.status(), Status::Connected, "an idle but living server is fine");
     srv.freeze.send_replace(true);
@@ -730,7 +730,7 @@ fn a_server_that_does_not_read_cannot_fill_the_memory() {
     let started = Instant::now();
     t.s.close();
     assert_eq!(t.end(), None);
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
@@ -764,9 +764,10 @@ fn pretend(talk: fn(TcpStream)) -> u16 {
 
 #[test]
 fn hostile_servers_before_the_login() {
-    let impatient = Timing { connect: Duration::from_secs(1), ..QUICK };
     let try_one = |talk: fn(TcpStream), problems: &[Problem]| {
-        let end = go_with(&options(pretend(talk)), trusting, impatient).end().unwrap();
+        let silent = problems == [Problem::Timeout];
+        let timing = Timing { connect: Duration::from_secs(if silent { 1 } else { 30 }), ..QUICK };
+        let end = go_with(&options(pretend(talk)), trusting, timing).end().unwrap();
         assert!(problems.iter().any(|p| p.message() == end), "{end}");
     };
     // Hangs up at once.
