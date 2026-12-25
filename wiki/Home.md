@@ -35,10 +35,10 @@ Most things work the same. These are the differences today:
 | Feature | Windows | Mac |
 |---|---|---|
 | RDP, VNC, SSH in tabs | Yes | Yes |
-| Live video from a Mac | Yes, with a suitable NVIDIA card | No |
+| Live video from a Mac | Yes, with a suitable NVIDIA card or the HEVC Video Extensions | Yes, with Apple silicon |
 | Windows 365 | Yes | Yes, without passkeys, microphone, camera and file transfer |
 | Use all monitors, H.264 graphics, RDP "Full screen" option | Yes | No |
-| "Send keys" menu in RDP | No | Yes |
+| "Send keys" menu in RDP | Yes | Yes |
 | Phone or security key as a passkey | Yes | No |
 | Open sessions in separate windows | Yes | No, always tabs |
 | Company rules | Yes (Group Policy, Intune) | Yes (configuration profile) |
