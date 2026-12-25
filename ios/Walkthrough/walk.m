@@ -190,6 +190,11 @@ static NSObject *find(NSString *name) {
     return nil;
 }
 
+static BOOL hasSheet(void) {
+    for (UIWindow *w in windows()) if (w.rootViewController.presentedViewController) return YES;
+    return NO;
+}
+
 static UIResponder *first(UIView *v) {
     if (v.isFirstResponder) return v;
     for (UIView *s in v.subviews) { UIResponder *r = first(s); if (r) return r; }
@@ -260,8 +265,13 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
     if (!tries) say(lines[at]);
     if (!what.length || [what hasPrefix:@"#"]) return next();
     if ([what isEqualToString:@"tap"] || [what isEqualToString:@"wait"] || [what isEqualToString:@"doubletap"]) {
-        NSObject *o = find(arg);
+        NSObject *o = find(arg) ?: tries > 60 ? find(arg.lowercaseString) : nil; // Tailscale may say "studio" for "Studio"
         if (!o) {
+            // Further down in a sheet: a person would scroll there.
+            if (tries && tries % 25 == 0 && tries < 100 && [what isEqualToString:@"tap"] && hasSheet()) {
+                CGSize s = UIScreen.mainScreen.bounds.size;
+                return touch(@[ @(CGPointMake(s.width / 2, s.height * 0.62)) ], @[ @(CGPointMake(s.width / 2, s.height * 0.4)) ], 0.4, 1, ^{ after(0.8, ^{ run(lines, at, tries + 1); }); });
+            }
             if (tries < 100) return after(0.1, ^{ run(lines, at, tries + 1); });
             NSMutableArray *names = [NSMutableArray array];
             for (NSObject *x in everything()) [names addObject:nameOf(x)];
@@ -271,7 +281,7 @@ static void run(NSArray<NSString *> *lines, NSUInteger at, int tries) {
         if ([what isEqualToString:@"wait"]) return next();
         CGPoint at = o.accessibilityActivationPoint; // on a switch: not its text
         CGRect f = o.accessibilityFrame;
-        if (!CGRectContainsPoint(f, at)) at = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)); // some text fields say 0, 0
+        if (CGPointEqualToPoint(at, CGPointZero)) at = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)); // some text fields say 0, 0
         NSArray *p = @[ @(at) ];
         // SwiftUI's buttons ignore made-up touches; this is how VoiceOver presses them.
         if ([what isEqualToString:@"tap"] && ![o conformsToProtocol:@protocol(UITextInput)] && [o accessibilityActivate]) return next();

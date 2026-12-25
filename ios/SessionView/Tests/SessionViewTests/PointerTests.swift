@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import UIKit
 @testable import SessionView
 
 private typealias Action = TouchEngine.Action
@@ -316,6 +317,21 @@ final class Recorder: SessionLink {
 
 @MainActor
 @Suite struct ControllerTests {
+    @Test func aQuestionGetsTheKeyboard() {
+        let r = Recorder(), c = SessionController(link: r)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200)), v = KeyInputView(controller: c)
+        window.addSubview(v)
+        window.isHidden = false
+        c.press(.leftShift, from: .hardware)
+        r.log = []
+        c.isAsking = true
+        v.settingsChanged()
+        #expect(r.log == ["up e1"] && !v.canBecomeFirstResponder && !v.isFirstResponder)
+        c.isAsking = false
+        v.settingsChanged()
+        #expect(v.canBecomeFirstResponder)
+    }
+
     @Test func suspendLetsGoAndIgnoresInput() {
         let r = Recorder(), c = SessionController(link: r)
         c.movePointer(to: p(3, 4))

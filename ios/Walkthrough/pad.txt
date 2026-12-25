@@ -33,7 +33,7 @@ hide
 sleep|0.5
 touch|0.4|0.5|0.8|0.5|0.4
 sleep|1.2
-tap|Live video
+tap|Live video, For Macs
 sleep|0.5
 shot|pad-04-new-session
 tap|Save

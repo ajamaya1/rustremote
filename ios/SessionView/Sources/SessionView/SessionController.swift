@@ -21,6 +21,11 @@ public final class SessionController {
     public internal(set) var isPointerCaptured = false
     /// Set while the vault is locked. Nothing is sent and the picture is hidden.
     public private(set) var isSuspended = false
+    /// Set while the app asks something over the session: what is typed is the answer,
+    /// so the session leaves the keyboard alone.
+    public var isAsking = false {
+        didSet { if isAsking, !oldValue { releaseEverything() } }
+    }
     /// Shown as the buttons on the key bar.
     public private(set) var modifiers = StickyModifiers()
     /// How far the picture is zoomed, where 1 is one remote pixel on one real pixel.

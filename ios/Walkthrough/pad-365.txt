@@ -97,7 +97,7 @@ tap|My Cloud PCs
 wait|The site you are on: windows.cloud.microsoft
 asked|https://windows.cloud.microsoft/
 # A long touch shows no menu to save or share with
-touch|1.5|0.09|0.55|0.09|0.55
+touch|1.5|0.075|0.69|0.075|0.69
 sleep|1
 shot|365-07-long-touch
 # Narrow, as beside another app
@@ -109,7 +109,7 @@ narrow|off
 sleep|2
 # The on-screen keyboard pushes the page up instead of covering it
 js|window.tall = innerHeight; 1
-touch|0.05|0.2|0.278|0.2|0.278
+touch|0.05|0.2|0.4|0.2|0.4
 sleep|2.5
 js|String(document.activeElement === $('text') && innerHeight < tall - 200) + ' ' + innerHeight + ' of ' + tall|true
 shot|365-08-keyboard
@@ -158,7 +158,7 @@ sleep|1
 tap|Disconnect
 sleep|1.5
 # Kept, then forgotten
-touch|0.05|0.94|0.337|0.94|0.337
+tap|Stay signed in on this iPad, Off
 wait|Kept by iPadOS
 sleep|1
 shot|365-13-kept

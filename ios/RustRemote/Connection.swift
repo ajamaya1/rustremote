@@ -142,6 +142,7 @@ final class Connection: SessionLink {
         guard !isClosed, let new = try? Core.decode(State.self, Core.take(rr_screen_state(screen))) else { return }
         if new.status != .connected { held = [:] }
         state = new
+        if controller.isAsking != (new.question != nil) { controller.isAsking.toggle() }
         hasPicture = terminal != nil ? feed.hasPicture : picture.size.width > 0
         live.hasPicture = hasPicture
         // Copies stay on this device: not on to others through iCloud.
