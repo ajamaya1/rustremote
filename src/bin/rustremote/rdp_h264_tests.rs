@@ -172,7 +172,10 @@ fn values_arrive_as_they_were_sent() {
 #[test]
 fn units_are_found() {
     assert_eq!(units(&[0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 0, 0, 3, 9]), [&[0x67, 1, 2][..], &[0x68, 3], &[0x65, 0, 0, 3, 9]]);
-    assert_eq!(units(&[0, 0, 0, 2, 0x67, 1, 0, 0, 0, 1, 0x68, 0, 0, 0, 9, 1]), [&[0x67, 1][..], &[0x68]]);
+    assert_eq!(units(&[0, 0, 0, 2, 0x67, 1, 0, 0, 0, 1, 0x68]), [&[0x67, 1][..], &[0x68]]);
+    // A length that looks like a start code.
+    let long = [&[0, 0, 1, 4][..], &[0x65; 0x104], &[0, 0, 0, 1, 0x68]].concat();
+    assert_eq!(units(&long), [&[0x65; 0x104][..], &[0x68]]);
     for junk in [&[][..], &[0], &[0, 0, 1], &[0, 0, 0, 1], &[0, 0, 1, 0, 0, 1], &[255; 7], &[0, 0, 0, 0]] {
         assert!(units(junk).is_empty(), "{junk:?}");
     }

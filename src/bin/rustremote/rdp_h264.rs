@@ -134,45 +134,54 @@ fn check(status: Status, what: &str) -> DecoderResult<()> {
 
 // ------------------------------------------------------------- the stream --
 
-/// The units of one picture. PCs send them with start codes; some other
-/// servers put a length before each instead.
-fn units(data: &[u8]) -> Vec<&[u8]> {
+/// Units with their length before each, if `data` is exactly that.
+fn with_lengths(data: &[u8]) -> Option<Vec<&[u8]>> {
     let mut out = Vec::new();
-    if data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1]) {
-        let mut start = None;
-        let mut i = 0;
-        while i + 2 < data.len() {
-            if data[i + 2] > 1 {
-                i += 3; // no start code can begin at any of these three
-            } else if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-                if let Some(s) = start {
-                    out.push(&data[s..i]);
-                }
-                i += 3;
-                start = Some(i);
-            } else {
-                i += 1;
+    let mut rest = data;
+    while !rest.is_empty() {
+        let (len, tail) = rest.split_first_chunk::<4>()?;
+        let len = u32::from_be_bytes(*len) as usize;
+        out.push(tail.get(..len)?);
+        rest = &tail[len..];
+    }
+    Some(out)
+}
+
+/// The units of one picture. PCs send them with start codes; some other
+/// servers put a length before each instead. A length can look like a start
+/// code, but start codes don't happen to be lengths that add up.
+fn units(data: &[u8]) -> Vec<&[u8]> {
+    let mut out = with_lengths(data).unwrap_or_else(|| with_start_codes(data));
+    out.retain(|u| !u.is_empty());
+    out
+}
+
+fn with_start_codes(data: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut i = 0;
+    while i + 2 < data.len() {
+        if data[i + 2] > 1 {
+            i += 3; // no start code can begin at any of these three
+        } else if data[i..i + 3] == [0, 0, 1] {
+            if let Some(s) = start {
+                out.push(&data[s..i]);
             }
-        }
-        if let Some(s) = start {
-            out.push(&data[s..]);
-        }
-        // Zeros before the next start code don't belong to the unit.
-        for u in &mut out {
-            while let [rest @ .., 0] = *u {
-                *u = rest;
-            }
-        }
-    } else {
-        let mut rest = data;
-        while let Some((len, tail)) = rest.split_first_chunk::<4>() {
-            let len = u32::from_be_bytes(*len) as usize;
-            let Some(unit) = tail.get(..len) else { break };
-            out.push(unit);
-            rest = &tail[len..];
+            i += 3;
+            start = Some(i);
+        } else {
+            i += 1;
         }
     }
-    out.retain(|u| !u.is_empty());
+    if let Some(s) = start {
+        out.push(&data[s..]);
+    }
+    // Zeros before the next start code don't belong to the unit.
+    for u in &mut out {
+        while let [rest @ .., 0] = *u {
+            *u = rest;
+        }
+    }
     out
 }
 
