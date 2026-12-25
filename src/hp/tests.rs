@@ -394,6 +394,9 @@ fn live_needs_the_right_login() {
     assert!(mac.seen.try_iter().all(|s| s != Seen::Classic));
 }
 
+/// When `Hangs` stopped returning.
+static HUNG: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 /// Grey pictures, then a decoder that never returns.
 struct Hangs(u32);
 impl Decoder for Hangs {
@@ -403,6 +406,7 @@ impl Decoder for Hangs {
     fn decode(&mut self, d: &[u8], out: &mut Picture) -> Result<()> {
         self.0 += 1;
         if self.0 > 40 {
+            HUNG.get_or_init(Instant::now);
             std::thread::sleep(Duration::from_secs(30));
         }
         Grey.decode(d, out)
@@ -420,10 +424,13 @@ fn a_hanging_decoder_ends_the_session_quickly() {
     let (_, tuning) = crate::tuning::Quality::Lan.resolve(c.rtt);
     let info = rfb::ServerInfo { width: 1920, height: 1080, name: c.name.clone(), rtt: c.rtt, quality: crate::tuning::Quality::Lan, tuning, live: true, note: None };
     let sess = session::start(Link::Live(Box::new(c)), info, None).unwrap();
-    let t = Instant::now();
-    match sess.events.recv_timeout(Duration::from_secs(10)) {
-        Ok(Event::Closed(Some(why))) => assert!(why.contains("decoder stopped"), "{why}"),
-        _ => panic!("still running after {:?}", t.elapsed()),
-    }
-    println!("ended after {:?}", t.elapsed());
+    // Counted from the hang: a busy computer may need long to get that far.
+    let why = match sess.events.recv_timeout(Duration::from_secs(60)) {
+        Ok(Event::Closed(Some(why))) => why,
+        _ => panic!("still running"),
+    };
+    let took = HUNG.get().unwrap_or_else(|| panic!("ended before the hang: {why}")).elapsed();
+    assert!(why.contains("decoder stopped"), "{why}");
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+    println!("ended after {took:?}");
 }
