@@ -1,6 +1,6 @@
 # Security
 
-The short version. Full details, including known gaps, are in [SECURITY.md](https://github.com/ajamaya1/rustremote/blob/main/SECURITY.md).
+How your passwords and connections are protected. Full details, including known gaps, are in [SECURITY.md](https://github.com/ajamaya1/rustremote/blob/main/SECURITY.md).
 
 ## What protects you
 
@@ -10,6 +10,8 @@ The short version. Full details, including known gaps, are in [SECURITY.md](http
 - RDP and SSH are encrypted. Standard VNC encrypts only the login; live video encrypts everything.
 - A security log records unlocks, setting changes and connections, without passwords, host names or user names. See it under **Settings → Security log**.
 - Updates are checked against a signature before installing.
+- A jump host must pass the same safety settings as the server.
+- If a saved password or sign-in can't be removed, the app tells you.
 
 ## Good habits
 
@@ -21,6 +23,6 @@ The short version. Full details, including known gaps, are in [SECURITY.md](http
 
 ## Being honest
 
-- Nobody independent has audited RustRemote.
+- Nobody independent has audited LabCommander.
 - The programs aren't code-signed, so Windows and macOS can't show who made them.
 - A harmful program running as you while the vault is open could read it.
