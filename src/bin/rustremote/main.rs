@@ -4,12 +4,16 @@
 
 mod app;
 mod audit;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
+mod cloud_rules;
+#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(target_os = "macos", path = "cloudpc_mac.rs")]
 mod cloudpc;
 #[cfg_attr(not(windows), path = "pty_unix.rs")]
 mod conpty;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod launch;
+mod nearby;
 mod passkey;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
@@ -207,7 +211,7 @@ fn run_vnc_viewer(args: &[String]) -> Result<()> {
     eprintln!("Connected to \"{}\" ({}x{}): {}", info.name, info.width, info.height, session::describe(&info));
     let title = title.unwrap_or_else(|| info.name.clone());
     let pointer = info.tuning.pointer_interval;
-    let reconnect = session::connector_with(host, port, creds.username.clone(), creds.password.clone(), quality, allow_public, false, allow_old_login);
+    let reconnect = session::connector_with(host, port, creds.username.clone(), creds.password.clone(), quality, allow_public, false, allow_old_login, Default::default());
     let sess = session::start(stream, info, Some(reconnect))?;
     viewer::run(sess, &viewer::ViewerOptions { swap, clipboard, view_only, title }, pointer)
 }

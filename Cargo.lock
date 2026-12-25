@@ -2618,12 +2618,15 @@ dependencies = [
  "ironrdp-cliprdr",
  "ironrdp-connector",
  "ironrdp-core",
+ "ironrdp-displaycontrol",
+ "ironrdp-dvc",
  "ironrdp-graphics",
  "ironrdp-input",
  "ironrdp-mstsgu",
  "ironrdp-pdu",
  "ironrdp-server",
  "ironrdp-session",
+ "ironrdp-svc",
 ]
 
 [[package]]
@@ -3177,6 +3180,7 @@ dependencies = [
  "ironrdp-displaycontrol",
  "ironrdp-dvc",
  "ironrdp-echo",
+ "ironrdp-egfx",
  "ironrdp-error",
  "ironrdp-graphics",
  "ironrdp-pdu",
@@ -4226,6 +4230,19 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-web-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2e5aaab980c433cf470df9d7af96a7b46a9d892d521a2cbbb2f8a4c16751e7f"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -5347,6 +5364,7 @@ dependencies = [
  "argon2",
  "async-trait",
  "blake2",
+ "block2 0.6.2",
  "des 0.8.1",
  "ed25519-dalek",
  "eframe",
@@ -5354,6 +5372,8 @@ dependencies = [
  "hmac 0.12.1",
  "ironrdp",
  "ironrdp-cliprdr-native",
+ "ironrdp-egfx",
+ "ironrdp-server",
  "ironrdp-tls",
  "keyring",
  "libc",
@@ -5363,6 +5383,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "proptest",
  "rand 0.8.8",
  "raw-window-handle",

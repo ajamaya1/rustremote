@@ -347,7 +347,8 @@ const MAX_CLIPS: u32 = 20;
 const MAX_CLIP_BYTES: u64 = 2 * MAX_CLIPBOARD;
 
 /// What has been passed on in the current window of time.
-struct Flood {
+pub(crate) struct Flood {
+    max_bytes: u64,
     since: Instant,
     bells: u32,
     clips: u32,
@@ -355,27 +356,28 @@ struct Flood {
 }
 
 impl Flood {
-    fn new() -> Self {
-        Self { since: Instant::now(), bells: 0, clips: 0, clip_bytes: 0 }
+    /// `max_bytes` of clipboard text at most.
+    pub(crate) fn new(max_bytes: u64) -> Self {
+        Self { max_bytes, since: Instant::now(), bells: 0, clips: 0, clip_bytes: 0 }
     }
 
     fn renew(&mut self) {
         if self.since.elapsed() >= FLOOD_WINDOW {
-            *self = Self::new();
+            *self = Self::new(self.max_bytes);
         }
     }
 
-    fn bell(&mut self) -> bool {
+    pub(crate) fn bell(&mut self) -> bool {
         self.renew();
         self.bells = self.bells.saturating_add(1);
         self.bells <= MAX_BELLS
     }
 
-    fn clipboard(&mut self, len: u64) -> bool {
+    pub(crate) fn clipboard(&mut self, len: u64) -> bool {
         self.renew();
         self.clips = self.clips.saturating_add(1);
         self.clip_bytes = self.clip_bytes.saturating_add(len);
-        self.clips <= MAX_CLIPS && self.clip_bytes <= MAX_CLIP_BYTES
+        self.clips <= MAX_CLIPS && self.clip_bytes <= self.max_bytes
     }
 }
 
@@ -413,7 +415,7 @@ fn reader_loop<R: Read>(r: &mut R, shared: &Arc<Shared>, tx: &Sender<NetEvent>, 
     let pacer = Pacer::start(Pace::new(tuning.min_frame, rtt, Instant::now()), (fbw, fbh), shared.clone(), link);
     *shared.pacer.lock().unwrap() = Some(pacer.clone());
     let mut areas = Vec::new();
-    let mut flood = Flood::new();
+    let mut flood = Flood::new(MAX_CLIP_BYTES);
 
     loop {
         let quiet = Instant::now();

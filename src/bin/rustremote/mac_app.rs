@@ -139,7 +139,7 @@ impl App {
             Command::Lock => {
                 self.autosave();
                 crate::audit::log("vault.locked", "reason=menu");
-                crate::vault::lock();
+                crate::vault_ui::save_and_lock(&mut crate::vault::guard());
                 return ctx.request_repaint();
             }
             Command::SessionList => {

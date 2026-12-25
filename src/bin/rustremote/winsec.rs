@@ -25,6 +25,21 @@ pub fn system32() -> PathBuf {
     PathBuf::from(String::from_utf16_lossy(&buf[..n]))
 }
 
+/// The old-style name of a file or folder ("C:/Users/FIRSTL~1"), which has no
+/// spaces. None if this disk doesn't keep such names.
+#[cfg(windows)]
+pub fn short_path(p: &Path) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let mut buf = [0u16; 1024];
+    // SAFETY: a terminated string; the length passed is the buffer's.
+    let n = unsafe { GetShortPathNameW(wide(p).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
+}
+#[cfg(not(windows))]
+pub fn short_path(_: &Path) -> Option<String> {
+    None
+}
+
 #[cfg(windows)]
 fn wide(p: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
@@ -201,8 +216,24 @@ pub fn workstation_locked() -> bool {
 pub fn workstation_locked() -> bool {
     false
 }
-/// Every session is drawn by RustRemote itself here, so it sees all input anyway.
-#[cfg(not(windows))]
+/// How long ago the user last touched mouse or keyboard, if RustRemote is the
+/// program in front. This also sees input that goes to a Windows 365 page.
+#[cfg(target_os = "macos")]
+pub fn idle_while_in_front() -> Option<Duration> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
+    }
+    const COMBINED_SESSION: i32 = 0;
+    const ANY_INPUT: u32 = u32::MAX;
+    let app = objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new()?);
+    if !app.isActive() {
+        return None;
+    }
+    // SAFETY: a plain query.
+    Duration::try_from_secs_f64(unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION, ANY_INPUT) }).ok()
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn idle_while_in_front() -> Option<Duration> {
     None
 }

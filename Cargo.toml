@@ -67,22 +67,26 @@ libc = "0.2"
 tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
 ironrdp = { version = "0.19", features = ["client", "rustls", "client-sound", "client-clipboard", "client-gateway", "connector", "input", "cliprdr", "graphics", "session", "pdu"] }
 ironrdp-cliprdr-native = "0.10"
+ironrdp-egfx = "0.6"
 ironrdp-tls = "0.3"
 keyring = { version = "3", features = ["apple-native"] }
 rfd = { version = "0.15", default-features = false }
 
-# The Mac's menu bar and window. The windowing toolkit already brings these.
+# The menu bar and window, and Windows 365 in Apple's own web view (WebKit).
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSDictionary", "NSGeometry", "NSNotification", "NSRunLoop", "NSString", "NSUserDefaults", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSUserInterfaceItemIdentification", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSHTTPCookie", "NSNotification", "NSRunLoop", "NSString", "NSThread", "NSTimer", "NSURL", "NSURLRequest", "NSURLResponse", "NSUUID", "NSUserDefaults", "NSValue"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "WKPreferences", "WKSecurityOrigin", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
 [dev-dependencies]
 # Random-input tests of the protocol parsers (tests/fuzz_*.rs).
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [target.'cfg(not(windows))'.dev-dependencies]
-ironrdp = { version = "0.19", features = ["server"] }
+ironrdp = { version = "0.19", features = ["server", "displaycontrol", "dvc", "svc"] }
+ironrdp-server = { version = "0.15", features = ["egfx"] }
 async-trait = "0.1"
 
 [profile.release]

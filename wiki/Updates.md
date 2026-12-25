@@ -13,6 +13,8 @@ Open sessions are closed by the restart. An edit you haven't saved is saved firs
 
 Your vault and settings are **not touched**.
 
+No button? Your organization may have [turned update checks off](Group-policy).
+
 ## How you're protected
 
 Each release has a list of file fingerprints, **signed** with a private key that only the project owner holds. RustRemote checks the signature and the fingerprint before installing. A changed or fake download is refused.

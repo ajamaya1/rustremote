@@ -4,12 +4,15 @@ pub mod decode;
 pub mod harden;
 pub mod hp;
 pub mod keys;
+pub mod login;
 #[cfg(target_os = "macos")]
 pub mod mac_menu;
+pub mod nearby;
 pub mod net;
 pub mod prompt;
 pub mod rfb;
 pub mod session;
+pub mod tailnet;
 pub mod tuning;
 pub mod pace;
 pub mod policy;

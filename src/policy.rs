@@ -23,6 +23,7 @@ pub struct Policies {
     pub no_saved_passwords: bool,
     pub no_legacy_ssh: bool,
     pub no_export: bool,
+    pub no_update_check: bool,
 }
 
 impl Policies {
@@ -38,6 +39,7 @@ impl Policies {
             no_saved_passwords: on("DisablePasswordSaving"),
             no_legacy_ssh: on("BlockLegacySsh"),
             no_export: on("DisableExport"),
+            no_update_check: on("DisableUpdateCheck"),
         }
     }
 
@@ -123,5 +125,10 @@ mod tests {
             assert!(admx.contains(&format!("valueName=\"{n}\"")), "{n} is missing from the template");
         }
         assert_eq!(admx.matches("valueName=\"").count(), seen.len());
+        // Every text the template points to exists.
+        let adml = include_str!("../deploy/en-US/RustRemote.adml");
+        for id in admx.split("$(string.").skip(1).filter_map(|t| t.split(')').next()) {
+            assert!(adml.contains(&format!("<string id=\"{id}\">")), "{id} has no text");
+        }
     }
 }
