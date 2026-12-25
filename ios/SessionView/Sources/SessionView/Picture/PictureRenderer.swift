@@ -206,14 +206,12 @@ struct VideoColor: Equatable {
     var red, green, blue: SIMD4<Float>
 
     init(matrix: String?, height: Int, deep: Bool, full: Bool) {
-        let kr: Float, kb: Float
-        switch matrix {
-        case (kCVImageBufferYCbCrMatrix_ITU_R_601_4 as String)?: (kr, kb) = (0.299, 0.114)
-        case (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String)?: (kr, kb) = (0.2627, 0.0593)
-        case (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)?: (kr, kb) = (0.2126, 0.0722)
+        let sd: (Float, Float) = (0.299, 0.114), hd: (Float, Float) = (0.2126, 0.0722)
         // Not marked: small pictures are usually the older standard.
-        default: (kr, kb) = height < 720 ? (0.299, 0.114) : (0.2126, 0.0722)
-        }
+        var (kr, kb) = height < 720 ? sd : hd
+        if matrix == kCVImageBufferYCbCrMatrix_ITU_R_601_4 as String { (kr, kb) = sd }
+        if matrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String { (kr, kb) = hd }
+        if matrix == kCVImageBufferYCbCrMatrix_ITU_R_2020 as String { (kr, kb) = (0.2627, 0.0593) }
         let kg = 1 - kr - kb
         // 10-bit samples sit in the top bits of 16.
         let unit: Float = deep ? 64 * 4 / 65535 : 1 / 255
