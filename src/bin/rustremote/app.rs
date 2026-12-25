@@ -619,7 +619,7 @@ impl App {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     dot(ui, Some(Self::status_color(&st)));
-                                    let label = ui.add(egui::Label::new(RichText::new(if t.inner.window().is_some() { format!("🗗 {}", t.session.name) } else { t.session.name.clone() }).strong()).sense(egui::Sense::click()));
+                                    let label = ui.add(egui::Label::new(RichText::new(if t.inner.window().is_some() { format!("↗ {}", t.session.name) } else { t.session.name.clone() }).strong()).sense(egui::Sense::click()));
                                     if ui.add(egui::Button::new("✖").small().frame(false)).on_hover_text("Close").clicked() {
                                         close = Some(i);
                                     }

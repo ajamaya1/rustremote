@@ -309,7 +309,7 @@ impl Own {
                 if ui.small_button("Back to a tab").on_hover_text("Show this session in the main window again").clicked() {
                     self.ask = Some(Ask::BackToTab);
                 }
-                if ui.small_button(if full { "🗗 Exit full screen" } else { "⛶ Full screen" }).clicked() {
+                if ui.small_button(if full { "Exit full screen" } else { "⛶ Full screen" }).clicked() {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!full));
                 }
                 if matches!(status, TabStatus::Closed(_)) {

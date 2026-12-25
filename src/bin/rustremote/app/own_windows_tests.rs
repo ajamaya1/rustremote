@@ -499,7 +499,10 @@ impl eframe::App for Real {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         eframe::App::update(&mut self.app, ctx, frame);
         let t = self.since.elapsed().as_secs_f32();
-        assert!(t < 30.0, "stuck at step {}", self.step);
+        if t > 30.0 {
+            println!("stuck at step {}, {} pictures, {:?}", self.step, self.pictures.len(), self.fast.lock().unwrap());
+            std::process::exit(1);
+        }
         let connected = |a: &App| a.tabs.iter().all(|t| t.inner.status() == TabStatus::Connected);
         let key = |k, pressed| Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
         let has = |n: &Notes, t: &str| n.lock().unwrap().iter().any(|x| x == t);
@@ -537,6 +540,11 @@ impl eframe::App for Real {
             },
             // A key held down when the vault locks is let go.
             5 => t > 0.5 && {
+                assert!(ctx.fonts(|f| f.has_glyphs(&egui::FontId::proportional(14.0), "↗⛶⟳")));
+                #[cfg(windows)]
+                for i in 0..3 {
+                    println!("window {i} has handle {:x}", find(self.id(i)).unwrap().borrow().hwnd);
+                }
                 self.inject = Some((self.id(0), vec![key(Key::ArrowUp, true)]));
                 true
             },
@@ -564,6 +572,9 @@ impl eframe::App for Real {
             },
             10 => t > 3.0 && {
                 self.rates("main minimised");
+                #[cfg(windows)]
+                // SAFETY: a query.
+                assert_ne!(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(self.app.parent_hwnd) }, 0);
                 let n = self.drawn[&ViewportId::ROOT].0;
                 assert!(n >= 4, "the main window still looks after the rest: {n}");
                 // Closing works meanwhile.
@@ -639,6 +650,27 @@ impl eframe::App for Real {
 #[test]
 #[ignore]
 fn real_windows() {
+    if cfg!(windows) {
+        with_real_windows();
+    }
+}
+
+/// macOS only opens windows from the main thread, where tests never run: with
+/// RR_SHOTS set, this runs instead of all tests, before `main`.
+#[cfg(target_os = "macos")]
+mod on_main_thread {
+    extern "C" fn run() {
+        if std::env::var_os("RR_SHOTS").is_some() {
+            super::with_real_windows();
+            std::process::exit(0);
+        }
+    }
+    #[used]
+    #[link_section = "__DATA,__mod_init_func"]
+    static RUN: extern "C" fn() = run;
+}
+
+fn with_real_windows() {
     let (Some(out), Some(_)) = (std::env::var_os("RR_SHOTS"), std::env::var_os("RUSTREMOTE_DATA_DIR")) else { return };
     let (fast, slow) = (Notes::default(), Notes::default());
     let mut servers = Vec::new();
