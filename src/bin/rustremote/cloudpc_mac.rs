@@ -55,7 +55,10 @@ fn store_id(id: &str) -> Retained<NSUUID> {
     let mut b: [u8; 16] = hash[..16].try_into().unwrap();
     b[6] = b[6] & 0x0f | 0x80; // the form for made-up UUIDs, never all zeros
     b[8] = b[8] & 0x3f | 0x80;
-    NSUUID::from_bytes(b)
+    // As text: `from_bytes` fails the type check of test builds on macOS.
+    let hex: String = b.iter().map(|x| format!("{x:02X}")).collect();
+    let text = [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-");
+    NSUUID::from_string(&NSString::from_str(&text)).expect("a well-formed UUID")
 }
 
 /// Forgets a saved sign-in, and says how that went.

@@ -1,6 +1,6 @@
 # Group policy (for IT admins)
 
-The same rules work on Windows and on Macs.
+Let a company set safety rules. The same rules work on Windows and on Macs.
 
 ## Set up on Windows
 
@@ -17,7 +17,7 @@ Rules can be set for the computer or the user; the computer's rule wins.
 
 Only rules from a profile count. What a user sets with `defaults write` is ignored. The preference domain is `local.rustremote.app`.
 
-On both, users can't change the rules in the app. They take effect the next time RustRemote starts.
+On both, users can't change the rules in the app. They take effect the next time the app starts.
 
 ## Rules
 
@@ -44,3 +44,7 @@ The "No lock" option isn't available when the auto-lock cap, the lock-with-Windo
 msiexec /i RustRemote-<version>-x64.msi /qn /norestart
 msiexec /x RustRemote-<version>-x64.msi /qn /norestart
 ```
+
+## If it doesn't work
+
+Restart the app: rules take effect at the next start. On a Mac, only rules from a profile count.
