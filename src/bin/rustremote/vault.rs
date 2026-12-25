@@ -40,6 +40,10 @@ const HEADER_LEN: usize = 4 + 12 + 16 + 12;
 pub const VAULT_FILE: &str = "vault.rrv";
 const MAGIC2: &[u8; 4] = b"RRV2";
 const DPAPI_SUFFIX: &str = "dpapi";
+/// Among the passwords: this device's secrets for sync (see sync_vault.rs).
+pub const SYNC_KEY: &str = "sync:desk";
+/// Counts the writes, so that sync notices them.
+pub static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// For new master passwords (NIST SP 800-63B: 15 when it is the only factor).
 /// Vaults made with a shorter one still open.
 pub const MIN_PASSWORD_LEN: usize = 15;
@@ -714,7 +718,7 @@ impl Vault {
 #[derive(Serialize)]
 struct PayloadRef<'a> {
     store: &'a Store,
-    secrets: &'a BTreeMap<String, String>,
+    secrets: BTreeMap<&'a str, &'a str>,
     auto_lock_minutes: u32,
     lock_with_windows: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -847,9 +851,10 @@ impl Vault {
     }
 
     fn export_under(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
-        let none = BTreeMap::new();
         let store = Store { settings: Default::default(), ..self.store.clone() };
-        let p = PayloadRef { store: &store, secrets: if with_passwords { &self.secrets } else { &none }, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
+        // The keys for sync stay out: they are for the owner's own devices.
+        let secrets = self.secrets().filter(|(k, _)| with_passwords && *k != SYNC_KEY).collect();
+        let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
         secret_json(&p)
     }
 
@@ -911,7 +916,7 @@ impl Vault {
 // ---------------------------------------------------------------- DPAPI
 
 #[cfg(windows)]
-fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
+pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
     let entropy = b"RustRemote vault key v1";
@@ -929,7 +934,7 @@ fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
     let entropy = b"RustRemote vault key v1";
@@ -984,7 +989,7 @@ fn unwrap_with(kek: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 #[cfg(not(windows))]
-fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
+pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     let mut id = [0u8; WRAP_ID];
     let mut kek = Zeroizing::new([0u8; 32]);
     rand::thread_rng().fill_bytes(&mut id);
@@ -994,7 +999,7 @@ fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     Ok(blob)
 }
 #[cfg(not(windows))]
-fn dpapi_unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub fn dpapi_unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let kek = wrap_entry(blob)?.get_secret().map_err(|e| anyhow::anyhow!("The keychain did not give out the key: {e}"))?;
     unwrap_with(&Zeroizing::new(kek), blob)
 }
@@ -1007,7 +1012,7 @@ fn dpapi_forget(path: &Path) {
 }
 
 /// The Mac keeps a key in the keychain for each unlock file; Windows nothing.
-fn dpapi_forget_blob(_blob: &[u8]) {
+pub fn dpapi_forget_blob(_blob: &[u8]) {
     #[cfg(not(windows))]
     if let Ok(e) = wrap_entry(_blob) {
         let _ = e.delete_credential();
@@ -1331,6 +1336,23 @@ impl Vault {
         Ok(())
     }
 
+    pub fn secrets(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.secrets.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    /// Replaces the contents (not the settings) in one write. If that fails,
+    /// everything is as it was.
+    pub fn replace(&mut self, sessions: Vec<Session>, credentials: Vec<Credential>, secrets: BTreeMap<String, String>) -> Result<()> {
+        let mut old = (std::mem::replace(&mut self.store.sessions, sessions), std::mem::replace(&mut self.store.credentials, credentials), std::mem::replace(&mut self.secrets, secrets));
+        let r = self.save();
+        if r.is_err() {
+            (self.store.sessions, self.store.credentials) = (old.0, old.1);
+            std::mem::swap(&mut self.secrets, &mut old.2);
+        }
+        old.2.values_mut().for_each(Zeroize::zeroize);
+        r
+    }
+
     /// Replaces the sessions, credentials and settings, and saves.
     pub fn save_store(&mut self, store: Store) -> Result<()> {
         self.store = store;
@@ -1374,7 +1396,7 @@ impl Vault {
 
     /// The whole vault, encrypted.
     fn seal(&self) -> Result<Vec<u8>> {
-        let payload = PayloadRef { store: &self.store, secrets: &self.secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
+        let payload = PayloadRef { store: &self.store, secrets: self.secrets().collect(), auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
             k.password = PasswordSlot::new(&self.pw, &self.pw.public[..]);
             k
         }) };
@@ -1442,6 +1464,7 @@ impl Vault {
 // ---------------------------------------------------------------- global handle
 
 fn write_sealed(dir: &Path, bytes: &[u8]) -> Result<()> {
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     fs::create_dir_all(dir)?;
     let path = vault_path(dir);
     let tmp = dir.join(format!("{VAULT_FILE}.tmp"));

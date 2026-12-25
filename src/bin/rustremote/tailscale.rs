@@ -93,6 +93,18 @@ fn parse(json: &[u8]) -> Option<State> {
     Some(State::On(tailnet::computers(facts).into_iter().map(Device::from).collect()))
 }
 
+/// This computer's own addresses, for sync. Empty while Tailscale is off.
+/// Takes up to `ANSWER_WITHIN`: not on the main thread.
+pub fn own_addresses() -> Vec<std::net::IpAddr> {
+    let said = run(command(&["status", "--json", "--peers=false"]), ANSWER_WITHIN).unwrap_or_default();
+    own(&said)
+}
+
+fn own(json: &[u8]) -> Vec<std::net::IpAddr> {
+    let s = serde_json::from_slice::<Status>(json).ok().filter(|s| s.backend_state == "Running");
+    s.and_then(|s| s.this.ips).unwrap_or_default()
+}
+
 impl From<Computer> for Device {
     fn from(c: Computer) -> Self {
         Device { name: c.name, known_as: c.known_as, ip: c.ip, protocol: c.kind.into(), online: c.online, mine: c.mine }
@@ -346,6 +358,13 @@ mod tests {
         };
         let said = run(Some(c), Duration::from_secs(20)).unwrap();
         assert_eq!(String::from_utf8_lossy(&said).trim(), "hello");
+    }
+
+    #[test]
+    fn own_addresses_only_while_it_runs() {
+        let j = |state: &str| format!(r#"{{"BackendState":"{state}","Self":{{"TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}},"Peer":null}}"#);
+        assert_eq!(own(j("Running").as_bytes()).len(), 2);
+        assert!(own(j("Stopped").as_bytes()).is_empty() && own(b"").is_empty() && own(JSON.as_bytes()).is_empty());
     }
 
     #[test]
