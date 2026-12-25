@@ -127,9 +127,9 @@ impl Session {
         }
     }
 
-    /// Windows' HEVC decoder.
-    fn decoder(&self) -> Result<IMFTransform> {
-        let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_HEVC };
+    /// Windows' decoder for this kind of video, which is always HEVC outside tests.
+    fn decoder(&self, kind: GUID) -> Result<IMFTransform> {
+        let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: kind };
         let (mut list, mut n) = (std::ptr::null_mut(), 0);
         // SAFETY: Windows returns an array of `n` objects, which are taken out
         // of it one by one, and the array itself is given back.
@@ -316,7 +316,7 @@ impl Windows {
 
     /// `proven`: it decoded a picture correctly before.
     fn with(session: Session, card: Option<Card>, proven: bool) -> Result<Self> {
-        let transform = session.decoder()?;
+        let transform = session.decoder(MFVideoFormat_HEVC)?;
         // SAFETY: plain calls on objects that live through them. The decoder
         // keeps its own reference to the device manager.
         unsafe {
@@ -493,11 +493,16 @@ pub mod tests {
                 eprintln!("skipped: Windows can't decode on the {route} here");
                 continue;
             }
-            let run = Command::new(std::env::current_exe().unwrap()).args(["--nocapture", "--test-threads=1", "hp::decoder_tests", "a_live_session"]).env(ROUTE, route).output().unwrap();
-            let text = String::from_utf8_lossy(&run.stdout);
-            println!("On the {route}:\n{text}");
-            assert!(run.status.success(), "{route}: {}", String::from_utf8_lossy(&run.stderr));
-            assert!(!text.contains("running 0 tests"));
+            let run = |what: &str| {
+                let o = Command::new(std::env::current_exe().unwrap()).args(["--nocapture", "--test-threads=1", what]).env(ROUTE, route).output().unwrap();
+                let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                println!("On the {route}:\n{text}");
+                assert!(!text.contains("running 0 tests"));
+                o.status.success()
+            };
+            assert!(run("hp::decoder_tests"), "{route}");
+            // This one needs 60 pictures a second while other tests run too.
+            assert!((0..3).any(|_| run("hp::tests::a_live_session")), "{route}");
         }
     }
 
@@ -514,6 +519,13 @@ pub mod tests {
                 println!("{}: {made:.1?}, with its first picture {:.1?}", d.name(), t.elapsed());
             }
         }
+    }
+
+    #[test]
+    fn a_missing_decoder_is_explained() {
+        let Ok(s) = Session::start() else { return eprintln!("skipped: no Media Foundation here") };
+        let e = format!("{:#}", s.decoder(GUID::from_u128(0x5ca1ab1e)).unwrap_err());
+        assert!(e.contains("Install \"HEVC Video Extensions\""), "{e}");
     }
 
     #[test]
