@@ -56,6 +56,7 @@ struct Editor: View {
     private func save() -> Session? {
         guard canSave else { return session }
         guard let id = model.save(session, password: password) else { return nil }
+        password = ""
         return model.sessions.first { $0.id == id }
     }
 }
@@ -79,8 +80,13 @@ struct NewSession: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         guard let id = model.save(session, password: password) else { return }
-                        model.selection = id
-                        dismiss()
+                        // Empty before it goes, or iOS offers to save it in its own app.
+                        password = ""
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(60))
+                            dismiss()
+                            model.selection = id
+                        }
                     }
                     .disabled(session.host.trimmed.isEmpty)
                 }

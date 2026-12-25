@@ -40,7 +40,7 @@ type|test-login
 shot|phone-06-login
 tap|Connect
 wait|Show keyboard
-sleep|2
+sleep|4
 shot|phone-07-connected
 # one finger, two fingers, two fingers down the page, apart
 touch|0.05|0.5|0.45|0.5|0.45
@@ -71,7 +71,7 @@ tap|Master password
 type|walkthrough only
 tap|Unlock
 wait|Show keyboard
-sleep|2
+sleep|4
 shot|phone-12-back
 dark
 sleep|1

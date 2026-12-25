@@ -23,7 +23,7 @@ struct Home: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .onChange(of: model.selection.map { model.connections[$0] != nil } ?? false) { _, shown in
+        .onChange(of: model.selection.map { model.connections[$0] != nil } ?? false, initial: true) { _, shown in
             // All the room for the other computer's screen.
             withAnimation { columns = shown ? .detailOnly : .all }
         }
@@ -233,7 +233,13 @@ struct LoginSheet: View {
 
     private func connect() {
         guard !username.trimmed.isEmpty, !password.isEmpty else { return }
-        dismiss()
-        model.connect(question.session, username: username.trimmed, password: password, remember: remember && question.canRemember)
+        let (name, secret) = (username.trimmed, password)
+        // Empty before they go, or iOS offers to save them in its own app.
+        (username, password) = ("", "")
+        Task {
+            try? await Task.sleep(for: .milliseconds(60))
+            dismiss()
+            model.connect(question.session, username: name, password: secret, remember: remember && question.canRemember)
+        }
     }
 }

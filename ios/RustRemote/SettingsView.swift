@@ -153,7 +153,11 @@ private struct LoginEditor: View {
                     Button("Save") {
                         if login.name.trimmed.isEmpty { login.name = login.username }
                         model.save(login, password: password)
-                        dismiss()
+                        password = ""
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(60))
+                            dismiss()
+                        }
                     }
                     .disabled(login.username.trimmed.isEmpty)
                 }

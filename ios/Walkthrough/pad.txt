@@ -53,11 +53,11 @@ type|test-login
 shot|pad-08-login
 tap|Connect
 wait|Show keyboard
-sleep|2
+sleep|4
 shot|pad-09-connected
 away
 sleep|1
 finger
 wait|Show keyboard
-sleep|2
+sleep|4
 shot|pad-10-back-with-touch-id
