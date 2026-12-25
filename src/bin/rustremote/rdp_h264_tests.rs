@@ -100,8 +100,8 @@ impl Encoder {
                     if plane == 0 {
                         to[..w].copy_from_slice(p.luma_row(y).unwrap());
                     } else {
-                        for ((to, u), v) in to.chunks_exact_mut(2).zip(p.u_row(y).unwrap()).zip(p.v_row(y).unwrap()) {
-                            to.copy_from_slice(&[*u, *v]);
+                        for ((to, u), v) in to.as_chunks_mut::<2>().0.iter_mut().zip(p.u_row(y).unwrap()).zip(p.v_row(y).unwrap()) {
+                            *to = [*u, *v];
                         }
                     }
                 }

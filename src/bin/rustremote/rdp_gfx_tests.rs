@@ -143,7 +143,7 @@ fn run(pc: &GfxPc) -> Running {
 fn difference(t: &RdpTab, want: &[u8]) -> f64 {
     let sc = lock(&t.sh.as_ref().unwrap().screen);
     let mut sum = 0u64;
-    for (a, b) in sc.px.iter().zip(want.chunks_exact(4)) {
+    for (a, b) in sc.px.iter().zip(want.as_chunks::<4>().0) {
         sum += a[..3].iter().zip(&b[..3]).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>();
     }
     sum as f64 / (sc.px.len() * 3) as f64

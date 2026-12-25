@@ -227,7 +227,6 @@ impl Drop for Session {
     }
 }
 
-
 pub struct AppleH264 {
     sps: Vec<(u32, Vec<u8>)>,
     pps: Vec<(u32, Vec<u8>)>,
@@ -458,8 +457,8 @@ impl H264Decoder for AppleH264 {
             me.v.resize(cw * ch, 0);
             let rows = p.uv.chunks(p.uv_row).zip(me.u.chunks_exact_mut(cw).zip(me.v.chunks_exact_mut(cw)));
             for (uv, (u, v)) in rows {
-                for (uv, (u, v)) in uv.chunks_exact(2).zip(u.iter_mut().zip(v)) {
-                    (*u, *v) = (uv[0], uv[1]);
+                for (uv, (u, v)) in uv.as_chunks::<2>().0.iter().zip(u.iter_mut().zip(v)) {
+                    [*u, *v] = *uv;
                 }
             }
             out.refill(p.w as u16, p.h as u16, &p.y[..p.y_row * p.h], p.y_row, &me.u, &me.v, cw)

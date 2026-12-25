@@ -157,12 +157,14 @@ const H: u16 = 480;
 /// What the test server shows, as 0x00RRGGBB.
 const COLOR: u32 = 0x2266CC;
 
+type Asked = (u32, u32, Option<u32>);
+
 #[derive(Clone, Default)]
 struct Pc {
     keys: Arc<Mutex<Vec<String>>>,
     mouse: Arc<Mutex<Vec<String>>>,
     /// Sizes the client asked for while connected: width, height, scale.
-    asked: Arc<Mutex<Vec<(u32, u32, Option<u32>)>>>,
+    asked: Arc<Mutex<Vec<Asked>>>,
 }
 impl RdpServerInputHandler for Pc {
     fn keyboard(&mut self, e: KeyboardEvent) {
