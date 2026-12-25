@@ -8,6 +8,8 @@ pub mod net;
 pub mod prompt;
 pub mod rfb;
 pub mod session;
+#[cfg(any(target_os = "ios", test))]
+pub mod ssh_core;
 pub mod tuning;
 pub mod pace;
 pub mod policy;

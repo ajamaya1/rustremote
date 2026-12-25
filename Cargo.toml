@@ -66,7 +66,17 @@ ironrdp-tls = "0.3"
 keyring = { version = "3", features = ["apple-native"] }
 rfd = { version = "0.15", default-features = false }
 
+# The iPad app has no ssh program to run, so SSH is built in there (src/ssh_core).
+# Everywhere else it is only compiled for its tests, from the entries below.
+[target.'cfg(target_os = "ios")'.dependencies]
+russh = { version = "0.67.1", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros", "io-util"] }
+# Without "std" a server can't make an endless window title fill the memory.
+vt100 = { version = "0.18.1", default-features = false }
+
 [dev-dependencies]
+russh = { version = "0.67.1", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "macros", "io-util"] }
 # Random-input tests of the protocol parsers (tests/fuzz_*.rs).
 proptest = { version = "1", default-features = false, features = ["std"] }
 
