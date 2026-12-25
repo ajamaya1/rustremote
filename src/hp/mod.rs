@@ -32,7 +32,7 @@ pub use auth::REJECTED;
 pub(crate) use auth::{login, SECURITY_TYPE};
 #[cfg(test)]
 pub(crate) use auth::server as login_server;
-pub use link::{connect, scroll, set_clipboard, Connection};
+pub use link::{connect, connect_within, scroll, set_clipboard, Connection};
 pub use video::{decoder, Channel, Decoder, MakeDecoder, Picture};
 #[cfg(target_vendor = "apple")]
 pub use videotoolbox::Pixels;

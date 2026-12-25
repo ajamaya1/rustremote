@@ -19,7 +19,8 @@ use super::record::{RecordReader, Records, MAX_BODY};
 use super::srtp::u16_at;
 use super::MakeDecoder;
 use crate::decode::{check_size, Cursor};
-use crate::net::{NetEvent, Out, Shared};
+use crate::login::{Limit, Timed};
+use crate::net::{Flood, NetEvent, Out, Shared};
 use crate::rfb::{self, read_u16, read_u32, read_u8, read_vec, skip};
 
 /// The Mac announces its video within this time.
@@ -83,8 +84,14 @@ pub struct Connection {
     pub make: MakeDecoder,
 }
 
-/// The sequence up to the first encryption keys, all in the clear.
-pub fn connect(mut s: TcpStream, user: &str, password: &str, key: String, make: MakeDecoder) -> Result<Connection> {
+pub fn connect(s: TcpStream, user: &str, password: &str, key: String, make: MakeDecoder) -> Result<Connection> {
+    connect_within(s, user, password, key, make, &Limit::new(Default::default()))
+}
+
+/// The sequence up to the first encryption keys, all in the clear. Ends when
+/// `limit` says so.
+pub fn connect_within(stream: TcpStream, user: &str, password: &str, key: String, make: MakeDecoder, limit: &Limit) -> Result<Connection> {
+    let mut s = Timed::new(&stream, limit)?;
     let mut version = [0; 12];
     s.read_exact(&mut version).context("reading server protocol version")?;
     ensure!(version == *b"RFB 003.889\n", "this isn't a Mac with live video");
@@ -92,7 +99,7 @@ pub fn connect(mut s: TcpStream, user: &str, password: &str, key: String, make: 
     let n = read_u8(&mut s)? as usize;
     let types = read_vec(&mut s, n)?;
     ensure!(types.contains(&auth::SECURITY_TYPE), "this Mac doesn't offer the login that live video needs");
-    let wrap = auth::login(&mut s, user, password)?;
+    let wrap = auth::login(&mut s, user, password, &|| limit.check())?;
 
     let sent = Instant::now();
     s.write_all(&[0xc1])?;
@@ -114,10 +121,9 @@ pub fn connect(mut s: TcpStream, user: &str, password: &str, key: String, make: 
     s.write_all(&info)?;
     s.write_all(&[0x12, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1])?;
     s.write_all(&[0x12, 0, 0, 2, 0, 1, 0, 0])?;
-    s.set_read_timeout(Some(Duration::from_millis(250)))?;
     let until = Mutex::new(Some(Instant::now() + Duration::from_secs(10)));
     let watch = Arc::new(Watch { ended: AtomicBool::new(false), shared: OnceLock::new(), until });
-    let mut reader = BufReader::with_capacity(1 << 16, Patient(s.try_clone()?, watch.clone()));
+    let mut reader = BufReader::with_capacity(1 << 16, Patient(stream.try_clone()?, watch.clone()));
     let mut head = [0; 4];
     loop {
         reader.read_exact(&mut head)?;
@@ -130,7 +136,7 @@ pub fn connect(mut s: TcpStream, user: &str, password: &str, key: String, make: 
     ensure!(head[0] == 0 && u16_at(&head, 2) == 1 && rect[..8] == [0; 8] && rect[8..] == ENC_KEYS.to_be_bytes(), "the Mac didn't start the encryption");
     let mut records = Records::new(&wrap);
     records.install(&read_vec(&mut reader, 36)?)?;
-    Ok(Connection { stream: s, reader, watch, records, bytes_per_pixel: format[0] as u64 / 8, size, name, rtt, key, make })
+    Ok(Connection { stream, reader, watch, records, bytes_per_pixel: format[0] as u64 / 8, size, name, rtt, key, make })
 }
 
 // --------------------------------------------------------------- outgoing --
@@ -358,6 +364,7 @@ pub(super) fn serve<R: Read>(
     let mut screen = (first.0 as usize, first.1 as usize);
     let mut known = false;
     let mut shapes = Shapes::default();
+    let mut flood = Flood::new(2 * MAX_CLIPBOARD as u64);
     let started = Instant::now();
 
     let mut encodings = vec![2u8, 0];
@@ -462,7 +469,9 @@ pub(super) fn serve<R: Read>(
                 }
             }
             2 => {
-                let _ = tx.send(NetEvent::Bell);
+                if flood.bell() {
+                    let _ = tx.send(NetEvent::Bell);
+                }
             }
             3 => {
                 skip(r, 3)?;
@@ -491,7 +500,7 @@ pub(super) fn serve<R: Read>(
                 let Some((_, text)) = found.iter().find(|(name, _)| name == TEXT) else { continue };
                 if h[1] & 1 == 1 {
                     shared.send_exact(&[0x0b, 0, 0, 0, 0, 0, 0, 0]);
-                } else {
+                } else if flood.clipboard(text.len() as u64) {
                     let _ = tx.send(NetEvent::Clipboard(String::from_utf8_lossy(text).into_owned()));
                 }
             }

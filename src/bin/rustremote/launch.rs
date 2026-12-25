@@ -13,7 +13,7 @@ use std::time::Instant;
 use anyhow::{anyhow, bail, Context, Result};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::store::{Protocol, RdpEngine, RdpNetwork, Session, Settings};
+use crate::store::{Protocol, RdpEngine, RdpNetwork, Session, Settings, SshOptions};
 use crate::winrdp;
 use rustremote::policy::Policies;
 
@@ -111,7 +111,7 @@ pub fn enforce(p: &Policies, s: &mut Session) -> Result<()> {
             if !s.ssh.extra_args.trim().is_empty() {
                 bail!("Extra ssh args {BLOCKED}");
             }
-            // ssh starts a second ssh for a jump host, without our options.
+            // As the policy says. (Without it, `JumpRules` covers jump hosts.)
             if !s.ssh.jump_host.trim().is_empty() || config_jumps(s) {
                 bail!("Jump hosts (also ProxyJump in the ssh config file) {BLOCKED}");
             }
@@ -484,6 +484,100 @@ pub fn find_ssh() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The secure defaults of a session, for its own machine and any jump host.
+fn safety_options(o: &SshOptions) -> Vec<(&'static str, &'static str)> {
+    let mut v = vec![("StrictHostKeyChecking", "ask")];
+    if !o.forward_agent {
+        v.push(("ForwardAgent", "no"));
+    }
+    if !o.legacy_algorithms {
+        // Remove SHA-1, 64-bit MACs and DSA; keep whatever else ssh offers.
+        v.push(("KexAlgorithms", "-*sha1"));
+        v.push(("MACs", "-hmac-sha1*,umac-64*"));
+        v.push(("HostKeyAlgorithms", "-ssh-rsa*,ssh-dss*"));
+        // Signing in with a key, too. This older name of PubkeyAcceptedAlgorithms
+        // is understood by every version.
+        v.push(("PubkeyAcceptedKeyTypes", "-ssh-rsa*,ssh-dss*"));
+    }
+    v
+}
+
+/// A config file with the session's secure defaults, for as long as the session
+/// runs. ssh reaches a jump host through a second ssh, which gets none of the
+/// options on the command line, but does get the config file ("-F").
+pub struct JumpRules(PathBuf);
+
+impl Drop for JumpRules {
+    fn drop(&mut self) {
+        // An SSH window that stays open still needs it to reconnect.
+        if !APP_EXITING.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
+impl JumpRules {
+    /// Writes the file and has the ssh arguments in `args`, from `at` on, use it.
+    pub fn apply(o: &SshOptions, args: &mut Vec<String>, at: usize) -> Result<Self> {
+        let dir = ssh_temp_dir();
+        std::fs::create_dir_all(&dir)?;
+        crate::winsec::make_private(&dir);
+        let dir = plain_path(&dir).with_context(|| {
+            format!("The jump host can't be given this session's safety settings, because the name of your temporary folder has a space or special character in it ({})", dir.display())
+        })?;
+        let path = format!("{dir}/ssh-{}.conf", crate::store::new_id());
+        let rules = Self(PathBuf::from(&path));
+        crate::winsec::write_private(&rules.0, jump_config(o, take_config(args, at)).as_bytes())?;
+        // First, so that a "-F" that was missed still wins.
+        args.splice(at..at, ["-F".to_string(), path]);
+        Ok(rules)
+    }
+}
+
+/// The secure defaults, then what ssh would read by itself: for ssh the first
+/// value of an option counts.
+fn jump_config(o: &SshOptions, own: Option<String>) -> String {
+    let mut text: String = safety_options(o).iter().map(|(k, v)| format!("{k} {v}\n")).collect();
+    let files = match own {
+        Some(f) if f.eq_ignore_ascii_case("none") => vec![],
+        Some(f) => vec![std::path::absolute(&f).map_or(f, |p| p.to_string_lossy().into_owned())],
+        None if cfg!(windows) => {
+            let system = std::env::var("ProgramData").unwrap_or_else(|_| "C:/ProgramData".into());
+            vec!["~/.ssh/config".into(), format!("{system}/ssh/ssh_config")]
+        }
+        None => vec!["~/.ssh/config".into(), "/etc/ssh/ssh_config".into()],
+    };
+    for f in files {
+        // ssh skips files that don't exist.
+        text += &format!("Include \"{}\"\n", slashes(&f));
+    }
+    text
+}
+
+/// Takes the user's own "-F file" (from "Extra ssh args") out of `args`.
+fn take_config(args: &mut Vec<String>, at: usize) -> Option<String> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let i = (at..end).rev().find(|&i| args[i].starts_with("-F"))?;
+    let flag = args.remove(i);
+    match flag.strip_prefix("-F") {
+        Some("") if i + 1 < end => Some(args.remove(i)),
+        Some(f) => Some(f.to_string()),
+        None => None,
+    }
+}
+
+fn slashes(path: &str) -> String {
+    if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() }
+}
+
+/// The folder's path if ssh can hand it to its second ssh, which it does
+/// without quotes. On Windows the short name of a folder will do.
+fn plain_path(dir: &Path) -> Option<String> {
+    let plain = |p: &str| p.chars().all(|c| c.is_alphanumeric() || "/:._-+~".contains(c)).then(|| p.to_string());
+    let long = slashes(&dir.to_string_lossy());
+    plain(&long).or_else(|| plain(&slashes(&crate::winsec::short_path(dir)?)))
+}
+
 /// Builds the ssh arguments (OpenSSH syntax).
 pub fn ssh_args(s: &Session, c: &ResolvedCreds) -> Vec<String> {
     let o = &s.ssh;
@@ -539,18 +633,8 @@ pub fn ssh_args(s: &Session, c: &ResolvedCreds) -> Vec<String> {
     // ssh uses the first value it sees for an option, so what the user typed
     // under "Extra ssh args" wins over the secure defaults after it.
     a.extend(o.extra_args.split_whitespace().map(String::from));
-    opt(&mut a, "StrictHostKeyChecking=ask");
-    if !o.forward_agent {
-        opt(&mut a, "ForwardAgent=no");
-    }
-    if !o.legacy_algorithms {
-        // Remove SHA-1, 64-bit MACs and DSA; keep whatever else ssh offers.
-        opt(&mut a, "KexAlgorithms=-*sha1");
-        opt(&mut a, "MACs=-hmac-sha1*,umac-64*");
-        opt(&mut a, "HostKeyAlgorithms=-ssh-rsa*,ssh-dss*");
-        // Signing in with a key, too. This older name of PubkeyAcceptedAlgorithms
-        // is understood by every version.
-        opt(&mut a, "PubkeyAcceptedKeyTypes=-ssh-rsa*,ssh-dss*");
+    for (key, value) in safety_options(o) {
+        opt(&mut a, &format!("{key}={value}"));
     }
     let tmux = o.tmux_session.trim();
     let command = if !tmux.is_empty() {
@@ -796,7 +880,7 @@ fn remove_leftover_files(dir: &Path) {
         let Some((_, ext)) = name.strip_prefix("ssh-").and_then(|n| n.split_once('.')) else { continue };
         // A window still open reads its script as it goes: only old ones go.
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        if matches!(ext, "stop" | "log" | "start") || (ext == "cmd" && old.is_some_and(|a| a.as_secs() > 30 * 24 * 3600)) {
+        if matches!(ext, "stop" | "log" | "start") || (matches!(ext, "cmd" | "conf") && old.is_some_and(|a| a.as_secs() > 30 * 24 * 3600)) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -868,11 +952,13 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
         anyhow!(NO_SSH)
     })?;
     let mut args = ssh_args(s, c);
+    let route = ssh_route(&ssh, &args, &s.host);
+    let rules = if route.jump { Some(JumpRules::apply(&s.ssh, &mut args, 0)?) } else { None };
     // Through a jump host or proxy, ssh asks in its window and you type.
-    let route = (!c.password.is_empty()).then(|| ssh_route(&ssh, &args, &s.host));
     let (route, notice) = match route {
-        Some(r) if r.proxied => (None, Some(PROXY_NOTICE)),
-        r => (r, None),
+        _ if c.password.is_empty() => (None, None),
+        r if r.proxied => (None, Some(PROXY_NOTICE)),
+        r => (Some(r), None),
     };
     let title = format!("{} - RustRemote SSH", s.name).replace(['&', '|', '<', '>', '^', '%', '"'], " ");
     let auto = if s.ssh.auto_reconnect { "1" } else { "0" };
@@ -921,7 +1007,7 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
         Ok(ch) => ch,
         Err(e) => {
             if let Some(k) = &temp_key {
-                crate::secrets::delete(k);
+                let _ = crate::secrets::delete(k); // tried again at the next start
             }
             let _ = std::fs::remove_file(&batch);
             return Err(anyhow!(e).context("starting the SSH terminal"));
@@ -938,8 +1024,9 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
         log,
         session: s.clone(),
         on_exit: Some(Box::new(move || {
+            drop(rules);
             if let Some(k) = temp_key {
-                crate::secrets::delete(&k);
+                let _ = crate::secrets::delete(&k); // tried again at the next start
             }
             if !APP_EXITING.load(Ordering::Relaxed) {
                 let _ = std::fs::remove_file(&batch);
@@ -1222,6 +1309,77 @@ mod security_tests {
         let _ = std::fs::remove_file(&p);
     }
 
+    /// ssh says which command it runs to reach a jump host; nothing answers at
+    /// that address. What that second ssh would use is asked with `-G`.
+    #[test]
+    fn a_jump_host_gets_the_sessions_safety_settings() {
+        let Some(exe) = find_ssh() else { return };
+        let conf = std::env::temp_dir().join(format!("rr-conf-{}", crate::store::new_id()));
+        crate::winsec::write_private(&conf, b"StrictHostKeyChecking no\nForwardAgent yes\nHost 127.0.0.1\n  User fred\n  KexAlgorithms +diffie-hellman-group1-sha1\n  MACs +hmac-sha1\n").unwrap();
+        let second = |s: &Session| {
+            let mut a = vec!["-v".to_string()];
+            a.extend(ssh_args(s, &creds("me", "")));
+            assert!(ssh_route(&exe, &a, "h").jump);
+            let rules = JumpRules::apply(&s.ssh, &mut a, 0).unwrap();
+            assert!(ssh_route(&exe, &a, "h").jump, "still through the jump host");
+            let o = Command::new(&exe).args(&a).stdin(Stdio::null()).output().unwrap();
+            let said = String::from_utf8_lossy(&o.stderr).into_owned();
+            let line = said.lines().find(|l| l.contains("Executing proxy command")).unwrap_or_else(|| panic!("{said}")).to_string();
+            let file = line.split(" -F ").nth(1).map(|r| r.split(' ').next().unwrap().to_string());
+            let mut a = vec!["-G".to_string()];
+            a.extend(file.into_iter().flat_map(|f| ["-F".to_string(), f]));
+            a.push("127.0.0.1".into());
+            let o = Command::new(&exe).args(&a).stdin(Stdio::null()).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            let path = rules.0.clone();
+            drop(rules);
+            assert!(!path.exists());
+            String::from_utf8_lossy(&o.stdout).to_lowercase()
+        };
+        let mut s = ssh("h.invalid");
+        s.ssh.jump_host = "127.0.0.1:1".into();
+        s.ssh.extra_args = format!("-F {}", slashes(&conf.to_string_lossy()));
+        if s.ssh.extra_args.split_whitespace().count() == 2 {
+            let t = second(&s);
+            assert!(!t.contains("sha1") && !t.contains("umac-64") && !t.contains("ssh-rsa,"), "{t}");
+            assert!(t.contains("stricthostkeychecking ask") && t.contains("forwardagent no"), "{t}");
+            assert!(t.contains("user fred"), "the rest of the user's config still counts: {t}");
+            s.ssh.legacy_algorithms = true;
+            assert!(second(&s).contains("diffie-hellman-group1-sha1"), "\"Allow old algorithms\" covers the jump host too");
+        }
+        // With the config files ssh reads by itself.
+        s.ssh.extra_args.clear();
+        s.ssh.legacy_algorithms = false;
+        let t = second(&s);
+        assert!(!t.contains("sha1") && t.contains("stricthostkeychecking ask"), "{t}");
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    #[test]
+    fn the_users_own_config_file_is_kept() {
+        let take = |a: &[&str]| {
+            let mut a: Vec<String> = a.iter().map(|a| a.to_string()).collect();
+            let f = take_config(&mut a, 1);
+            (f, a.join(" "))
+        };
+        assert_eq!(take(&["ssh", "-v", "-F", "x", "--", "h"]), (Some("x".into()), "ssh -v -- h".into()));
+        assert_eq!(take(&["ssh", "-Fx", "--", "h"]), (Some("x".into()), "ssh -- h".into()));
+        assert_eq!(take(&["ssh", "-v", "--", "-F"]), (None, "ssh -v -- -F".into()));
+        let o = SshOptions::default();
+        assert!(!jump_config(&o, Some("none".into())).contains("Include"));
+        assert!(jump_config(&o, None).contains("Include \"~/.ssh/config\""));
+    }
+
+    #[test]
+    fn a_folder_with_a_space_still_works_or_is_refused() {
+        let d = std::env::temp_dir().join(format!("rr sp {}", crate::store::new_id()));
+        std::fs::create_dir(&d).unwrap();
+        let p = plain_path(&d);
+        assert!(p.as_ref().is_none_or(|p| !p.contains(' ') && Path::new(p).is_dir()), "{p:?}");
+        assert!(cfg!(windows) || p.is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// `ssh -G` with the app's arguments and a config that asks for SHA-1.
     #[test]
     fn sha1_signatures_stay_off_and_jump_hosts_are_noticed() {
@@ -1274,11 +1432,11 @@ mod security_tests {
     fn leftover_files_are_removed() {
         let d = std::env::temp_dir().join(format!("rr-left-{}", crate::store::new_id()));
         std::fs::create_dir(&d).unwrap();
-        for n in ["ssh-ab12.cmd", "ssh-ab12.log", "ssh-ab12.stop", "other.log"] {
+        for n in ["ssh-ab12.cmd", "ssh-ab12.conf", "ssh-ab12.log", "ssh-ab12.stop", "other.log"] {
             std::fs::write(d.join(n), b"").unwrap();
         }
         remove_leftover_files(&d);
-        assert!(d.join("ssh-ab12.cmd").exists() && d.join("other.log").exists(), "a running window keeps its script");
+        assert!(d.join("ssh-ab12.cmd").exists() && d.join("ssh-ab12.conf").exists() && d.join("other.log").exists(), "a running window keeps its script");
         assert!(!d.join("ssh-ab12.log").exists() && !d.join("ssh-ab12.stop").exists());
         let _ = std::fs::remove_dir_all(&d);
     }

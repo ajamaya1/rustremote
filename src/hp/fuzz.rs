@@ -269,6 +269,34 @@ fn a_decoder_that_takes_nothing_gets_a_limited_amount() {
     assert_eq!(units.try_iter().count(), 1);
 }
 
+/// Events wait until the window takes them.
+#[test]
+fn a_flood_of_bells_and_clipboards_is_held_back() {
+    let clips = link::clipboard(&"x".repeat(1 << 20)).repeat(100);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let shared = Arc::new(Shared::new(64, 64, tcp.try_clone().unwrap()));
+    let records = Mutex::new(Records::new(&[1; 16]));
+    let (tx, events) = channel();
+    let watch = Arc::new(Watch { ended: AtomicBool::new(false), shared: OnceLock::new(), until: Mutex::new(None) });
+    let scale = link::Scale(Arc::default());
+    let start = ((64, 64), 4, super::decoder as super::MakeDecoder);
+    let began = Instant::now();
+    let stream = [vec![2; 100_000], clips].concat();
+    assert!(link::serve(&mut &stream[..], &tcp, &records, &shared, &tx, &scale, &mut None, &watch, start).is_err());
+    let (mut bells, mut texts) = (0, 0);
+    for e in events.try_iter() {
+        match e {
+            crate::net::NetEvent::Bell => bells += 1,
+            crate::net::NetEvent::Clipboard(_) => texts += 1,
+            _ => {}
+        }
+    }
+    let windows = began.elapsed().as_secs() + 1;
+    assert!(bells >= 1 && bells <= 10 * windows, "{bells} in {windows} s");
+    assert!(texts >= 1 && texts <= 20 * windows, "{texts} in {windows} s");
+}
+
 #[test]
 fn a_clipboard_of_countless_kinds_is_refused() {
     let list = |n: u32| [&n.to_be_bytes()[..], &vec![0; 16 * n as usize]].concat();
@@ -283,7 +311,7 @@ fn an_oversized_list_of_login_options_is_refused() {
     let c = [before, 1u64.to_be_bytes().to_vec(), after].concat();
     let nested = [&[0, 0, 0, 2][..], &((c.len() + 4) as u16).to_be_bytes(), &(c.len() as u32).to_be_bytes(), &c].concat();
     let mut s = Script(Cursor::new([framed(&key_message()), framed(&nested)].concat()));
-    let why = auth::login(&mut s, "someone", "test-only").unwrap_err().to_string();
+    let why = auth::login(&mut s, "someone", "test-only", &|| Ok(())).unwrap_err().to_string();
     assert!(why.contains("variant"), "{why}");
 }
 
@@ -332,6 +360,8 @@ proptest! {
 
     #[test]
     fn damaged_login_messages(d in damage(), junk in bytes(300), rounds: u64) {
+        // Damage may make the number of rounds a valid one: skip the work.
+        let check = || Err(std::io::Error::other("stopped"));
         auth::inner(&junk).ok();
         auth::public_key(&junk).ok();
         auth::public_key(&apply(key_message(), &d)).ok();
@@ -340,10 +370,10 @@ proptest! {
         let nested = [&[0, 0, 0, 2][..], &((c.len() + 4) as u16).to_be_bytes(), &(c.len() as u32).to_be_bytes(), &c].concat();
         for second in [framed(&nested), framed(&apply(nested.clone(), &d)), junk.clone()] {
             let mut s = Script(Cursor::new([framed(&key_message()), second].concat()));
-            prop_assert!(auth::login(&mut s, "someone", "test-only").is_err());
+            prop_assert!(auth::login(&mut s, "someone", "test-only", &check).is_err());
         }
         let mut s = Script(Cursor::new([framed(&apply(key_message(), &d)), junk].concat()));
-        prop_assert!(auth::login(&mut s, "someone", "test-only").is_err());
+        prop_assert!(auth::login(&mut s, "someone", "test-only", &check).is_err());
     }
 }
 
@@ -360,7 +390,7 @@ proptest! {
         let c = [start.to_vec(), vec![salt.len() as u8], salt, long(&b), rounds.to_be_bytes().to_vec(), after].concat();
         let nested = |c: &[u8]| framed(&[&[0, 0, 0, 2][..], &((c.len() + 4) as u16).to_be_bytes(), &(c.len() as u32).to_be_bytes(), c].concat());
         let mut s = Script(Cursor::new([framed(&key_message()), nested(&c), nested(&proof), vec![0; 4]].concat()));
-        prop_assert!(auth::login(&mut s, "someone", "test-only").is_err());
+        prop_assert!(auth::login(&mut s, "someone", "test-only", &|| Ok(())).is_err());
     }
 }
 

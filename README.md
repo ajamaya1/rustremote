@@ -141,9 +141,11 @@ Tip: on cellular, connect over Tailscale or another VPN instead of exposing port
 
 ## Windows 365 Cloud PCs
 
-Create a session and pick **Windows 365** (Windows only). The tab shows Microsoft's own Windows 365 web client, and you sign in there with your work account, including MFA. Microsoft supports only Windows App and this web client for Cloud PCs, so the RDP engines below don't apply.
+Create a session and pick **Windows 365**. The tab shows Microsoft's own Windows 365 web client, and you sign in there with your work account, including MFA. Microsoft supports only Windows App and this web client for Cloud PCs, so the RDP engines below don't apply.
 
-By default you sign in each time and nothing is kept. **Stay signed in on this PC** keeps Microsoft's sign-in for that session; **Forget the sign-in** removes it. The bar above the page always shows which site you're on.
+By default you sign in each time and nothing is kept. **Stay signed in on this PC** (or **Mac**, from macOS 14) keeps Microsoft's sign-in for that session; **Forget the sign-in** removes it. The bar above the page always shows which site you're on.
+
+On Windows the page runs in Microsoft Edge (WebView2), on a Mac in Apple's WebKit, the engine of Safari. Microsoft's page may warn there that the browser isn't officially supported, because RustRemote doesn't pretend to be Safari. On a Mac, passkeys, security keys, the microphone, the camera and file transfer don't work in the tab; use Microsoft's Windows App for those.
 
 RustRemote before 0.4.1 can't open a vault that contains a Windows 365 session. Update your other computers first.
 
@@ -227,7 +229,7 @@ Open `RustRemote.app`. It isn't signed with an Apple developer certificate, so i
 - **RDP certificates**: the first time, RustRemote shows the PC's certificate fingerprint and asks whether you trust it, before your password is sent. It warns if a trusted PC's certificate changes.
 - **SSH keys**: Cmd+C and Cmd+V copy and paste. Ctrl+C interrupts the running program.
 - **Unlock with this Mac** keeps a key in your login keychain. After an update of the app, macOS may ask once whether the new version may use it.
-- Sessions always open in tabs. H.264 graphics, RDP over UDP and using several monitors are only in the Windows version, so on a very slow link RDP from Windows does better.
+- Sessions always open in tabs. RDP over UDP and using several monitors are only in the Windows version, so on a very slow link RDP from Windows does better.
 
 ## Where things are stored
 
@@ -282,7 +284,7 @@ msiexec /i RustRemote-0.5.3-x64.msi /qn /norestart
 msiexec /x RustRemote-0.5.3-x64.msi /qn /norestart
 ```
 
-`deploy/RustRemote.admx` and `deploy/en-US/RustRemote.adml` add RustRemote's policies to Group Policy (copy them to `C:\Windows\PolicyDefinitions` or the central store) or Intune (import both files). They can cap the auto-lock time, turn off "Unlock with Windows", exporting and password saving, require valid RDP certificates, and block clipboard sharing, VNC to the internet and old SSH algorithms. The policies apply to the Windows version.
+`deploy/RustRemote.admx` and `deploy/en-US/RustRemote.adml` add RustRemote's policies to Group Policy (copy them to `C:\Windows\PolicyDefinitions` or the central store) or Intune (import both files). They can cap the auto-lock time, turn off "Unlock with Windows", exporting and password saving, require valid RDP certificates, and block clipboard sharing, VNC to the internet, old SSH algorithms and update checks. The policies apply to the Windows version.
 
 To sign the programs and the installer with your own code signing certificate: `.\release.ps1 -SignThumbprint <thumbprint>`.
 
@@ -302,6 +304,15 @@ Remote Desktop for Windows, SSH for Linux. If you already have a saved session
 for one of your own computers under its Tailscale name or address, its login is
 used. "Turn on" starts Tailscale when it is off. RustRemote only asks the
 Tailscale program on this computer and stores nothing from it.
+
+## On this network
+
+"Look for computers" in the side panel finds computers on your local network
+that announce themselves: Macs with Screen Sharing or Remote Login turned on,
+and some Linux computers. Windows PCs don't announce Remote Desktop, so add
+those yourself. It searches only when you click, for three seconds. Saved
+logins are never used for what it finds, because any device can use any name.
+A Mac asks once whether RustRemote may use the local network.
 
 ## Credits
 
