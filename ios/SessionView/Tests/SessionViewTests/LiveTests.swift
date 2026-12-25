@@ -96,10 +96,7 @@ struct LiveRendererTests {
             }
             let a = draw(whole), b = draw(parts)
             let off = zip(a, b).map { abs(Int($0) - Int($1)) }
-            // Only the row at a seam may differ a little, when it lies between two pixels.
-            let rows = Set(off.indices.filter { off[$0] > 2 }.map { $0 / (side * 4) })
-            #expect(rows.count <= 4, "\(side): rows \(rows.sorted())")
-            #expect(off.max()! < 24, "\(side): \(off.max()!)")
+            #expect(off.max()! <= 2, "\(side): \(off.max()!)")
             #expect(Set(a).count > 50)
         }
     }

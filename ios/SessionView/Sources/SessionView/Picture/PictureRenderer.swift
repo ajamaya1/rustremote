@@ -12,8 +12,7 @@ final class PictureRenderer {
         var corners: SIMD4<Float>
         var size: SIMD2<Float>
         var scale: Float
-        /// The part of the texture's height to show.
-        var part: Float = 1
+        var pad: Float = 0
         var red = SIMD4<Float>.zero
         var green = SIMD4<Float>.zero
         var blue = SIMD4<Float>.zero
@@ -27,22 +26,24 @@ final class PictureRenderer {
         let queue: MTLCommandQueue
         let rgb: MTLRenderPipelineState
         let video: MTLRenderPipelineState
+        let live: MTLRenderPipelineState
 
         init(_ device: MTLDevice) throws {
             self.device = device
             guard let queue = device.makeCommandQueue() else { throw CancellationError() }
             self.queue = queue
             // Built from text, so the package doesn't need Xcode's optional Metal tools.
-            let library = try device.makeLibrary(source: shader, options: nil)
-            func make(_ fragment: String) throws -> MTLRenderPipelineState {
+            let library = try device.makeLibrary(source: shader + liveShader, options: nil)
+            func make(_ fragment: String, _ vertex: String = "corner") throws -> MTLRenderPipelineState {
                 let d = MTLRenderPipelineDescriptor()
-                d.vertexFunction = library.makeFunction(name: "corner")
+                d.vertexFunction = library.makeFunction(name: vertex)
                 d.fragmentFunction = library.makeFunction(name: fragment)
                 d.colorAttachments[0].pixelFormat = .bgra8Unorm
                 return try device.makeRenderPipelineState(descriptor: d)
             }
             rgb = try make("picture")
             video = try make("video")
+            live = try make("live", "liveCorner")
         }
     }
 
@@ -50,7 +51,7 @@ final class PictureRenderer {
     private var texture: MTLTexture?
     private var buffer: MTLBuffer?
     private var memory: SessionPicture.Memory?
-    private var cache: CVMetalTextureCache?
+    private(set) var cache: CVMetalTextureCache?
 
     init?() {
         guard let p = Self.shared else { return nil }
@@ -85,7 +86,7 @@ final class PictureRenderer {
                 scale: Float(viewport.scale * viewport.displayScale))
             var drawn = false
             if let live = frame.live {
-                drawLive(live, u, encoder, commands)
+                _ = drawLive(live, corners: u.corners, scale: u.scale, encoder, commands)
             } else if let video = frame.video {
                 drawn = setVideo(video, &u, encoder, commands)
             } else if let texture {
@@ -94,7 +95,9 @@ final class PictureRenderer {
                 drawn = true
             }
             if drawn {
-                quad(&u, encoder)
+                encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+                encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
         }
         encoder.endEncoding()
@@ -102,29 +105,6 @@ final class PictureRenderer {
         commands.commit()
         if waiting { commands.waitUntilCompleted() }
         return ready
-    }
-
-    private func quad(_ u: inout Uniforms, _ encoder: MTLRenderCommandEncoder) {
-        encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
-        encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-    }
-
-    /// Each strip straight from the decoder's memory, in its place in the whole picture.
-    private func drawLive(_ live: LiveFrame, _ whole: Uniforms, _ encoder: MTLRenderCommandEncoder, _ commands: MTLCommandBuffer) {
-        // Neighbours get the very same number for their common edge, so there is no gap.
-        func edge(_ y: Int) -> Float { whole.corners.y + (whole.corners.w - whole.corners.y) * (Float(y) / Float(live.height)) }
-        for s in live.strips {
-            var u = whole
-            u.corners.y = edge(s.y)
-            u.corners.w = edge(s.y + s.rows)
-            u.size = SIMD2(Float(live.width), Float(CVPixelBufferGetHeight(s.buffer)))
-            u.part = Float(s.rows) / u.size.y
-            // A Mac's video always has HD colours, whatever the height of a strip.
-            if setVideo(s.buffer, &u, encoder, commands, matrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String) {
-                quad(&u, encoder)
-            }
-        }
     }
 
     /// Frees the graphics memory of a hidden session. The picture itself is kept.
@@ -171,8 +151,7 @@ final class PictureRenderer {
     // MARK: Video
 
     private func setVideo(
-        _ video: CVPixelBuffer, _ u: inout Uniforms, _ encoder: MTLRenderCommandEncoder, _ commands: MTLCommandBuffer,
-        matrix: String? = nil
+        _ video: CVPixelBuffer, _ u: inout Uniforms, _ encoder: MTLRenderCommandEncoder, _ commands: MTLCommandBuffer
     ) -> Bool {
         guard let cache else { return false }
         func plane(_ index: Int, _ format: MTLPixelFormat, _ w: Int, _ h: Int) -> MTLTexture? {
@@ -212,7 +191,7 @@ final class PictureRenderer {
                               CVPixelBufferGetWidthOfPlane(video, 1), CVPixelBufferGetHeightOfPlane(video, 1))
         else { return false }
 
-        let name = matrix ?? CVBufferCopyAttachment(video, kCVImageBufferYCbCrMatrixKey, nil) as? String
+        let name = CVBufferCopyAttachment(video, kCVImageBufferYCbCrMatrixKey, nil) as? String
         let m = VideoColor(matrix: name, height: CVPixelBufferGetHeight(video), deep: deep, full: full)
         u.red = m.red
         u.green = m.green
@@ -258,41 +237,34 @@ private let shader = """
 #include <metal_stdlib>
 using namespace metal;
 
-struct Uniforms { float4 corners; float2 size; float scale; float part; float4 red, green, blue; };
+struct Uniforms { float4 corners; float2 size; float scale; float pad; float4 red, green, blue; };
 struct Point { float4 position [[position]]; float2 uv; };
 
 vertex Point corner(uint i [[vertex_id]], constant Uniforms &u [[buffer(0)]]) {
     float2 c = float2(i & 1, i >> 1);
-    return { float4(mix(u.corners.xy, u.corners.zw, c), 0, 1), float2(c.x, c.y * u.part) };
+    return { float4(mix(u.corners.xy, u.corners.zw, c), 0, 1), c };
 }
 
 constexpr sampler smooth(filter::linear, address::clamp_to_edge);
 
-static float4 pick(texture2d<float> t, float2 uv, float2 size, float part) {
-    return t.sample(smooth, float2(uv.x, min(uv.y, part - 0.5 / size.y)));
-}
-
-static float4 read(texture2d<float> t, float2 uv, float2 size, float scale, float part) {
+static float4 read(texture2d<float> t, float2 uv, float2 size, float scale) {
     if (scale >= 1) {
         float2 p = uv * size, seam = floor(p + 0.5);
-        return pick(t, (seam + clamp((p - seam) * scale, -0.5, 0.5)) / size, size, part);
+        return t.sample(smooth, (seam + clamp((p - seam) * scale, -0.5, 0.5)) / size);
     }
     float2 d = 0.25 / scale * saturate((0.8 - scale) * 4) / size;
-    return 0.25 * (pick(t, uv + float2(d.x, d.y), size, part) + pick(t, uv + float2(-d.x, d.y), size, part)
-                 + pick(t, uv + float2(d.x, -d.y), size, part) + pick(t, uv - d, size, part));
+    return 0.25 * (t.sample(smooth, uv + float2(d.x, d.y)) + t.sample(smooth, uv + float2(-d.x, d.y))
+                 + t.sample(smooth, uv + float2(d.x, -d.y)) + t.sample(smooth, uv - d));
 }
 
 fragment float4 picture(Point in [[stage_in]], constant Uniforms &u [[buffer(0)]],
                         texture2d<float> t [[texture(0)]]) {
-    return float4(read(t, in.uv, u.size, u.scale, u.part).rgb, 1);
+    return float4(read(t, in.uv, u.size, u.scale).rgb, 1);
 }
 
 fragment float4 video(Point in [[stage_in]], constant Uniforms &u [[buffer(0)]],
                       texture2d<float> light [[texture(0)]], texture2d<float> color [[texture(1)]]) {
-    // Colours in full size stay as sharp as the brightness.
-    float2 c = color.get_width() == light.get_width() && color.get_height() == light.get_height()
-        ? read(color, in.uv, u.size, u.scale, u.part).rg : color.sample(smooth, in.uv).rg;
-    float4 v = float4(read(light, in.uv, u.size, u.scale, u.part).r, c, 1);
+    float4 v = float4(read(light, in.uv, u.size, u.scale).r, color.sample(smooth, in.uv).rg, 1);
     return float4(saturate(float3(dot(v, u.red), dot(v, u.green), dot(v, u.blue))), 1);
 }
 """
