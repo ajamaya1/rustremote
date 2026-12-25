@@ -46,14 +46,20 @@ fn read(known: Value, v: Value) -> Option<Value> {
     pick(&known, &v)
 }
 fn session_form() -> Value {
-    json!({ "id": "", "name": "New", "group": "", "host": "", "port": 1, "username": "", "notes": "",
+    json!({ "id": "", "name": "New", "group": "", "folder_login": false, "favorite": false, "host": "", "port": 1, "username": "", "notes": "",
         "rdp": { "fullscreen": false, "width": 0, "height": 0, "multimon": false, "extra_args": "", "sound": true },
         "ssh": { "identity_file": "", "extra_args": "", "tmux": "" }, "cloud": { "stay_signed_in": false } })
 }
 fn login_form() -> Value {
     json!({ "id": "", "name": "New", "username": "", "domain": "" })
 }
-const FORMS: Forms = Forms { session: |v| read(session_form(), v), login: |v| read(login_form(), v) };
+const FORMS: Forms = Forms { session: |v| read(session_form(), v), login: |v| read(login_form(), v), folder: |v| read_folder(v) };
+fn read_folder(v: Value) -> Option<Value> {
+    let login = v["credential_id"].clone();
+    let mut f = read(json!({ "name": "", "credential_id": null, "closed": false }), json!({ "name": v["name"], "closed": v.get("closed").unwrap_or(&false.into()) }))?;
+    f["credential_id"] = login;
+    Some(f)
+}
 /// A later version of the app, with one more field.
 const NEWER: Forms = Forms {
     session: |v| {
@@ -62,10 +68,11 @@ const NEWER: Forms = Forms {
         read(f, v)
     },
     login: FORMS.login,
+    folder: FORMS.folder,
 };
 
 fn book() -> Book {
-    Book { sessions: Vec::new(), logins: Vec::new(), secrets: Secrets::new(), forms: FORMS }
+    Book { sessions: Vec::new(), logins: Vec::new(), folders: Vec::new(), secrets: Secrets::new(), forms: FORMS }
 }
 
 fn id(n: u32) -> String {
@@ -444,7 +451,7 @@ fn a_device_back_after_sixty_days_brings_nothing_back() {
 
 /// A vault as it was earlier.
 fn earlier_vault(d: &Dev) -> (Zeroizing<String>, Book) {
-    (d.desk.to_text(), Book { sessions: d.book.sessions.clone(), logins: d.book.logins.clone(), secrets: d.book.secrets.clone(), forms: FORMS })
+    (d.desk.to_text(), Book { sessions: d.book.sessions.clone(), logins: d.book.logins.clone(), folders: d.book.folders.clone(), secrets: d.book.secrets.clone(), forms: FORMS })
 }
 
 #[test]
@@ -666,7 +673,7 @@ fn older_and_newer_versions_of_the_app_work_together() {
     assert_eq!((a.host(1), &a.get(1).unwrap()["colour"]), ("changed by the older app", &json!("red")));
     // Something the older app can't read at all is left alone, not deleted.
     a.now += 3 * HOUR;
-    a.book.forms = Forms { session: |v| Some(v), login: FORMS.login };
+    a.book.forms = Forms { session: |v| Some(v), login: FORMS.login, folder: FORMS.folder };
     a.set(1, json!({ "port": "a new kind of port" }));
     a.update();
     b.update();
@@ -859,6 +866,79 @@ fn two_devices_removing_each_other_are_both_out() {
     a.update();
     assert!(!a.desk.belongs() && a.host(1) == "kept", "the sessions stay");
     assert!(a.desk.remove_device(a.desk.me, a.now).is_err(), "not itself");
+}
+
+// ------------------------------------------------------- folders
+
+impl Dev {
+    fn folder(&mut self, name: &str, login: Option<&str>, closed: bool) {
+        self.book.folders.retain(|f| f["name"] != name);
+        self.book.folders.push(json!({ "name": name, "credential_id": login, "closed": closed }));
+    }
+    fn folders(&self) -> Vec<(&str, Option<&str>, bool)> {
+        let mut v: Vec<_> = self.book.folders.iter().map(|f| (f["name"].as_str().unwrap(), f["credential_id"].as_str(), f["closed"] == true)).collect();
+        v.sort();
+        v
+    }
+}
+
+#[test]
+fn folders_travel_with_their_login_and_stay_folded_as_they_are() {
+    let (mut a, mut b) = two();
+    a.folder("Work", Some("login"), true);
+    a.folder("Empty", None, false);
+    a.set(1, json!({ "group": "Work", "folder_login": true, "favorite": true }));
+    // B folded a folder up while it hadn't heard of its login.
+    b.now += HOUR;
+    b.folder("Work", None, false);
+    b.set(2, json!({ "group": "Work" }));
+    sync(&mut b, &mut a);
+    assert_eq!(a.folders(), [("Empty", None, false), ("Work", Some("login"), true)]);
+    assert_eq!(b.folders(), [("Empty", None, false), ("Work", Some("login"), false)]);
+    let s = b.get(1).unwrap();
+    assert!(s["folder_login"] == true && s["favorite"] == true && a.get(2).unwrap()["folder_login"] == false);
+    assert_eq!((a.update(), b.update()), (Outcome::default(), Outcome::default()));
+
+    // Folding it up is no change for the others.
+    b.folder("Work", Some("login"), true);
+    assert_eq!(b.update(), Outcome::default());
+
+    // Renamed here, and deleted there: the login goes with the name.
+    b.now += HOUR;
+    b.book.folders.retain(|f| f["name"] != "Work");
+    b.folder("Office", Some("other"), false);
+    b.delete(2);
+    b.set(1, json!({ "group": "Office" }));
+    sync(&mut a, &mut b);
+    assert_eq!(a.folders(), [("Empty", None, false), ("Office", Some("other"), false)]);
+    assert_eq!(a.get(1).unwrap()["group"], "Office");
+    // A folder isn't something to bring back by itself.
+    assert_eq!(a.deleted(), [id(2)]);
+    // One with the old name again.
+    a.now += 2 * HOUR;
+    a.folder("Work", None, false);
+    sync(&mut a, &mut b);
+    assert_eq!(b.folders().len(), 3);
+}
+
+/// The login of a folder is sent to every computer in it that uses it. No
+/// session may get there by two changes that nobody made together.
+#[test]
+fn a_moved_session_never_gets_a_login_nobody_chose() {
+    let (mut a, mut b) = two();
+    a.set(1, json!({ "group": "Old", "folder_login": true }));
+    a.folder("New", Some("another login"), false);
+    sync(&mut a, &mut b);
+    // A moves it, for which the app lets go of the folder's login. B renames
+    // it, later.
+    a.set(1, json!({ "group": "New", "folder_login": false }));
+    b.now += HOUR;
+    b.set(1, json!({ "name": "Renamed" }));
+    sync(&mut a, &mut b);
+    for d in [&a, &b] {
+        let s = d.get(1).unwrap();
+        assert_eq!((s["name"].as_str(), s["group"].as_str(), s["folder_login"].as_bool()), (Some("Renamed"), Some("New"), Some(false)), "{}", d.name);
+    }
 }
 
 // ------------------------------------------------------- hostile
@@ -1211,7 +1291,7 @@ impl Host for Fake {
         if v.locked {
             return None;
         }
-        let mut b = Book { sessions: v.book.sessions.clone(), logins: v.book.logins.clone(), secrets: v.book.secrets.clone(), forms: FORMS };
+        let mut b = Book { sessions: v.book.sessions.clone(), logins: v.book.logins.clone(), folders: v.book.folders.clone(), secrets: v.book.secrets.clone(), forms: FORMS };
         let mut desk = v.desk.as_ref().map(|d| Desk::from_text(d).unwrap());
         Some(f(&mut b, &mut desk).and_then(|save| {
             if save != Save::Nothing {

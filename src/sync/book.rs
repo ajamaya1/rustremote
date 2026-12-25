@@ -1,6 +1,6 @@
-//! What is carried over: sessions, logins and the folder of each session, cut
-//! out of the vault's contents, and put back without touching what belongs to
-//! one device only.
+//! What is carried over: sessions, logins, the folder of each session, and the
+//! folders themselves, cut out of the vault's contents, and put back without
+//! touching what belongs to one device only.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +12,9 @@ use super::{hash, Id, In, Out};
 /// Fields of a session that stay on the device where they were set: they
 /// depend on its screen, files or sign-in, or could start programs on it.
 pub const STAYS: &[&[&str]] = &[
-    &["group"], // travels as an item of its own
+    &["group"], // these two travel as an item of their own
+    &["folder_login"],
+    &["closed"], // a folder that is folded up
     &["cloud"],
     &["rdp", "fullscreen"],
     &["rdp", "width"],
@@ -32,8 +34,12 @@ const MAX_TEXT: usize = 200 << 10;
 pub enum Kind {
     Session,
     Login,
-    /// The folder a session is in.
+    /// The folder a session is in, and whether it uses the folder's login.
+    /// Together, so that no session ends up with the login of a folder it was
+    /// moved to at the same moment.
     Folder,
+    /// A folder: its login, and that it is there, also when it is empty.
+    Group,
 }
 
 pub type Secrets = BTreeMap<String, Zeroizing<String>>;
@@ -70,6 +76,15 @@ fn plain(v: &Value, o: &mut Out) {
 impl Card {
     pub fn item(&self, group: &Id) -> Id {
         item(group, self.kind, &self.id)
+    }
+
+    /// Only the default: nobody chose this.
+    pub(crate) fn says_nothing(&self) -> bool {
+        match self.kind {
+            Kind::Folder => self.body["group"] == "" && self.body["folder_login"] != true,
+            Kind::Group => self.body.as_object().is_none_or(|m| m.iter().all(|(k, v)| k == "name" || v.is_null())),
+            _ => false,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -109,6 +124,7 @@ impl Card {
             0 => Kind::Session,
             1 => Kind::Login,
             2 => Kind::Folder,
+            3 => Kind::Group,
             _ => return None,
         };
         let id = i.text(64)?;
@@ -143,18 +159,31 @@ pub(crate) fn overlay(base: &mut Value, patch: &Value) {
 pub struct Forms {
     pub session: fn(Value) -> Option<Value>,
     pub login: fn(Value) -> Option<Value>,
+    pub folder: fn(Value) -> Option<Value>,
 }
 
 /// The vault's sessions, logins and passwords.
 pub struct Book {
     pub sessions: Vec<Value>,
     pub logins: Vec<Value>,
+    pub folders: Vec<Value>,
     pub secrets: Secrets,
     pub forms: Forms,
 }
 
-fn id_of(v: &Value) -> &str {
-    v["id"].as_str().unwrap_or("")
+/// Folders have only a name.
+fn id_of(kind: Kind, v: &Value) -> String {
+    let text = |k: &str| v[k].as_str().unwrap_or("");
+    if kind == Kind::Group {
+        return hash("folder", &[text("name").as_bytes()])[..8].iter().map(|b| format!("{b:02x}")).collect();
+    }
+    text("id").to_string()
+}
+
+/// Where a session is.
+fn place_of(v: &Value) -> Option<Value> {
+    let with = v.get("folder_login").map_or(Some(false), Value::as_bool)?;
+    Some(Value::Object(Map::from_iter([("group".to_string(), v["group"].as_str()?.into()), ("folder_login".to_string(), with.into())])))
 }
 
 fn strip(mut v: Value) -> Value {
@@ -221,17 +250,17 @@ impl Book {
     pub fn cards(&self) -> (Vec<Card>, Vec<(Kind, String)>) {
         let mut v = Vec::new();
         let mut odd = Vec::new();
-        for (kind, list) in [(Kind::Session, &self.sessions), (Kind::Login, &self.logins)] {
+        for (kind, list) in [(Kind::Session, &self.sessions), (Kind::Login, &self.logins), (Kind::Group, &self.folders)] {
             for x in list {
-                let id = id_of(x).to_string();
-                let card = Card { kind, secrets: self.secrets_of(kind, &id), body: strip(x.clone()), id };
+                let id = id_of(kind, x);
+                let secrets = if kind == Kind::Group { Secrets::new() } else { self.secrets_of(kind, &id) };
+                let card = Card { kind, secrets, body: strip(x.clone()), id };
                 if !good_id(&card.id) || card.to_bytes().len() > MAX_TEXT {
                     odd.push((kind, card.id));
                     continue;
                 }
-                if kind == Kind::Session {
-                    let folder = Map::from_iter([("group".to_string(), x["group"].clone())]);
-                    v.push(Card { kind: Kind::Folder, id: card.id.clone(), body: folder.into(), secrets: Secrets::new() });
+                if let Some(body) = place_of(x).filter(|_| kind == Kind::Session) {
+                    v.push(Card { kind: Kind::Folder, id: card.id.clone(), body, secrets: Secrets::new() });
                 }
                 v.push(card);
             }
@@ -240,7 +269,11 @@ impl Book {
     }
 
     fn list(&mut self, kind: Kind) -> &mut Vec<Value> {
-        if kind == Kind::Login { &mut self.logins } else { &mut self.sessions }
+        match kind {
+            Kind::Login => &mut self.logins,
+            Kind::Group => &mut self.folders,
+            Kind::Session | Kind::Folder => &mut self.sessions,
+        }
     }
 
     /// The card as it would come out again after `put`. `None` if this version
@@ -249,9 +282,10 @@ impl Book {
         let body = match c.kind {
             Kind::Session => strip((self.forms.session)(strip(c.body.clone()))?),
             Kind::Login => strip((self.forms.login)(strip(c.body.clone()))?),
-            Kind::Folder => Value::Object(Map::from_iter([("group".into(), Value::String(c.body["group"].as_str()?.to_string()))])),
+            Kind::Group => strip((self.forms.folder)(strip(c.body.clone()))?),
+            Kind::Folder => place_of(&c.body)?,
         };
-        (c.kind == Kind::Folder || id_of(&body) == c.id).then_some(Card { body, ..c.clone() })
+        (c.kind == Kind::Folder || id_of(c.kind, &body) == c.id).then_some(Card { body, ..c.clone() })
     }
 
     /// Puts it in the vault. False if there is no place for it (a folder of a
@@ -260,19 +294,19 @@ impl Book {
         let Some(read) = self.as_read(c) else { return false };
         let forms = self.forms;
         let list = self.list(c.kind);
-        let old = list.iter().position(|x| id_of(x) == c.id);
+        let old = list.iter().position(|x| id_of(c.kind, x) == c.id);
         let mine = match (old, c.kind) {
             (Some(n), _) => list[n].clone(),
             (None, Kind::Folder) => return false,
             (None, Kind::Session) => (forms.session)(Value::Object(Map::from_iter([("id".to_string(), c.id.clone().into())]))).unwrap_or(Value::Null),
-            (None, Kind::Login) => Value::Null,
+            (None, Kind::Login | Kind::Group) => Value::Null,
         };
         // Replaced as a whole: a field that is gone must not come back from
         // here. Only what belongs to this device stays.
         let mut new = read.body;
         if c.kind == Kind::Folder {
-            new = mine;
-            overlay(&mut new, &c.body);
+            let place = std::mem::replace(&mut new, mine);
+            overlay(&mut new, &place);
         } else {
             keep_mine(&mut new, &mine);
         }
@@ -280,7 +314,7 @@ impl Book {
             Some(n) => list[n] = new,
             None => list.push(new),
         }
-        if c.kind != Kind::Folder {
+        if matches!(c.kind, Kind::Session | Kind::Login) {
             self.drop_secrets(c.kind, &c.id);
             for (part, v) in &c.secrets {
                 let name = format!("{}:{}{}{part}", Self::place(c.kind), c.id, if part.is_empty() { "" } else { ":" });
@@ -291,8 +325,10 @@ impl Book {
     }
 
     pub fn remove(&mut self, kind: Kind, id: &str) {
-        self.list(kind).retain(|x| id_of(x) != id);
-        self.drop_secrets(kind, id);
+        self.list(kind).retain(|x| id_of(kind, x) != id);
+        if kind != Kind::Group {
+            self.drop_secrets(kind, id);
+        }
     }
 
     fn drop_secrets(&mut self, kind: Kind, id: &str) {

@@ -1,5 +1,5 @@
 //! Connects sync to the vault: which entries it gets to see, and how its
-//! changes are saved. No screen code: the iPhone and iPad app uses it too.
+//! changes are saved. No screen code: the iPad app uses it too.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +10,7 @@ use rustremote::sync::service::{Look, Save};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use crate::store::{Credential, Session};
+use crate::store::{Credential, Folder, Session};
 use crate::vault::{Vault, SYNC_KEY};
 
 /// Sync carries saved passwords to other devices: a policy against saving
@@ -24,14 +24,14 @@ fn as_read<T: serde::Serialize + serde::de::DeserializeOwned>(v: Value) -> Optio
     serde_json::to_value(serde_json::from_value::<T>(v).ok()?).ok()
 }
 
-pub const FORMS: Forms = Forms { session: as_read::<Session>, login: as_read::<Credential> };
+pub const FORMS: Forms = Forms { session: as_read::<Session>, login: as_read::<Credential>, folder: as_read::<Folder> };
 
 impl Vault {
     /// Lets sync look at the contents, and saves what it changed in one write.
     pub fn sync(&mut self, f: Look) -> Result<()> {
         let secrets = self.secrets().filter(|(k, _)| *k != SYNC_KEY).map(|(k, v)| (k.to_string(), Zeroizing::new(v.to_string()))).collect();
         let list = |v: Value| if let Value::Array(a) = v { a } else { Vec::new() };
-        let mut book = Book { sessions: list(serde_json::to_value(&self.store().sessions)?), logins: list(serde_json::to_value(&self.store().credentials)?), secrets, forms: FORMS };
+        let mut book = Book { sessions: list(serde_json::to_value(&self.store().sessions)?), logins: list(serde_json::to_value(&self.store().credentials)?), folders: list(serde_json::to_value(&self.store().folders)?), secrets, forms: FORMS };
         let mut desk = match self.get_secret(SYNC_KEY).map(Zeroizing::new) {
             Some(t) => Some(Desk::from_text(&t).context("The list of your devices is damaged.")?),
             None => None,
@@ -44,11 +44,12 @@ impl Vault {
             Save::All => {
                 let sessions = serde_json::from_value(Value::Array(book.sessions))?;
                 let logins = serde_json::from_value(Value::Array(book.logins))?;
+                let folders = serde_json::from_value(Value::Array(book.folders))?;
                 let mut secrets: BTreeMap<String, String> = book.secrets.into_iter().map(|(k, mut v)| (k, std::mem::take(&mut *v))).collect();
                 if let Some(mut t) = desk {
                     secrets.insert(SYNC_KEY.into(), std::mem::take(&mut *t));
                 }
-                self.replace(sessions, logins, secrets)
+                self.replace(sessions, logins, folders, secrets)
             }
         }
     }
@@ -100,11 +101,18 @@ mod tests {
         s.ssh.identity_file = "C:/keys/id".into();
         s.rdp.fullscreen = true;
         s.rdp.clipboard = false;
+        (s.favorite, s.folder_login) = (true, true);
         a.set_secret(&session_key(&s.id), "s-pw");
         a.set_secret(&credential_key(&login.id), "c-pw");
         let mut store = a.store().clone();
-        (store.sessions, store.credentials) = (vec![s.clone()], vec![login.clone()]);
+        let linked = Credential { link: Some(rustremote::pw::Link { manager: "keepass".into(), item: "an entry".into(), ..Default::default() }), ..Default::default() };
+        (store.sessions, store.credentials) = (vec![s.clone()], vec![login.clone(), linked.clone()]);
+        store.folders = vec![Folder { name: "Lab/Rack 1".into(), credential_id: Some(login.id.clone()), closed: true, ..Default::default() }];
+        store.recent = vec![s.id.clone()];
         store.settings.freerdp_path = "C:/only/here.exe".into();
+        store.settings.hide_from_capture = true;
+        store.settings.managers.keepass = "C:/only/here.kdbx".into();
+        a.set_secret("keepass:file", "file-pw");
         a.save_store(store).unwrap();
         a.set_auto_lock_minutes(3).unwrap();
 
@@ -135,7 +143,14 @@ mod tests {
         assert_eq!((&got.id, &got.host[..], &got.group[..], &got.credential_id), (&s.id, "server.example", "Lab/Rack 1", &s.credential_id));
         assert_eq!((b.get_secret(&session_key(&s.id)).as_deref(), b.get_secret(&credential_key(&login.id)).as_deref()), (Some("s-pw"), Some("c-pw")));
         assert!(!got.rdp.clipboard && !got.rdp.fullscreen && got.ssh.extra_args.is_empty() && got.ssh.identity_file.is_empty());
+        assert!(got.favorite && got.folder_login);
+        let f = b.store().folder("Lab/Rack 1").unwrap();
+        assert!(!f.closed && b.store().login_of(got).unwrap().username == "admin");
+        assert_eq!(b.store().credential(&linked.id).unwrap().link, linked.link);
         assert!(b.store().settings.freerdp_path.is_empty() && b.auto_lock_minutes() == 15);
+        // Which password managers there are, and where, is each computer's own.
+        let set = &b.store().settings;
+        assert!(!set.hide_from_capture && set.managers == Default::default() && b.store().recent.is_empty() && !b.has_secret("keepass:file"));
         // The keys for sync are in the vault and not in an export of it.
         assert!(b.has_secret(SYNC_KEY));
         let export = b.export_plain(true).unwrap();
@@ -161,13 +176,15 @@ mod tests {
         };
         assert_eq!(
             names(serde_json::to_value(Session::default()).unwrap()).join(" "),
-            "cloud.stay_signed_in cloud.windows_account credential_id domain group host id name notes port protocol \
+            "cloud.stay_signed_in cloud.windows_account credential_id domain favorite folder_login group host id name notes port protocol \
              rdp.admin rdp.allow_no_nla rdp.auto_reconnect rdp.clipboard rdp.dynamic_resolution rdp.extra_args rdp.fullscreen rdp.gateway rdp.h264 rdp.height rdp.ignore_cert rdp.multimon rdp.network rdp.sound rdp.strict_cert rdp.width \
              ssh.auto_reconnect ssh.compression ssh.extra_args ssh.forward_agent ssh.forwards ssh.identity_file ssh.jump_host ssh.keepalive ssh.legacy_algorithms ssh.remote_command ssh.tmux_session \
              username vnc.allow_old_login vnc.allow_public vnc.clipboard vnc.live vnc.no_swap vnc.quality vnc.view_only",
             "A new field: if it belongs to one device or could start a program, name it local_... (see store::Extra)."
         );
-        assert_eq!(names(serde_json::to_value(Credential::default()).unwrap()).join(" "), "domain id name username");
+        let linked = Credential { link: Some(Default::default()), ..Default::default() };
+        assert_eq!(names(serde_json::to_value(linked).unwrap()).join(" "), "domain id link.account link.item link.manager link.title link.vault name username");
+        assert_eq!(names(serde_json::to_value(Folder::default()).unwrap()).join(" "), "closed credential_id name");
     }
 
     /// The real types keep what they don't know, on the way in and out.

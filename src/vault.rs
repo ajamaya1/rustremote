@@ -30,7 +30,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::store::{Credential, Extra, Session, Store};
+use crate::store::{Credential, Extra, Folder, Session, Store};
 use crate::winsec::{make_private, write_private};
 
 const MAGIC: &[u8; 4] = b"RRV1";
@@ -1458,11 +1458,11 @@ impl Vault {
 
     /// Replaces the contents (not the settings) in one write. If that fails,
     /// everything is as it was.
-    pub fn replace(&mut self, sessions: Vec<Session>, credentials: Vec<Credential>, secrets: BTreeMap<String, String>) -> Result<()> {
-        let mut old = (std::mem::replace(&mut self.store.sessions, sessions), std::mem::replace(&mut self.store.credentials, credentials), std::mem::replace(&mut self.secrets, secrets));
+    pub fn replace(&mut self, sessions: Vec<Session>, credentials: Vec<Credential>, folders: Vec<Folder>, secrets: BTreeMap<String, String>) -> Result<()> {
+        let mut old = (std::mem::replace(&mut self.store.sessions, sessions), std::mem::replace(&mut self.store.credentials, credentials), std::mem::replace(&mut self.secrets, secrets), std::mem::replace(&mut self.store.folders, folders));
         let r = self.save();
         if r.is_err() {
-            (self.store.sessions, self.store.credentials) = (old.0, old.1);
+            (self.store.sessions, self.store.credentials, self.store.folders) = (old.0, old.1, old.3);
             std::mem::swap(&mut self.secrets, &mut old.2);
         }
         old.2.values_mut().for_each(Zeroize::zeroize);

@@ -302,7 +302,13 @@ impl Desk {
                     t.stamp
                 }
                 // A session without a folder says nothing about its folder.
-                None if c.kind == Kind::Folder && c.body["group"] == "" => continue,
+                None if c.kind == Kind::Folder && c.says_nothing() => continue,
+                // Nor does a folder about its login that only got its record
+                // when it was folded up here.
+                None if c.kind == Kind::Group && c.says_nothing() => match shelf.versions(&it).first() {
+                    Some(v) if !v.head.gone => continue,
+                    v => v.map_or(1, |v| v.head.stamp + 1),
+                },
                 _ => {
                     match self.top(shelf, &it) {
                         // Saved here before, but the vault didn't get to note it.
@@ -367,7 +373,7 @@ impl Desk {
                 book.remove(c.kind, &c.id);
                 self.taken.remove(&it);
                 self.taken.remove(&item(&self.group(), Kind::Folder, &c.id));
-                out.removed += 1;
+                out.removed += usize::from(c.kind != Kind::Group);
             } else if let Some(read) = book.as_read(&c) {
                 if !book.put(&c) {
                     continue; // the folder of a session that isn't here
@@ -383,8 +389,8 @@ impl Desk {
 
     fn form(book: &Book) -> Id {
         let id = || Value::Object([("id".to_string(), Value::from("0000000000000000"))].into_iter().collect());
-        let all = [(book.forms.session)(id()), (book.forms.login)(id())].map(|v| Card { kind: Kind::Login, id: String::new(), body: v.unwrap_or(Value::Null), secrets: Secrets::new() }.print());
-        hash("form", &[&all[0], &all[1]])
+        let all = [(book.forms.session)(id()), (book.forms.login)(id()), (book.forms.folder)(id())].map(|v| Card { kind: Kind::Login, id: String::new(), body: v.unwrap_or(Value::Null), secrets: Secrets::new() }.print());
+        hash("form", &[&all[0], &all[1], &all[2]])
     }
 
     // ------------------------------------------------------- ways back
@@ -401,7 +407,7 @@ impl Desk {
         let mut v: Vec<Old> = Vec::new();
         for (it, versions) in shelf.items().filter(|(_, v)| v[0].head.gone) {
             let last = versions.iter().filter(|v| !v.head.gone).find_map(|v| match self.open(v) {
-                Opened::Card(c) => Some(self.describe(shelf, v, c)),
+                Opened::Card(c) => (c.kind != Kind::Group).then(|| self.describe(shelf, v, c)),
                 _ => None,
             });
             if let Some(o) = last.filter(|_| shelf.days_left(it) > 0) {
@@ -489,7 +495,7 @@ impl Desk {
         let roster = Roster::from_vault(group, i.list(MAX_LIST, Statement::read)?).ok()?;
         let taken = i.list(MAX_ITEMS * 2, |i| {
             let it = i.arr()?;
-            let kind = [Kind::Session, Kind::Login, Kind::Folder].into_iter().nth(i.u8()?.into())?;
+            let kind = [Kind::Session, Kind::Login, Kind::Folder, Kind::Group].into_iter().nth(i.u8()?.into())?;
             Some((it, Taken { kind, id: i.text(64)?, version: i.arr()?, stamp: i.u64()?, print: i.arr()? }))
         })?;
         i.end()?;
