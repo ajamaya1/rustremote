@@ -58,6 +58,8 @@ sleep|1.5
 shot|more-phone-06-deleted
 tap|Close
 sleep|1
+tap|Close
+sleep|1.5
 tap|Settings
 sleep|1.5
 shot|more-phone-07-settings
