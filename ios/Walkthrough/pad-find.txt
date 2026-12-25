@@ -19,14 +19,6 @@ sleep|1.5
 shot|find-03-narrow
 narrow|off
 sleep|1.5
-tap|Search
-sleep|1
-type|garage
-sleep|1
-shot|find-04-search
-delete|6
-hide
-sleep|1
 tap|Settings
 sleep|1.5
 tap|Licences
@@ -36,7 +28,40 @@ tap|Settings
 sleep|1
 tap|Done
 sleep|1
+tap|Search
+sleep|1
+type|garage
+sleep|1
+shot|find-04-search
+delete|6
+hide
+sleep|1
 tap|Den Mac
 wait|Save in my list
 sleep|1
 shot|find-05-one-tap
+tap|Cancel
+sleep|1
+link|tskey-client-kFAKE-notreal
+away
+sleep|2
+tap|Master password
+type|walkthrough only
+tap|Unlock
+sleep|4
+shot|find-07-tailscale
+tap|Hide
+sleep|1
+narrow|on
+sleep|1.5
+shot|find-08-narrow
+narrow|off
+sleep|1.5
+dark
+sleep|1
+tap|Settings
+sleep|1.5
+tap|Tailscale
+sleep|1.5
+shot|find-09-settings
+light
