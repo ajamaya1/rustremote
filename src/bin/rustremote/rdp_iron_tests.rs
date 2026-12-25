@@ -417,6 +417,24 @@ fn connects_draws_sends_input_and_reconnects() {
         k.contains("Pressed { code: 30") && k.contains("Released { code: 30") && m.contains("Left, pressed: true") && m.contains("Left, pressed: false")
     });
 
+    // A dialog open over it keeps the keyboard, even with no field in use.
+    lock(&pc.keys).clear();
+    let behind = |t: &mut RdpTab, events: Vec<Event>| {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 560.0))), events, focused: true, ..Default::default() };
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| t.ui(ui, &TabHost { parent_hwnd: 0, pixels_per_point: 1.0 }));
+            egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| ui.label("Log in"));
+        });
+    };
+    behind(&mut t, vec![]);
+    behind(&mut t, vec![]);
+    behind(&mut t, vec![key(Key::Z, Key::Z, true, Modifiers::NONE), text("z"), key(Key::Z, Key::Z, false, Modifiers::NONE)]);
+    for _ in 0..3 {
+        frame(&ctx, &mut t, vec![]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!lock(&pc.keys).join(" ").contains("code: 44"), "typed into the dialog, sent to the PC");
+
     // Moved to its own window with a key held down: the key is let go, the
     // connection stays, and typing goes on there.
     lock(&pc.keys).clear();

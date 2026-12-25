@@ -13,7 +13,7 @@ A kept sign-in is stored by Microsoft Edge (Mac: by macOS), **outside** the vaul
 
 ## In the tab
 
-**Back**, **Load the page again** and **My Cloud PCs**. The site you're on is always shown.
+**Back**, **Load the page again** and **My Cloud PCs**. The site you're on is always shown. If signing in opens an extra window, it is hidden when you switch tabs or the vault locks.
 
 ## Not on a Mac
 

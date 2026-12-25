@@ -61,7 +61,7 @@ Status: **Yes** = built in and on by default. **Option** = there, but you choose
 - **Administrator policies** on a Mac: only values forced by a configuration profile count, never a user's own `defaults write`.
 - **While an RDP session is open**, its password stays in memory, so the session can reconnect by itself. The RDP library keeps copies that the app can't wipe.
 - **Exploit protection**: hardened runtime, address randomisation, no crash dumps, no debugger attachment.
-- **Debug switches**: `SSLKEYLOGFILE` is ignored, so no library writes connection keys to a file.
+- **Debug switches**: environment variables that weaken a library are removed when the app starts, also for the programs it starts: `SSLKEYLOGFILE` (writes connection keys to a file), `WEBVIEW2_*` (can open the Windows 365 page to other programs), the ones that redirect the Windows login (`SSPI_*`) or change the Remote Desktop code (`IRONRDP_*`), and on a Mac `SSL_CERT_FILE` and `SSL_CERT_DIR` (add trusted certificates). Proxy settings are followed.
 - **Signing**: the app is only signed "ad hoc", so macOS can't show who made it.
 - **RDP library**: IronRDP is young, and it is most of why the Mac build has about 410 packages where Windows has about 190. `heapless`, which it pulls in for smart cards (not used here), has advisories that no update can reach yet; they are listed, with the reason, in `deny.toml`.
 

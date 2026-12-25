@@ -54,6 +54,15 @@ struct LoginPrompt {
     show: bool,
 }
 
+impl LoginPrompt {
+    /// Where the password would be kept. Not for a name typed over that of a
+    /// shared login: every session using it would send the wrong password.
+    fn keep_key(&self, store: &Store) -> Option<&String> {
+        let shared = self.session.credential_id.as_deref().and_then(|id| store.credential(id));
+        self.remember_key.as_ref().filter(|_| shared.is_none_or(|c| (&c.username, &c.domain) == (&self.username, &self.domain)))
+    }
+}
+
 impl Drop for LoginPrompt {
     fn drop(&mut self) {
         self.password.zeroize();
@@ -2356,7 +2365,11 @@ impl App {
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if p.remember_key.is_some() && !rustremote::policy::get().no_saved_passwords {
                 ui.add_space(4.0);
-                theme::check(ui, &mut p.remember, "Remember password").on_hover_text("Saved in the encrypted vault");
+                if p.keep_key(&self.store).is_some() {
+                    theme::check(ui, &mut p.remember, "Remember password").on_hover_text("Saved in the encrypted vault");
+                } else {
+                    theme::quiet(ui, "Not saved: the shared login has another name.");
+                }
             }
             ui.add_space(8.0);
             let (go, cancel) = theme::answers(ui, "Connect", true);
@@ -2366,17 +2379,7 @@ impl App {
             self.prompt = None;
         } else if go {
             let mut p = self.prompt.take().unwrap();
-            let mut failed = None;
-            if p.remember {
-                if let Some(key) = &p.remember_key {
-                    match secrets::set(key, &p.password) {
-                        Ok(()) => {
-                            self.pw_cache.insert(key.clone(), true);
-                        }
-                        Err(e) => failed = Some(format!("The password wasn't saved: {e:#}")),
-                    }
-                }
-            }
+            let failed = self.keep_password(&p);
             if p.session.credential_id.is_none() && p.username != p.session.username {
                 self.remember_username(&p.session.id, &p.username, &p.domain);
             }
@@ -2389,6 +2392,18 @@ impl App {
             if let Some(e) = failed.filter(|_| !self.status.1) {
                 self.error(e); // not hidden by "Opened ..."
             }
+        }
+    }
+
+    /// Keeps the typed password if that was asked for. Returns what went wrong.
+    fn keep_password(&mut self, p: &LoginPrompt) -> Option<String> {
+        let key = p.keep_key(&self.store).filter(|_| p.remember)?;
+        match secrets::set(key, &p.password) {
+            Ok(()) => {
+                self.pw_cache.insert(key.clone(), true);
+                None
+            }
+            Err(e) => Some(format!("The password wasn't saved: {e:#}")),
         }
     }
 
@@ -2870,6 +2885,22 @@ mod tests {
         app.apply(Action::NewSession(None));
         assert_eq!(app.store.credentials[0].domain, "corp");
         assert_eq!(secrets::get(&secrets::credential_key(&cred)).as_deref(), Some("secret"));
+
+        // A shared login only takes a new password for its own name.
+        app.selection = Selection::None;
+        app.edit_session = None;
+        for (name, kept) in [("eve", "secret"), ("dan", "new")] {
+            let s = Session { credential_id: Some(cred.clone()), ..saved(&app, &id).clone() };
+            app.store.sessions[0] = s.clone();
+            app.connect_with(s, true);
+            let mut p = app.prompt.take().unwrap();
+            p.username = name.into();
+            p.password = "new".into();
+            p.remember = true;
+            assert_eq!(app.keep_password(&p), None);
+            assert_eq!(secrets::get(&secrets::credential_key(&cred)).as_deref(), Some(kept), "{name}");
+        }
+        app.store.sessions[0].credential_id = None;
 
         // Duplicating copies what is in the editor.
         edit(&mut app, &|e| e.notes = "typed".into());
