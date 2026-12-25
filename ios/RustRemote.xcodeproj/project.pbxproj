@@ -316,7 +316,7 @@
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(OBJROOT)/core/$(PLATFORM_NAME)";
-				OTHER_LDFLAGS = "-lrustremote";
+				OTHER_LDFLAGS = "-lrustremote -framework AudioToolbox -framework AVFAudio";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ajamaya.rustremote;
 				PRODUCT_NAME = RustRemote;
 				SUPPORTS_MACCATALYST = NO;
@@ -333,7 +333,7 @@
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(OBJROOT)/core/$(PLATFORM_NAME)";
-				OTHER_LDFLAGS = "-lrustremote";
+				OTHER_LDFLAGS = "-lrustremote -framework AudioToolbox -framework AVFAudio";
 				PRODUCT_BUNDLE_IDENTIFIER = com.ajamaya.rustremote;
 				PRODUCT_NAME = RustRemote;
 				SUPPORTS_MACCATALYST = NO;

@@ -703,7 +703,7 @@ mod app {
         let n = ok(open(s("tester"), s(&password), true))["screen"].as_u64().unwrap();
         answer(n, 2);
         until("connecting", || state(n)["status"] == "connected");
-        let mut seen = (0, 0, 0u32);
+        let mut seen = (0usize, 0usize, 0u32);
         until("the picture", || {
             rr_screen_frame(n, (&mut seen as *mut (usize, usize, u32)).cast(), size, rect);
             seen.0 > 0 && seen.2 != 0
