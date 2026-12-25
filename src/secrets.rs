@@ -3,8 +3,10 @@
 //! helper, which is a separate process) stay in Windows Credential Manager.
 
 use anyhow::{anyhow, Result};
+#[cfg(not(target_os = "ios"))]
 use keyring::Entry;
 
+#[cfg(not(target_os = "ios"))]
 const SERVICE: &str = "RustRemote";
 
 pub fn session_key(id: &str) -> String {
@@ -24,25 +26,44 @@ fn in_vault(key: &str) -> bool {
     key.starts_with("session:") || key.starts_with("credential:") || key.starts_with("keepass:")
 }
 
+#[cfg(not(target_os = "ios"))]
 fn entry(key: &str) -> Result<Entry> {
     Entry::new(SERVICE, key).map_err(|e| anyhow!("credential store: {e}"))
 }
 
 // Raw Credential Manager access (temp: keys and migration).
+#[cfg(not(target_os = "ios"))]
 pub fn cm_get(key: &str) -> Option<String> {
     entry(key).ok()?.get_password().ok()
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn cm_set(key: &str, password: &str) -> Result<()> {
     entry(key)?.set_password(password).map_err(|e| anyhow!("could not save password: {e}"))
 }
 
 /// Fine if there is no such entry.
+#[cfg(not(target_os = "ios"))]
 pub fn cm_delete(key: &str) -> Result<()> {
     match entry(key)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(anyhow!("could not remove password: {e}")),
     }
+}
+
+// The iPad app starts no other programs and never had an earlier version, so
+// all its passwords are in the vault.
+#[cfg(target_os = "ios")]
+pub fn cm_get(_: &str) -> Option<String> {
+    None
+}
+#[cfg(target_os = "ios")]
+pub fn cm_set(_: &str, _: &str) -> Result<()> {
+    Err(anyhow!("Passwords are only kept in the vault here."))
+}
+#[cfg(target_os = "ios")]
+pub fn cm_delete(_: &str) -> Result<()> {
+    Ok(())
 }
 
 /// A policy against saving passwords also stops the use of saved ones.

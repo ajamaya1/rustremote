@@ -77,6 +77,7 @@ The iPad app is still on the `ipad` branch and in testing. It uses the same vaul
 - **Not FIPS 140 validated.** AES-256-GCM is an approved algorithm, but the library isn't a validated module, and Argon2id and BLAKE2 aren't on the approved list.
 - **VNC's own login methods are old** (DES; MD5 with AES-ECB for the old macOS login, which is off unless you allow it). They're fixed by the protocol. Mac accounts log in with SRP instead, where the Mac must prove that it knows the account. Live video also encrypts everything, and never switches to the standard mode by itself. Its control messages use Apple's AES-CBC with SHA-1. Use a VPN or SSH tunnel.
 - **A program running as you** while the vault is open can read the app's memory. No desktop password manager fully prevents this.
+- **1Password on a Mac**: the signature of its program is checked right before each start, but another program running as you could swap the file in between if it is in Homebrew's folder. Windows keeps the file locked. Withdrawn certificates aren't looked up on either, as that needs internet and can hang.
 - **No central log**: the security log stays on the PC.
 - **Unmaintained packages** (no known vulnerability, but no more updates): `ttf-parser` (window toolkit; also checks the computer's own font before the app uses it), `paste` (Windows accessibility), `pin-utils` (Mac, under the RDP library) and `rustls-pemfile` (tests only).
 - **A withdrawn package version**: `owned_ttf_parser`, under the window toolkit, is marked "yanked" by its author; an update is due.

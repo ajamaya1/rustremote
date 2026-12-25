@@ -49,9 +49,13 @@ The file is only read, never changed.
 
 The password is then fetched each time you connect and never saved here. A dropped connection that comes back by itself doesn't ask again.
 
+## On an iPad
+
+The iPad app has no **Fill login** and can't open 1Password or KeePass. A linked login asks for the password there.
+
 ## Bitwarden
 
-Not supported. Its program only works if other programs on your computer can see your master password or a key to your whole vault. We'll add it when Bitwarden offers a safer way.
+Not supported. Its program only works if other programs on your computer can see your master password or a key to your whole vault.
 
 ## If it doesn't work
 

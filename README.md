@@ -10,7 +10,7 @@ A remote-connection manager for Windows and macOS, written in Rust, with an iPad
 | SSH terminal | The system's `ssh.exe` | The system's `ssh` | Built in |
 | Windows 365 | Edge (WebView2) | Apple's WebKit | Not yet |
 | Encrypted vault | Password, Windows Hello, security key | Password, Touch ID | Password, Face ID or Touch ID |
-| Tailscale computers in the list | Yes | Yes | Yes, with a read-only credential |
+| Tailscale computers in the list | Yes | Yes | Being added |
 | Updates from inside the app | Yes | Yes | No |
 
 The iPad app is not in the App Store, and there is no iPhone app.

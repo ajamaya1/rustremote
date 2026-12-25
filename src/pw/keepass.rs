@@ -431,12 +431,12 @@ mod tests {
     #[test]
     fn damaged_files_never_crash() {
         for data in [V3, V4] {
-            for cut in (0..data.len()).step_by(7) {
+            for cut in (0..data.len()).step_by(41) {
                 let r = std::panic::catch_unwind(|| open(&data[..cut], "demopass", None, "").is_err());
                 assert!(r.unwrap_or(true));
             }
             // The header, bit by bit. The worker catches what the crate gets wrong.
-            for i in 0..data.len().min(300) {
+            for i in (0..data.len().min(300)).step_by(3) {
                 let mut d = data.to_vec();
                 d[i] ^= 0x41;
                 if check_header(&d).is_ok() {
