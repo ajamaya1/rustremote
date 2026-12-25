@@ -1443,13 +1443,14 @@ pub fn install(v: Vault) {
     *guard() = Some(v);
 }
 
-/// Drop the unlocked vault (key + decrypted data wiped). An edit that wasn't
-/// saved yet is saved; an error means it was lost.
+/// `lock_in`, for tests.
+#[cfg(test)]
 pub fn lock() -> Result<()> {
     lock_in(&mut guard())
 }
 
-/// `lock`, for who holds the guard already. Everything decrypted is gone before
+/// Drops the unlocked vault (key + decrypted data wiped). An edit that was not
+/// saved yet is saved; an error means it was lost. Everything decrypted is gone before
 /// the disk is touched, so a slow disk doesn't keep the vault open.
 pub fn lock_in(g: &mut Option<Vault>) -> Result<()> {
     let Some(mut v) = g.take() else { return Ok(()) };

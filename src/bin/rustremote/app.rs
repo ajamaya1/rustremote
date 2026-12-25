@@ -1371,10 +1371,8 @@ impl App {
                 ui.horizontal(|ui| {
                     let hint = if has_pw { "•••••••• (saved, type to replace)" } else { "not saved: you'll be asked" };
                     ui.add(egui::TextEdit::singleline(&mut self.pw_buffer).password(true).hint_text(hint).desired_width(260.0));
-                    if has_pw && ui.button("Forget").on_hover_text("Remove the saved password").clicked() {
-                        if self.forget_password(&pw_key) {
-                            self.info("Saved password removed.");
-                        }
+                    if has_pw && ui.button("Forget").on_hover_text("Remove the saved password").clicked() && self.forget_password(&pw_key) {
+                        self.info("Saved password removed.");
                     }
                 });
                 ui.end_row();
@@ -1704,10 +1702,8 @@ impl App {
             ui.horizontal(|ui| {
                 let hint = if has_pw { "•••••••• (saved, type to replace)" } else { "not saved: you'll be asked" };
                 ui.add(egui::TextEdit::singleline(&mut self.pw_buffer).password(true).hint_text(hint).desired_width(260.0));
-                if has_pw && ui.button("Forget").clicked() {
-                    if self.forget_password(&key) {
-                        self.info("Saved password removed.");
-                    }
+                if has_pw && ui.button("Forget").clicked() && self.forget_password(&key) {
+                    self.info("Saved password removed.");
                 }
             });
             ui.end_row();
