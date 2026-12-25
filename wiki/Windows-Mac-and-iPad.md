@@ -19,6 +19,8 @@ The iPad app is still in TestFlight testing.
 | Nearby computers | Click to look | Click to look | Looks while the list shows |
 | Unlock | Hello, password, or no lock | Touch ID, password, or no lock | Password, Face ID or Touch ID |
 | Phone or security key as passkey | Yes | No | No |
+| Your devices (sync) | Yes | Yes | Not yet |
+| SSH keys in the vault | Yes | Yes | For a session |
 | Export | Yes | Yes | No |
 | Import | Yes | Yes | Yes |
 | Company rules | Group Policy, Intune | Configuration profile | No |

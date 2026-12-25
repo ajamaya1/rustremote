@@ -52,6 +52,7 @@ The app's visible name comes from `rustremote::NAME`. Folders, keychain and cred
 | `store` | Saved sessions, shared logins, settings; the data folder. |
 | `vault`, `vault_ui` | The encrypted file, and its screens and auto-lock. |
 | `secrets` | Where each password is kept. |
+| `ssh_key` (library), `ssh_agent`, `ssh_key_ui` | SSH keys in the vault: reading, making and signing; the small agent that offers one key to `ssh`; the screen for it. |
 | `pw_ui`, `app/logins` | Password managers on screen; "Fill login" and connecting with linked logins. |
 | `fill_keys` | Which keys make a text, for the Windows RDP control. |
 | `passkey`, `enclave.swift` | Windows Hello and security keys; Mac Secure Enclave. |
@@ -96,6 +97,7 @@ On `ipad`, `store`, `vault`, `secrets`, `passkey`, `audit` and `winsec` have mov
 
 | Path | What it does |
 |---|---|
+| `src/ffi_sync.rs` | The C calls for "Your devices" (`rr_sync_...`): the iPad joins and calls, it never listens. |
 | `src/ffi.rs`, `ios/Core/rustremote.h` | The C interface (`rr_...`): vault, sessions, import, Tailscale, nearby computers, and a connected screen. |
 | `src/unlock.rs` | Recovery codes as typed, and waits after wrong passwords. |
 | `src/remote/` | One `Remote` interface the app sees for RDP and SSH (VNC is in `ffi.rs`). |
