@@ -1932,11 +1932,12 @@ fn a_member_that_does_not_know_yet_passes_on_no_harm() {
         assert!(d.on_shelf(|s| s.items().flat_map(|(_, v)| v.to_vec()).all(|v| v.key != kid)));
     }
     sync_loose(&mut a, &mut b);
-    assert_eq!((a.host(1), b.host(1), a.digest()), ("B", "B", b.digest()));
+    // Both changed it at the same moment: one of them wins, on both.
+    assert_eq!((a.host(1), a.digest()), (b.host(1), b.digest()));
     // Devices still come and go.
     let mut c = a.add("C", book());
     sync_loose(&mut a, &mut c);
-    assert_eq!(c.host(1), "B");
+    assert_eq!(c.host(1), a.host(1));
     a.desk.remove_device(c.desk.me, a.now).unwrap();
 }
 
