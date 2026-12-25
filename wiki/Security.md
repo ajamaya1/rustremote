@@ -9,6 +9,7 @@ How your passwords and connections are protected. Full details, including known 
 - Optional two-step protection with a passkey.
 - RDP and SSH are encrypted. Standard VNC encrypts only the login; live video encrypts everything.
 - A security log records unlocks, setting changes and connections, without passwords, host names or user names. See it under **Settings → Security log**.
+- [Your devices](Your-devices) only talk to devices you added yourself, over Tailscale, with their own encryption on top.
 - Updates are checked against a signature before installing.
 - A jump host must pass the same safety settings as the server.
 - If a saved password or sign-in can't be removed, the app tells you.

@@ -257,6 +257,10 @@ impl Transfer {
                         theme::radio(ui, replace, false, "Keep what's in this vault");
                         theme::radio(ui, replace, true, "Replace it with what's in the file");
                     }
+                    if c.newer {
+                        ui.add_space(6.0);
+                        theme::warn(ui, format!("This file comes from a newer version of {}. Options this version doesn't know are left out. Update first to keep them.", rustremote::NAME));
+                    }
                     if c.extra_args > 0 {
                         ui.add_space(6.0);
                         theme::warn(ui, format!("{} extra command-line arguments, which can run programs on this computer. Only import a file you trust.", if c.extra_args == 1 { "1 session has".into() } else { format!("{} sessions have", c.extra_args) }));

@@ -2,6 +2,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod announce;
 mod app;
 #[cfg(any(windows, target_os = "macos"))]
 mod cloud_rules;
@@ -24,6 +25,9 @@ mod place;
 mod pw_ui;
 #[cfg_attr(not(windows), path = "rdp_iron.rs")]
 mod rdp_embed;
+mod ssh_agent;
+mod ssh_key_ui;
+mod sync_ui;
 mod tabs;
 mod tailscale;
 mod theme;
@@ -49,7 +53,7 @@ use rustremote::rfb::{self, FixedCredentials};
 use rustremote::tuning::Quality;
 use rustremote::{session, viewer};
 // Shared with the iPad app; here so that `crate::vault` and the like still work.
-use rustremote::{audit, passkey, secrets, store, vault, winsec};
+use rustremote::{audit, passkey, secrets, store, sync_vault, vault, winsec};
 
 fn main() {
     winsec::harden_process();

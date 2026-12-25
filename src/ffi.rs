@@ -34,6 +34,9 @@ use crate::{audit, connect, hp, login, passkey, policy, rfb, secrets, session, s
 #[path = "ffi_vault.rs"]
 mod care;
 pub use care::*;
+#[path = "ffi_sync.rs"]
+mod sync;
+pub use sync::*;
 
 // ------------------------------------------------------------- replies ---
 
@@ -371,6 +374,7 @@ pub extern "C" fn rr_vault_lock() {
             let _ = vault::lock_in(&mut g);
             was_open
         };
+        sync::stop();
         lock(&IMPORTS).clear();
         if was_open {
             audit::log("vault.locked", "reason=app");
@@ -409,7 +413,7 @@ pub extern "C" fn rr_sessions() -> RrReply {
             };
             let mut sessions: Vec<Value> = v.store().sessions.iter().map(|s| with_flag(serde_json::to_value(s), secrets::session_key(&s.id))).collect::<Result<_, _>>()?;
             for (j, s) in sessions.iter_mut().zip(&v.store().sessions) {
-                j["has_key"] = v.has_secret(&key_name(&s.id)).into();
+                j["has_key"] = v.has_secret(&secrets::session_ssh_key(&s.id)).into();
             }
             let credentials: Vec<Value> = v.store().credentials.iter().map(|c| with_flag(serde_json::to_value(c), secrets::credential_key(&c.id))).collect::<Result<_, _>>()?;
             Ok(json!({ "sessions": sessions, "credentials": credentials }))
@@ -538,7 +542,7 @@ pub unsafe extern "C" fn rr_session_delete(id: RrStr) -> RrReply {
         })?;
         audit::log("session.deleted", &format!("session={}", if good_id(&id) { &id } else { "other" }));
         web::forget(&id); // its Windows 365 sign-in
-        delete_saved(&key_name(&id))?;
+        delete_saved(&secrets::session_ssh_key(&id))?;
         delete_saved(&secrets::session_key(&id))?;
         Ok(Value::Null)
     })
@@ -557,9 +561,13 @@ pub unsafe extern "C" fn rr_credential_delete(id: RrStr) -> RrReply {
             for s in st.sessions.iter_mut().filter(|s| s.credential_id.as_deref() == Some(id.as_str())) {
                 s.credential_id = None;
             }
+            for f in st.folders.iter_mut().filter(|f| f.credential_id.as_deref() == Some(id.as_str())) {
+                f.credential_id = None;
+            }
             Ok(())
         })?;
         audit::log("credential.deleted", &format!("credential={}", if good_id(&id) { &id } else { "other" }));
+        delete_saved(&secrets::credential_ssh_key(&id))?;
         delete_saved(&secrets::credential_key(&id))?;
         Ok(Value::Null)
     })
@@ -578,11 +586,11 @@ pub unsafe extern "C" fn rr_session_set_key(id: RrStr, key: RrStr) -> RrReply {
             return Err(Fail(RR_ERROR, "Save the session first.".into()));
         }
         if key.trim().is_empty() {
-            secrets::delete(&key_name(&id))?;
+            secrets::delete(&secrets::session_ssh_key(&id))?;
         } else if !key.contains("PRIVATE KEY") && !key.trim_start().starts_with("PuTTY-User-Key-File") {
             return Err(Fail(RR_ERROR, "That isn't a private key. It starts with a line like \"-----BEGIN OPENSSH PRIVATE KEY-----\".".into()));
         } else {
-            secrets::set(&key_name(&id), &format!("{}\n", key.trim()))?;
+            secrets::set(&secrets::session_ssh_key(&id), &format!("{}\n", key.trim()))?;
         }
         Ok(Value::Null)
     })
@@ -1047,11 +1055,6 @@ fn login_for(s: &Session, saved: bool, typed: Option<Login>, remember: bool) -> 
     }
 }
 
-/// Where an SSH session's private key is kept.
-fn key_name(session: &str) -> String {
-    secrets::private_key(session)
-}
-
 /// The number called `name` in `v`, or 0.
 fn number(v: &Value, name: &str) -> u32 {
     v[name].as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0)
@@ -1127,7 +1130,7 @@ fn start_remote(s: &Session, domain: &str, login: Login, view: View, news: Arc<d
         Protocol::Rdp => Ok(remote::rdp::start(remote::rdp::options(s, domain, login, view, folder.join("rdp-known-pcs.txt"), rules), s.rdp.dynamic_resolution, news)),
         #[cfg(target_os = "ios")]
         Protocol::Ssh => {
-            let key = secrets::get(&key_name(&s.id)).filter(|_| good_id(&s.id)).map(Zeroizing::new);
+            let key = secrets::ssh_key_for(s).filter(|_| good_id(&s.id)).and_then(|k| secrets::get(&k)).map(Zeroizing::new);
             let failed = |e| Fail(RR_ERROR, e);
             let o = remote::ssh::options(s, login, key, view, folder.join("known_hosts"), rules).map_err(failed)?;
             remote::ssh::start(o, news).map_err(failed)

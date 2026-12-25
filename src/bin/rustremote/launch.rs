@@ -731,7 +731,7 @@ fn batch_quote(a: &str) -> Result<String> {
 }
 
 /// Where the SSH window's script and its small state files live.
-fn ssh_temp_dir() -> PathBuf {
+pub fn ssh_temp_dir() -> PathBuf {
     std::env::temp_dir().join("RustRemote")
 }
 
@@ -889,7 +889,7 @@ fn remove_leftover_files(dir: &Path) {
         let Some((_, ext)) = name.strip_prefix("ssh-").and_then(|n| n.split_once('.')) else { continue };
         // A window still open reads its script as it goes: only old ones go.
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        if matches!(ext, "stop" | "log" | "start") || (matches!(ext, "cmd" | "conf") && old.is_some_and(|a| a.as_secs() > 30 * 24 * 3600)) {
+        if matches!(ext, "stop" | "log" | "start" | "sock") || (matches!(ext, "cmd" | "conf") && old.is_some_and(|a| a.as_secs() > 30 * 24 * 3600)) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -961,6 +961,10 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
         anyhow!(NO_SSH)
     })?;
     let mut args = ssh_args(s, c);
+    let agent = crate::ssh_agent::for_session(s, &c.username)?;
+    if let Some(a) = &agent {
+        a.fit(&mut args);
+    }
     let route = ssh_route(&ssh, &args, &s.host);
     let rules = if route.jump { Some(JumpRules::apply(&s.ssh, &mut args, 0)?) } else { None };
     // Through a jump host or proxy, ssh asks in its window and you type.
@@ -1033,7 +1037,7 @@ pub fn launch_ssh(s: &Session, c: &ResolvedCreds) -> Result<Connection> {
         log,
         session: s.clone(),
         on_exit: Some(Box::new(move || {
-            drop(rules);
+            drop((rules, agent));
             if let Some(k) = temp_key {
                 let _ = crate::secrets::delete(&k); // tried again at the next start
             }

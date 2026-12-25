@@ -44,7 +44,7 @@ A saved password shows **Saved, type to replace**. **Forget** removes it. Passwo
 
 If you connect several sessions with the same login, you type it once. **Skip this one** goes on with the next, **Cancel** stops them all.
 
-SSH with a key file doesn't ask.
+SSH with a key doesn't ask.
 
 ## If it doesn't work
 

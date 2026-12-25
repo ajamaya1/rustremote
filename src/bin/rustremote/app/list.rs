@@ -64,8 +64,8 @@ pub(super) struct Rename {
 pub(super) enum Undo {
     /// Sessions that were ended, with the login picked for them.
     Connect(Vec<(Session, Option<String>)>),
-    /// Deleted sessions, with their password and their own key.
-    Restore(Vec<(Session, [Option<Zeroizing<String>>; 2])>),
+    /// Deleted sessions, with their passwords and SSH keys.
+    Restore(Vec<(Session, Saved)>),
     /// Where sessions were, and the folders as they were.
     Places(Vec<Place>, Vec<Folder>),
     /// A new session that was given up.
@@ -160,6 +160,21 @@ fn put(to: &mut Session, from: &Session) {
     to.folder_login = from.folder_login;
     to.credential_id.clone_from(&from.credential_id);
     to.favorite = from.favorite;
+}
+
+/// What the vault keeps for a session: its password and its SSH key.
+type Saved = [Option<Zeroizing<String>>; 2];
+
+fn secrets_of(id: &str) -> [String; 2] {
+    [secrets::session_key(id), secrets::session_ssh_key(id)]
+}
+
+fn saved(id: &str) -> Saved {
+    secrets_of(id).map(|k| secrets::get(&k).map(Zeroizing::new))
+}
+
+fn keep(id: &str, saved: Saved) -> anyhow::Result<()> {
+    secrets_of(id).iter().zip(saved).try_for_each(|(k, s)| s.map_or(Ok(()), |s| secrets::set(k, &s)))
 }
 
 fn new_name(taken: &[String], want: &str) -> String {
@@ -1046,10 +1061,8 @@ impl App {
         if !self.save_store() {
             return;
         }
-        if let Some(p) = secrets::get(&secrets::session_key(id)).map(Zeroizing::new) {
-            if let Err(e) = secrets::set(&secrets::session_key(&copy.id), &p) {
-                self.error(format!("The copy has no saved password: {e:#}"));
-            }
+        if let Err(e) = keep(&copy.id, saved(id)) {
+            self.error(format!("The copy has no saved password: {e:#}"));
         }
         self.active_tab = None;
         self.select(Selection::Session(copy.id.clone()));
@@ -1066,10 +1079,7 @@ impl App {
         let mut failed = false;
         for id in &ids {
             let Some(s) = self.store.session(id).cloned() else { continue };
-            let key = secrets::session_key(id);
-            // The second came with a session imported from an iPad.
-            let own_key = secrets::private_key(id);
-            let kept = [&key, &own_key].map(|k| secrets::get(k).map(Zeroizing::new));
+            let secret = saved(id);
             if let Some(i) = self.tab_of(id) {
                 self.close_tab(i);
             }
@@ -1077,7 +1087,7 @@ impl App {
                 self.prompt = None; // or it would still connect
             }
             // Without the session there would be no way left to remove it.
-            if !self.forget_password(&key) || secrets::has(&own_key) && !self.forget_password(&own_key) {
+            if !self.forget_password(&secrets::session_key(id)) || !self.forget_password(&secrets::session_ssh_key(id)) {
                 failed = true;
                 break;
             }
@@ -1091,7 +1101,7 @@ impl App {
             if self.edit_session.as_ref().is_some_and(|e| e.id == *id) {
                 self.edit_session = None; // nothing left to save
             }
-            gone.push((s, kept));
+            gone.push((s, secret));
         }
         self.list.marked.clear();
         if gone.is_empty() {
@@ -1122,19 +1132,21 @@ impl App {
             Undo::Restore(list) => {
                 let mut lost = None;
                 let one = list.first().filter(|_| list.len() == 1).map(|(s, _)| s.id.clone());
-                for (mut s, kept) in list {
+                for (mut s, secret) in list {
+                    if self.store.session(&s.id).is_some() {
+                        continue; // brought back on another device
+                    }
                     audit::log("session.restored", &format!("session={}", s.id));
                     if s.protocol == Protocol::CloudPc {
                         s.id = store::new_id(); // its old sign-in is being removed
                     }
-                    let keys = [secrets::session_key(&s.id), secrets::private_key(&s.id)];
-                    self.store.sessions.push(s);
-                    for (key, value) in keys.iter().zip(kept) {
-                        self.pw_cache.remove(key);
-                        if let Some(Err(e)) = value.map(|v| secrets::set(key, &v)) {
-                            lost = Some(e);
-                        }
+                    for key in secrets_of(&s.id) {
+                        self.pw_cache.remove(&key);
                     }
+                    if let Err(e) = keep(&s.id, secret) {
+                        lost = Some(e);
+                    }
+                    self.store.sessions.push(s);
                 }
                 if self.save_store() {
                     match lost {

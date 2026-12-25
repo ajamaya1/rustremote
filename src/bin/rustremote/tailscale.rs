@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use rustremote::tailnet::{self, Computer};
+use rustremote::sync::service::Around;
+use rustremote::tailnet::{self, Computer, Facts};
+use serde::Deserialize;
 
 use crate::store::{Protocol, Session};
 
@@ -46,13 +48,63 @@ pub enum State {
     On(Vec<Device>),
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Status {
+    #[serde(default)]
+    backend_state: String,
+    #[serde(default)]
+    peer: Option<std::collections::HashMap<String, Peer>>,
+    #[serde(rename = "Self", default)]
+    this: Peer,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+#[derive(Default)]
+struct Peer {
+    host_name: String,
+    #[serde(rename = "DNSName")]
+    dns_name: String,
+    #[serde(rename = "OS")]
+    os: String,
+    #[serde(rename = "TailscaleIPs")]
+    ips: Option<Vec<std::net::IpAddr>>,
+    online: bool,
+    #[serde(rename = "UserID")]
+    user: u64,
+}
+
 fn parse(json: &[u8]) -> Option<State> {
-    let (state, computers) = tailnet::status(json)?;
-    Some(match state.as_str() {
-        "Running" => State::On(computers.into_iter().map(Device::from).collect()),
-        "NeedsLogin" | "NeedsMachineAuth" => State::NeedsLogin,
-        _ => State::Off,
-    })
+    let s: Status = serde_json::from_slice(json).ok()?;
+    match s.backend_state.as_str() {
+        "Running" => {}
+        "NeedsLogin" | "NeedsMachineAuth" => return Some(State::NeedsLogin),
+        _ => return Some(State::Off),
+    }
+    let me = s.this.user;
+    let facts = s.peer.unwrap_or_default().into_values().map(|p| p.facts(me));
+    Some(State::On(tailnet::computers(facts).into_iter().map(Device::from).collect()))
+}
+
+/// This computer's own addresses, and the list for the owner's iPad. Nothing
+/// while Tailscale is off. Takes up to `ANSWER_WITHIN`: not on the main thread.
+pub fn around() -> Around {
+    around_from(&run(command(&["status", "--json"]), ANSWER_WITHIN).unwrap_or_default())
+}
+
+fn around_from(json: &[u8]) -> Around {
+    let Some(s) = serde_json::from_slice::<Status>(json).ok().filter(|s| s.backend_state == "Running") else { return Around::default() };
+    let addresses = s.this.ips.clone().unwrap_or_default();
+    let me = s.this.user;
+    let all = s.peer.unwrap_or_default().into_values().chain([Peer { online: true, ..s.this }]);
+    Around { addresses, computers: Some(all.map(|p| p.facts(me)).collect()) }
+}
+
+impl Peer {
+    fn facts(self, me: u64) -> Facts {
+        Facts { host_name: self.host_name, dns_name: self.dns_name, os: self.os, ips: self.ips.unwrap_or_default(), online: self.online, mine: me != 0 && self.user == me }
+    }
 }
 
 impl From<Computer> for Device {
@@ -298,6 +350,18 @@ mod tests {
         };
         let said = run(Some(c), Duration::from_secs(20)).unwrap();
         assert_eq!(String::from_utf8_lossy(&said).trim(), "hello");
+    }
+
+    #[test]
+    fn what_is_around_only_while_it_runs() {
+        let j = |state: &str| format!(r#"{{"BackendState":"{state}","Self":{{"HostName":"me","OS":"windows","TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}},"Peer":null}}"#);
+        let a = around_from(j("Running").as_bytes());
+        assert_eq!((a.addresses.len(), a.computers.unwrap()[0].online), (2, true), "this computer is in the list too");
+        assert_eq!(tailnet::computers(around_from(JSON.as_bytes()).computers.unwrap()).len(), 3);
+        for off in [j("Stopped").as_bytes(), b""] {
+            let a = around_from(off);
+            assert!(a.addresses.is_empty() && a.computers.is_none());
+        }
     }
 
     #[test]

@@ -17,10 +17,19 @@ pub fn credential_key(id: &str) -> String {
     format!("credential:{id}")
 }
 
-/// The private key an SSH session logs in with. Only the iPad app keeps keys in
-/// the vault; elsewhere they are files.
-pub fn private_key(session: &str) -> String {
-    session_key(&format!("{session}:key"))
+/// Where the SSH key of a session, or of a shared login, is kept.
+pub fn session_ssh_key(id: &str) -> String {
+    session_key(&format!("{id}:key"))
+}
+
+pub fn credential_ssh_key(id: &str) -> String {
+    credential_key(&format!("{id}:key"))
+}
+
+/// The key in the vault that a session logs in with: its login's, or its own.
+pub fn ssh_key_for(s: &crate::store::Session) -> Option<String> {
+    let login = crate::vault::with(|v| v.store().login_of(s).map(|c| credential_ssh_key(&c.id))).flatten();
+    [login, Some(session_ssh_key(&s.id))].into_iter().flatten().find(|k| has(k))
 }
 
 /// "session:ab12" -> "session=ab12".

@@ -8,6 +8,15 @@ use rand::RngCore;
 use rustremote::tuning::Quality;
 use serde::{Deserialize, Serialize};
 
+/// Fields that a newer version of the app added, and this one doesn't know.
+/// They are kept and written back, or using an older version once (or on one
+/// of several synced devices) would delete them.
+///
+/// For whoever adds a field: older versions carry it to all synced devices
+/// without knowing what it does. If it belongs to one device or could start a
+/// program, begin its name with `local_`: every version leaves those behind.
+pub type Extra = serde_json::Map<String, serde_json::Value>;
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum Protocol {
     Vnc,
@@ -51,11 +60,14 @@ pub struct VncOptions {
     pub quality: Quality,
     /// Try live video first (Macs with Apple silicon).
     pub live: bool,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 impl Default for VncOptions {
     fn default() -> Self {
-        Self { no_swap: false, view_only: false, clipboard: true, allow_public: false, allow_old_login: false, quality: Quality::Auto, live: true }
+        Self { no_swap: false, view_only: false, clipboard: true, allow_public: false, allow_old_login: false, quality: Quality::Auto, live: true, other: Extra::new() }
     }
 }
 
@@ -83,6 +95,9 @@ pub struct SshOptions {
     /// Command to run instead of a login shell.
     pub remote_command: String,
     pub extra_args: String,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 impl Default for SshOptions {
@@ -99,6 +114,7 @@ impl Default for SshOptions {
             legacy_algorithms: false,
             remote_command: String::new(),
             extra_args: String::new(),
+            other: Extra::new(),
         }
     }
 }
@@ -110,6 +126,9 @@ pub struct CloudOptions {
     pub stay_signed_in: bool,
     /// Sign in with the work account this PC is signed in with.
     pub windows_account: bool,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 /// FreeRDP network profile.
@@ -175,6 +194,9 @@ pub struct RdpOptions {
     /// FreeRDP only: H.264 graphics (much less bandwidth; needs a FreeRDP
     /// build with H.264 support).
     pub h264: bool,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 impl Default for RdpOptions {
@@ -196,6 +218,7 @@ impl Default for RdpOptions {
             network: RdpNetwork::Auto,
             auto_reconnect: true,
             h264: false,
+            other: Extra::new(),
         }
     }
 }
@@ -223,6 +246,9 @@ pub struct Session {
     pub rdp: RdpOptions,
     pub ssh: SshOptions,
     pub cloud: CloudOptions,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 impl Default for Session {
@@ -244,6 +270,7 @@ impl Default for Session {
             rdp: RdpOptions::default(),
             ssh: SshOptions::default(),
             cloud: CloudOptions::default(),
+            other: Extra::new(),
         }
     }
 }
@@ -260,11 +287,14 @@ pub struct Credential {
     /// kept here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::pw::Link>,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 impl Default for Credential {
     fn default() -> Self {
-        Self { id: new_id(), name: "New login".into(), username: String::new(), domain: String::new(), link: None }
+        Self { id: new_id(), name: "New login".into(), username: String::new(), domain: String::new(), link: None, other: Extra::new() }
     }
 }
 
@@ -279,6 +309,9 @@ pub struct Folder {
     pub credential_id: Option<String>,
     /// Folded up in the list.
     pub closed: bool,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 /// Which program handles RDP sessions.
@@ -307,11 +340,14 @@ pub struct Settings {
     pub double_click_ends: bool,
     /// Which password managers are used, and where they are on this computer.
     pub managers: crate::pw::Config,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { rdp_engine: RdpEngine::Windows, freerdp_path: String::new(), rdp_args_via_stdin: true, open_in_tabs: true, double_click_ends: true, hide_from_capture: false, managers: Default::default() }
+        Self { rdp_engine: RdpEngine::Windows, freerdp_path: String::new(), rdp_args_via_stdin: true, open_in_tabs: true, double_click_ends: true, hide_from_capture: false, managers: Default::default(), other: Extra::new() }
     }
 }
 
@@ -324,6 +360,9 @@ pub struct Store {
     pub folders: Vec<Folder>,
     /// The sessions connected to last, newest first.
     pub recent: Vec<String>,
+    /// See [`Extra`].
+    #[serde(flatten)]
+    pub other: Extra,
 }
 
 /// Data directory. `RUSTREMOTE_DATA_DIR` overrides (testing / portable use).

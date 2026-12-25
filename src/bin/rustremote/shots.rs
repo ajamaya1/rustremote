@@ -403,6 +403,21 @@ const SCENES: &[Scene] = &[
         s.app.select(Selection::Settings);
         theme::set_fold(&s.ctx, "Security log", true);
     }),
+    ("your-devices-off", 2100.0, |s| {
+        s.app.select(Selection::Settings);
+        s.app.sync.pretend(true, None);
+    }),
+    ("your-devices-on", 2700.0, |s| {
+        use rustremote::sync::service::{Attention, Info, Status};
+        s.app.select(Selection::Settings);
+        let day = 86_400_000;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let devices = [("Office PC", true, 0), ("Mac mini", false, now), ("Old laptop", false, now - 3 * day), ("iPad", false, 0)];
+        let devices = devices.into_iter().enumerate().map(|(n, (name, this, last))| Info { id: [n as u8; 16], name: name.into(), this, last }).collect();
+        let st = Status { on: true, devices, reachable: true, address: "100.64.0.5".parse().ok(), code: Some(("12345678".into(), 272)), attention: Some(Attention::Deleted(6)), ..Default::default() };
+        s.app.sync.pretend(false, Some(st));
+        theme::set_fold(&s.ctx, "Bring something back", true);
+    }),
     ("welcome", 760.0, |s| s.app.error("Not connected: that didn't work.")),
     ("new-session", 760.0, |s| s.app.apply(Action::NewSession(None))),
     ("credential", 760.0, |s| {
@@ -595,7 +610,7 @@ fn pictures() {
                     // Fresh each time: a scene may change it.
                     let _ = std::fs::remove_dir_all(&dir);
                     std::fs::create_dir_all(&dir).unwrap();
-                    let mut v = Vault::create(&dir, &store::new_id().repeat(2), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap();
+                    let mut v = Vault::create(&dir, &format!("{}-uncommon-walrus", store::new_id()), KdfParams { m_kib: 64, t: 1, p: 1 }, false).unwrap();
                     *v.store_mut() = sample();
                     v.save().unwrap();
                     vault::install(v);
@@ -626,7 +641,7 @@ fn real_flows() {
     assert!(std::fs::read_dir(&dir).map_or(true, |mut d| d.next().is_none()), "only in an empty folder");
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("ssh://me@127.0.0.1:{}", silent.local_addr().unwrap().port());
-    let pw = crate::store::new_id().repeat(2);
+    let pw = format!("{}-uncommon-walrus", crate::store::new_id());
 
     enum Do {
         Type(String),

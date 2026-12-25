@@ -60,7 +60,10 @@ pub mod remote;
 pub mod rfb;
 pub mod secrets;
 pub mod session;
+pub mod ssh_key;
 pub mod store;
+pub mod sync;
+pub mod sync_vault;
 pub mod tailnet;
 pub mod tuning;
 #[cfg(target_os = "ios")] // tested by tests/ssh.rs

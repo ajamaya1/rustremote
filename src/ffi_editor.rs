@@ -76,7 +76,7 @@ fn duplicate(id: &str) -> Answer {
         st.sessions.push(s);
         Ok(new)
     })?;
-    for (from, to) in [(secrets::session_key(id), secrets::session_key(&copy)), (key_name(id), key_name(&copy))] {
+    for (from, to) in [(secrets::session_key(id), secrets::session_key(&copy)), (secrets::session_ssh_key(id), secrets::session_ssh_key(&copy))] {
         if let Some(secret) = secrets::get(&from).map(Zeroizing::new) {
             secrets::set(&to, &secret).map_err(|e| Fail(RR_ERROR, format!("The copy has no saved password: {e:#}")))?;
         }

@@ -90,7 +90,7 @@ impl Studio {
 
 /// A fresh vault with the sample sessions.
 fn start(mac: bool) -> Studio {
-    start_with(mac, &store::new_id().repeat(2), false)
+    start_with(mac, &format!("{}-uncommon-walrus", store::new_id()), false)
 }
 
 fn start_with(mac: bool, password: &str, passkey: bool) -> Studio {
@@ -545,7 +545,7 @@ fn logins(mut s: Studio) {
 /// person at a fingerprint reader.
 fn how_the_vault_unlocks(mac: bool) {
     const NEVER: &str = "No lock: it is always open for me on this computer";
-    let pw = store::new_id().repeat(2);
+    let pw = format!("{}-uncommon-walrus", store::new_id());
     let mut s = start_with(mac, &pw, false);
     s.app.select(Selection::Settings);
     s.wait(0.1);
@@ -587,7 +587,7 @@ fn how_the_vault_unlocks(mac: bool) {
 
 fn locking(mut s: Studio) {
     let id = s.id("Media PC");
-    let keys = [secrets::session_key(&id), secrets::private_key(&id)];
+    let keys = [secrets::session_key(&id), secrets::session_ssh_key(&id)];
     for key in &keys {
         secrets::set(key, "secret").unwrap();
     }

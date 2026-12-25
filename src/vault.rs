@@ -30,7 +30,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::store::{Credential, Session, Store};
+use crate::store::{Credential, Extra, Folder, Session, Store};
 use crate::winsec::{make_private, write_private};
 
 const MAGIC: &[u8; 4] = b"RRV1";
@@ -40,6 +40,10 @@ const HEADER_LEN: usize = 4 + 12 + 16 + 12;
 pub const VAULT_FILE: &str = "vault.rrv";
 const MAGIC2: &[u8; 4] = b"RRV2";
 const DPAPI_SUFFIX: &str = "dpapi";
+/// Among the passwords: this device's secrets for sync (see sync_vault.rs).
+pub const SYNC_KEY: &str = "sync:desk";
+/// Counts the writes, so that sync notices them.
+pub static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// For new master passwords (NIST SP 800-63B: 15 when it is the only factor).
 /// Vaults made with a shorter one still open.
 pub const MIN_PASSWORD_LEN: usize = 15;
@@ -578,7 +582,7 @@ impl Vault {
         k.password.kdf().validate()?;
         let pw = PwKey { salt: k.password.salt()?, kdf: k.password.kdf(), public: unhex32(&k.password.wrapped).ok_or(OpenError::Corrupt("payload is not valid"))? };
         drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
-        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), key, pw, passkeys: Some(k), store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
+        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), key, pw, passkeys: Some(k), store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows, other: p.other })
     }
 
     fn encrypt2(&self, k: &Passkeys, plain: &[u8]) -> Result<Vec<u8>> {
@@ -735,6 +739,8 @@ struct PayloadRef<'a> {
     lock_with_windows: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     passkeys: Option<Passkeys>,
+    #[serde(flatten)]
+    other: &'a Extra,
 }
 
 #[derive(Deserialize)]
@@ -749,6 +755,8 @@ struct PayloadOwned {
     lock_with_windows: bool,
     #[serde(default)]
     passkeys: Option<Passkeys>,
+    #[serde(flatten)]
+    other: Extra,
 }
 
 fn default_true() -> bool {
@@ -765,6 +773,8 @@ fn default_auto_lock() -> u32 {
 pub struct Import {
     store: Store,
     secrets: BTreeMap<String, String>,
+    /// It had fields that this version doesn't know.
+    newer: bool,
 }
 
 impl Drop for Import {
@@ -785,6 +795,8 @@ pub struct Contents {
     pub existing: usize,
     /// Sessions with extra command-line arguments.
     pub extra_args: usize,
+    /// Made by a newer version, with options this one leaves out.
+    pub newer: bool,
 }
 
 /// What an import would do with one session or credential.
@@ -809,7 +821,7 @@ pub struct Item {
 
 /// What may be saved for a session: its password, and its private key.
 fn session_secrets(id: &str) -> [String; 2] {
-    [crate::secrets::session_key(id), crate::secrets::private_key(id)]
+    [crate::secrets::session_key(id), crate::secrets::session_ssh_key(id)]
 }
 
 pub fn seal_export(plain: &[u8], password: &str, kdf: KdfParams) -> Result<Vec<u8>> {
@@ -848,7 +860,7 @@ pub fn open_export(bytes: &[u8], password: &str, code: Option<&str>) -> Result<I
 
 fn import_from(plain: &[u8]) -> Result<Import> {
     let p: PayloadOwned = serde_json::from_slice(plain).map_err(|_| anyhow!("This file comes from a newer version of {}. Update this one first.", rustremote::NAME))?;
-    let mut i = Import { store: p.store, secrets: p.secrets };
+    let mut i = Import { store: p.store, secrets: p.secrets, newer: false };
     i.clean();
     Ok(i)
 }
@@ -857,7 +869,7 @@ impl Import {
     /// Ids become folder names and log entries. RustRemote's own are 16 hex
     /// digits and unique; anything else in a file gets a new one.
     fn clean(&mut self) {
-        use crate::secrets::{credential_key, private_key, session_key};
+        use crate::secrets::{credential_key, session_key};
         let mut seen = std::collections::BTreeSet::new();
         let mut old = std::mem::take(&mut self.secrets);
         let mut check = |id: &mut String, key: fn(&str) -> String, secrets: &mut BTreeMap<String, String>| {
@@ -867,8 +879,11 @@ impl Import {
                 *id = crate::store::new_id();
                 seen.insert(key(id));
             }
-            if let Some(p) = old.get(&key(&was)) {
-                secrets.insert(key(id), p.clone());
+            // Its password, and its SSH key.
+            for part in ["", ":key"] {
+                if let Some(p) = old.get(&key(&format!("{was}{part}"))) {
+                    secrets.insert(key(&format!("{id}{part}")), p.clone());
+                }
             }
         };
         let mut moved = BTreeMap::new();
@@ -878,11 +893,7 @@ impl Import {
             moved.entry(was).or_insert_with(|| c.id.clone());
         }
         for s in &mut self.store.sessions {
-            let was = private_key(&s.id);
             check(&mut s.id, session_key, &mut self.secrets);
-            if let Some(k) = old.get(&was) {
-                self.secrets.insert(private_key(&s.id), k.clone());
-            }
             s.credential_id = s.credential_id.take().and_then(|c| moved.get(&c).cloned());
         }
         for f in &mut self.store.folders {
@@ -891,6 +902,15 @@ impl Import {
         self.store.recent.clear();
         old.values_mut().for_each(Zeroize::zeroize);
         self.store.settings = Default::default(); // it names programs to run
+        // What this version doesn't know it can't warn about either, and a
+        // file may be from anyone. The file still has it.
+        let mut drop = |o: &mut Extra| self.newer |= !std::mem::take(o).is_empty();
+        drop(&mut self.store.other);
+        self.store.credentials.iter_mut().for_each(|c| drop(&mut c.other));
+        self.store.folders.iter_mut().for_each(|f| drop(&mut f.other));
+        for s in &mut self.store.sessions {
+            [&mut s.other, &mut s.vnc.other, &mut s.rdp.other, &mut s.ssh.other, &mut s.cloud.other].into_iter().for_each(&mut drop);
+        }
     }
 }
 
@@ -903,10 +923,10 @@ impl Vault {
     fn export_under(&self, with_passwords: bool) -> Result<Zeroizing<Vec<u8>>> {
         let store = Store { settings: Default::default(), ..self.store.clone() };
         // Some are for this device alone: a KeePass file's password, the iPad's
-        // place in Tailscale.
+        // place in Tailscale, the keys for sync.
         let travels = |k: &str| (k.starts_with("session:") || k.starts_with("credential:")) && k != crate::tailnet::VAULT_KEY;
-        let secrets = self.secrets.iter().filter(|(k, _)| with_passwords && travels(k)).map(|(k, p)| (k.as_str(), p.as_str())).collect();
-        let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None };
+        let secrets = self.secrets().filter(|(k, _)| with_passwords && travels(k)).collect();
+        let p = PayloadRef { store: &store, secrets, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: None, other: &Extra::new() };
         secret_json(&p)
     }
 
@@ -920,6 +940,7 @@ impl Vault {
             existing: s.iter().filter(|s| self.store.sessions.iter().any(|x| x.id == s.id)).count()
                 + c.iter().filter(|c| self.store.credential(&c.id).is_some()).count(),
             extra_args: s.iter().filter(|s| !s.ssh.extra_args.trim().is_empty() || !s.rdp.extra_args.trim().is_empty()).count(),
+            newer: i.newer,
         }
     }
 
@@ -939,7 +960,7 @@ impl Vault {
         });
         let credentials = i.store.credentials.iter().map(|c| {
             let mine = self.store.credential(&c.id).and_then(|x| serde_json::to_value(x).ok());
-            Item { name: c.name.clone(), session: false, fate: fate(mine, serde_json::to_value(c), &[crate::secrets::credential_key(&c.id)]) }
+            Item { name: c.name.clone(), session: false, fate: fate(mine, serde_json::to_value(c), &[crate::secrets::credential_key(&c.id), crate::secrets::credential_ssh_key(&c.id)]) }
         });
         sessions.chain(credentials).collect()
     }
@@ -947,7 +968,7 @@ impl Vault {
     /// Adds what's in the file and saves. Items that exist already are only
     /// changed with `replace`. If saving fails, nothing changes.
     pub fn merge(&mut self, i: &Import, replace: bool) -> Result<Contents> {
-        use crate::secrets::credential_key;
+        use crate::secrets::{credential_key, credential_ssh_key, session_key, session_ssh_key};
         let before = (self.store.clone(), secret_json(&self.secrets)?);
         let mut done = Contents::default();
         let mut keys = Vec::new();
@@ -958,7 +979,7 @@ impl Vault {
                 None => self.store.credentials.push(c.clone()),
             }
             done.credentials += 1;
-            keys.push(credential_key(&c.id));
+            keys.extend([credential_key(&c.id), credential_ssh_key(&c.id)]);
         }
         for s in &i.store.sessions {
             match self.store.sessions.iter_mut().find(|x| x.id == s.id) {
@@ -967,7 +988,7 @@ impl Vault {
                 None => self.store.sessions.push(s.clone()),
             }
             done.sessions += 1;
-            keys.extend(session_secrets(&s.id));
+            keys.extend([session_key(&s.id), session_ssh_key(&s.id)]);
         }
         for f in &i.store.folders {
             match self.store.folders.iter_mut().find(|x| x.name == f.name) {
@@ -1008,7 +1029,7 @@ impl Vault {
 // ---------------------------------------------------------------- DPAPI
 
 #[cfg(windows)]
-fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
+pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
     let entropy = b"RustRemote vault key v1";
@@ -1026,7 +1047,7 @@ fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
     let entropy = b"RustRemote vault key v1";
@@ -1107,7 +1128,7 @@ fn unwrap_with(kek: &[u8], blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 #[cfg(not(any(windows, target_os = "ios")))]
-fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
+pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     let mut id = [0u8; WRAP_ID];
     let mut kek = Zeroizing::new([0u8; 32]);
     rand::thread_rng().fill_bytes(&mut id);
@@ -1117,7 +1138,7 @@ fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     Ok(blob)
 }
 #[cfg(not(any(windows, target_os = "ios")))]
-fn dpapi_unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub fn dpapi_unprotect(blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let kek = wrap_entry(blob)?.get_secret().map_err(keychain_error)?;
     unwrap_with(&Zeroizing::new(kek), blob)
 }
@@ -1140,7 +1161,7 @@ fn dpapi_forget(path: &Path) {
 }
 
 /// The Mac keeps a key in the keychain for each unlock file; Windows nothing.
-fn dpapi_forget_blob(_blob: &[u8]) {
+pub fn dpapi_forget_blob(_blob: &[u8]) {
     #[cfg(not(any(windows, target_os = "ios")))]
     if let Ok(e) = wrap_entry(_blob) {
         let _ = e.delete_credential();
@@ -1237,6 +1258,7 @@ pub struct Vault {
     secrets: BTreeMap<String, String>,
     auto_lock_minutes: u32,
     lock_with_windows: bool,
+    other: Extra,
 }
 
 impl Drop for Vault {
@@ -1267,7 +1289,7 @@ impl Vault {
         let mut salt = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut salt);
         let key = derive_key(password, &salt, kdf)?;
-        let mut v = Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt, kdf, public: public_half(&key) }, key, passkeys: None, store: Store::default(), secrets: BTreeMap::new(), auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES, lock_with_windows: true };
+        let mut v = Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt, kdf, public: public_half(&key) }, key, passkeys: None, store: Store::default(), secrets: BTreeMap::new(), auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES, lock_with_windows: true, other: Extra::new() };
 
         let legacy = legacy_path(dir);
         let migrating = migrate && legacy.exists();
@@ -1337,7 +1359,7 @@ impl Vault {
         let plain = decrypt(&key, pr)?;
         let p: PayloadOwned = serde_json::from_slice(&plain).map_err(unreadable)?;
         drop_unlock_file(dir, rustremote::policy::get().no_windows_unlock);
-        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows })
+        Ok(Vault { pending: Pending::default(), dir: dir.to_path_buf(), pw: PwKey { salt: pr.salt, kdf: pr.kdf, public: public_half(&key) }, key, passkeys: None, store: p.store, secrets: p.secrets, auto_lock_minutes: p.auto_lock_minutes, lock_with_windows: p.lock_with_windows, other: p.other })
     }
 
     pub fn store(&self) -> &Store {
@@ -1480,6 +1502,23 @@ impl Vault {
         Ok(())
     }
 
+    pub fn secrets(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.secrets.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    /// Replaces the contents (not the settings) in one write. If that fails,
+    /// everything is as it was.
+    pub fn replace(&mut self, sessions: Vec<Session>, credentials: Vec<Credential>, folders: Vec<Folder>, secrets: BTreeMap<String, String>) -> Result<()> {
+        let mut old = (std::mem::replace(&mut self.store.sessions, sessions), std::mem::replace(&mut self.store.credentials, credentials), std::mem::replace(&mut self.secrets, secrets), std::mem::replace(&mut self.store.folders, folders));
+        let r = self.save();
+        if r.is_err() {
+            (self.store.sessions, self.store.credentials, self.store.folders) = (old.0, old.1, old.3);
+            std::mem::swap(&mut self.secrets, &mut old.2);
+        }
+        old.2.values_mut().for_each(Zeroize::zeroize);
+        r
+    }
+
     /// Replaces the sessions, credentials and settings, and saves.
     pub fn save_store(&mut self, store: Store) -> Result<()> {
         self.store = store;
@@ -1523,7 +1562,7 @@ impl Vault {
 
     /// The whole vault, encrypted.
     fn seal(&self) -> Result<Vec<u8>> {
-        let payload = PayloadRef { store: &self.store, secrets: self.secrets.iter().map(|(k, p)| (k.as_str(), p.as_str())).collect(), auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
+        let payload = PayloadRef { store: &self.store, secrets: self.secrets().collect(), other: &self.other, auto_lock_minutes: self.auto_lock_minutes, lock_with_windows: self.lock_with_windows, passkeys: self.passkeys.clone().map(|mut k| {
             k.password = PasswordSlot::new(&self.pw, &self.pw.public[..]);
             k
         }) };
@@ -1594,6 +1633,7 @@ impl Vault {
 // ---------------------------------------------------------------- global handle
 
 fn write_sealed(dir: &Path, bytes: &[u8]) -> Result<()> {
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     fs::create_dir_all(dir)?;
     let path = vault_path(dir);
     let tmp = dir.join(format!("{VAULT_FILE}.tmp"));

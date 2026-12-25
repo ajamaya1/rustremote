@@ -37,6 +37,7 @@ SOFTWARE.
 |---|---|---|
 | `ironrdp-rdpsnd-native` 0.10 (Devolutions, IronRDP) | MIT or Apache-2.0 | Opus is off by default. Licence files are in the folder. |
 | `keepass` 0.18.9 | MIT | Limits on unpacked size and nesting; command-line tools, merging and YubiKey support removed. The licence file is in the folder. |
+| `spake2` 0.4.0 (RustCrypto) | MIT or Apache-2.0 | Uses `curve25519-dalek` 5.1 (RUSTSEC-2026-0620). Licence files are in the folder. |
 
 The `ipad` branch also has a changed `ironrdp-tls` 0.3.2 (MIT or Apache-2.0), so that iOS checks certificates.
 
