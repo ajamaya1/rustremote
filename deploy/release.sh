@@ -51,7 +51,10 @@ echo "== Mac: checks, tests and build of $V"
 mac 'rm -rf rustremote-release/src && mkdir -p rustremote-release/src' || stop "can't reach the Mac"
 git -c core.autocrlf=false archive "$commit" | mac 'tar -xmf - -C rustremote-release/src' || stop "can't copy the code to the Mac"
 mac 'cd rustremote-release/src && export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$HOME/rustremote-release/target" &&
-    cargo clippy --locked --all-targets --color never -- -D warnings && sh release-mac.sh' || stop "the Mac version failed"
+    export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="--remap-path-prefix=$HOME=~" &&
+    cargo clippy --locked --all-targets --color never -- -D warnings && sh release-mac.sh &&
+    rm -rf dist/look && ditto -x -k "dist/LabCommander-'"$V"'-mac-arm64.zip" dist/look &&
+    if grep -raqF "$HOME" dist/look; then echo "the app contains the path of your home folder" >&2; exit 1; fi' || stop "the Mac version failed"
 for f in $names; do
     mac "cat rustremote-release/src/dist/$f-$V-mac-arm64.zip" > "$out/$f-$V-mac-arm64.zip"
     want=$(mac "shasum -a 256 rustremote-release/src/dist/$f-$V-mac-arm64.zip" | cut -c1-64)
@@ -60,8 +63,16 @@ done
 
 echo "== Windows: checks, tests and build of $V"
 export CARGO_TARGET_DIR="${TARGET_DIR:-C:/build/rustremote}"
+# Keeps your account's name out of the app: Rust writes the paths of source
+# files into it. Not RUSTFLAGS, which would switch off .cargo/config.toml.
+export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="--remap-path-prefix=$USERPROFILE=~"
 "$CARGO" clippy --locked --all-targets --color never -- -D warnings || stop "the Windows version failed"
 pwsh -NoProfile -File release.ps1 -TargetDir "$CARGO_TARGET_DIR" || stop "the Windows version failed"
+for f in rustremote rustvnc; do
+    exe="$CARGO_TARGET_DIR/release/$f.exe"
+    [ -f "$exe" ] || stop "$f.exe isn't where it was expected"
+    if grep -aqiF -e "$USERPROFILE" -e "$(cygpath -m "$USERPROFILE")" "$exe"; then stop "$f.exe contains the path of your home folder"; fi
+done
 for f in $names; do cp "$f-$V-x64.msi" "$out/"; done
 # The lists of packages inside each version, with their licences.
 cp sbom.cdx.json "$out/sbom-windows.cdx.json"
